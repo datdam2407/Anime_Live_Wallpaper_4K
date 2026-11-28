@@ -14,10 +14,17 @@ data class AppWallpaper(
     val isLive: Boolean = false,
     val width: Int = 1080,
     val height: Int = 1920,
-    val source: String,
+    val source: String = "R2",
     val isFavorite: Boolean = false,
     val tags: List<String> = emptyList(),
     val sizeMb: Double? = null,
+    val category: String = "",
+    val normalizedSeries: String = animeSeries.toSearchKey(),
+    val searchIndex: WallpaperSearchIndex? = null,
+    val precomputedSearchKey: String = "",
+    val dominantColor: String? = null,
+    val tone: String? = null,
+    val colorMask: Int = 0,
 ) {
     /**
      * Lightweight preview clip URL (~350 KB) used in DetailPreviewScreen ExoPlayer

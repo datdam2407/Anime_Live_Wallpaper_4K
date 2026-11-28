@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.os.Build
 import android.util.DisplayMetrics
 import android.util.Log
@@ -43,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -68,10 +68,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,6 +89,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -108,7 +111,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
-import coil.compose.rememberAsyncImagePainter
+import coil.compose.AsyncImagePainter
 import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -154,6 +157,7 @@ fun DetailPreviewScreen(
     muteLiveAudio: Boolean,
     onBack: () -> Unit,
     onSetStaticWallpaper: (AppWallpaper, WallpaperTarget, WallpaperScaleMode) -> Unit,
+    onOpenSetupWallpaper: ((AppWallpaper) -> Unit)? = null,
     onSetLiveWallpaper: (AppWallpaper) -> Unit,
     onToggleFavorite: (AppWallpaper) -> Unit,
     onDismissAppliedSuccess: () -> Unit,
@@ -163,6 +167,10 @@ fun DetailPreviewScreen(
     hasMore: Boolean = false,
     isLoadingMore: Boolean = false,
     onLoadMore: () -> Unit = {},
+    seriesName: String? = null,
+    seriesSessionId: Long = 0L,
+    fallbackCategory: String? = null,
+    onExploreCategory: ((String) -> Unit)? = null,
 ) {
     val coroutineScope = rememberCoroutineScope()
 
@@ -211,6 +219,15 @@ fun DetailPreviewScreen(
         initialPage = initialPagerIndex,
         pageCount = { pagerEntries.size },
     )
+    var lastHandledSessionId by rememberSaveable { mutableLongStateOf(-1L) }
+    LaunchedEffect(seriesSessionId, initialPagerIndex, pagerEntries.size) {
+        if (seriesSessionId != lastHandledSessionId && pagerEntries.isNotEmpty() && initialPagerIndex in pagerEntries.indices) {
+            if (pagerState.currentPage != initialPagerIndex) {
+                pagerState.scrollToPage(initialPagerIndex)
+            }
+            lastHandledSessionId = seriesSessionId
+        }
+    }
     var isFullScreen by remember { mutableStateOf(false) }
     var showTargetDialog by remember { mutableStateOf(false) }
 
@@ -226,14 +243,14 @@ fun DetailPreviewScreen(
 
 
     val context = LocalContext.current
-    val density = LocalDensity.current
-    val prefetchSizePx = remember(density) {
-        val metrics = context.resources.displayMetrics
-        val w = metrics.widthPixels.coerceIn(480, 1440)
-        val h = metrics.heightPixels.coerceIn(800, 2560)
-        w to h
+    val sharedExoPlayer = remember(context) {
+        SharedDetailExoPlayer(context.applicationContext)
     }
-
+    DisposableEffect(sharedExoPlayer) {
+        onDispose {
+            sharedExoPlayer.release()
+        }
+    }
 
     val currentPage by remember(pagerState) { derivedStateOf { pagerState.currentPage } }
     val settledPage by remember(pagerState) { derivedStateOf { pagerState.settledPage } }
@@ -256,11 +273,8 @@ fun DetailPreviewScreen(
             isFullScreen = false
         }
 
-
-        // Pre-warm neighbor pages at mobile-optimal size (avoid raw 4K/8K prefetch spikes)
+        // Pre-warm neighbor pages at exact 1080x1920 size matching fullRequest for 100% Coil MemoryCache hit
         val loader = context.imageLoader
-        val mobilePrefetchW = prefetchSizePx.first.coerceAtMost(1080)
-        val mobilePrefetchH = prefetchSizePx.second.coerceAtMost(2160)
         listOf(settledPage - 1, settledPage + 1).forEach { neighborIdx ->
             val neighbor = (pagerEntries.getOrNull(neighborIdx) as? DetailPagerEntry.WallpaperPage)?.wallpaper
             if (neighbor != null) {
@@ -270,19 +284,17 @@ fun DetailPreviewScreen(
                         .precision(Precision.INEXACT)
                         .memoryCachePolicy(CachePolicy.ENABLED)
                         .diskCachePolicy(CachePolicy.ENABLED)
-                        .allowHardware(false)
                         .build(),
                 )
                 if (!neighbor.isLive) {
                     loader.enqueue(
                         ImageRequest.Builder(context)
                             .data(neighbor.imageUrl)
-                            .size(mobilePrefetchW, mobilePrefetchH)
+                            .size(DETAIL_DECODE_WIDTH_PX, DETAIL_DECODE_HEIGHT_PX)
                             .precision(Precision.INEXACT)
                             .scale(Scale.FIT)
                             .memoryCachePolicy(CachePolicy.ENABLED)
                             .diskCachePolicy(CachePolicy.ENABLED)
-                            .allowHardware(false)
                             .build(),
                     )
                 }
@@ -310,13 +322,14 @@ fun DetailPreviewScreen(
 
     fun triggerSetWallpaper(wallpaper: AppWallpaper) {
         // Vẫn chặn nếu đang processing ngầm để tránh người dùng nhấn 2-3 lần liên tiếp gây crash
-        if (isProcessing) return 
-
+        if (isProcessing) return
 
         if (wallpaper.isLive) {
             onSetLiveWallpaper(wallpaper) // Sẽ mở màn hình của hệ điều hành
+        } else if (onOpenSetupWallpaper != null) {
+            onOpenSetupWallpaper(wallpaper)
         } else {
-            showTargetDialog = true // Mở dialog 3 options của mình
+            showTargetDialog = true // Fallback dialog nếu không truyền route Setup
         }
     }
 
@@ -346,6 +359,7 @@ fun DetailPreviewScreen(
                     item = currentWallpaper,
                     isActive = !isProcessing,
                     muted = muteLiveAudio,
+                    sharedExoPlayer = sharedExoPlayer,
                     modifier = Modifier.fillMaxSize(),
                 )
                 IconButton(
@@ -398,45 +412,96 @@ fun DetailPreviewScreen(
 
 
                     val isCurrentLive = currentWallpaperPage?.wallpaper?.isLive == true
+                    val displaySeriesName = seriesName?.takeIf { it.isNotBlank() }
+                        ?: currentWallpaperPage?.wallpaper?.animeSeries?.takeIf { it.isNotBlank() }
+                    val counterText = if (currentWallpaperPage != null && wallpapers.isNotEmpty()) {
+                        "${currentWallpaperPage.wallpaperIndex + 1}/${wallpapers.size}"
+                    } else {
+                        null
+                    }
+                    val useTwoLineHeader = displaySeriesName != null &&
+                        counterText != null &&
+                        displaySeriesName.length > 14
+
                     Surface(
                         color = if (isCurrentLive) {
                             PremiumGoldSurface.copy(alpha = 0.88f)
                         } else {
                             ObsidianSurfaceElevated.copy(alpha = 0.85f)
                         },
-                        shape = RoundedCornerShape(50),
+                        shape = RoundedCornerShape(if (useTwoLineHeader) 18.dp else 50.dp),
                         border = if (isCurrentLive) {
                             BorderStroke(1.dp, PremiumGoldBorderBrush)
                         } else {
                             BorderStroke(1.dp, HairlineBorder)
                         },
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .padding(horizontal = 10.dp),
                     ) {
-                        val badgeLabel = when {
-                            currentWallpaperPage == null -> "Sponsored • Ad"
-                            else -> currentWallpaperPage.wallpaper.resolutionLabel
+                        val primaryColor = when {
+                            currentWallpaperPage == null -> ElectricViolet
+                            isCurrentLive -> PremiumGoldLight
+                            else -> InkWhite
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        ) {
-                            if (isCurrentLive) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.ic_premium_crown),
-                                    contentDescription = "Premium",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.size(width = 18.dp, height = 13.dp),
+
+                        if (useTwoLineHeader && displaySeriesName != null && counterText != null) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (isCurrentLive) {
+                                        Image(
+                                            painter = painterResource(id = R.drawable.ic_premium_crown),
+                                            contentDescription = "Premium",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.size(width = 16.dp, height = 12.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                    }
+                                    Text(
+                                        text = displaySeriesName,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = primaryColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    text = counterText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkMuted,
+                                    maxLines = 1,
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
                             }
-                            Text(
-                                text = badgeLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = when {
-                                    currentWallpaperPage == null -> ElectricViolet
-                                    isCurrentLive -> PremiumGoldLight
-                                    else -> InkWhite
-                                },
-                            )
+                        } else {
+                            val singleLineLabel = when {
+                                currentWallpaperPage == null -> "Sponsored • Ad"
+                                displaySeriesName != null && counterText != null -> "$displaySeriesName • $counterText"
+                                else -> currentWallpaperPage.wallpaper.resolutionLabel
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                if (isCurrentLive) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.ic_premium_crown),
+                                        contentDescription = "Premium",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.size(width = 18.dp, height = 13.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                Text(
+                                    text = singleLineLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = primaryColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
 
@@ -483,6 +548,9 @@ fun DetailPreviewScreen(
                     val isCurrentPage by remember(pagerState, page) {
                         derivedStateOf { pagerState.currentPage == page }
                     }
+                    val isSettledPage by remember(pagerState, page) {
+                        derivedStateOf { pagerState.settledPage == page }
+                    }
 
 
                     val cardTransformModifier = Modifier
@@ -508,9 +576,11 @@ fun DetailPreviewScreen(
                             CarouselWallpaperCard(
                                 item = item,
                                 isActive = isCurrentPage,
+                                isVideoActive = isSettledPage,
                                 isFavorite = itemIsFavorite,
                                 isProcessing = isProcessing,
                                 muted = muteLiveAudio,
+                                sharedExoPlayer = sharedExoPlayer,
                                 onCardClick = {
                                     if (isCurrentPage) {
                                         isFullScreen = true
@@ -545,6 +615,41 @@ fun DetailPreviewScreen(
 
 
                 if (currentWallpaper != null) {
+                    val showExploreMore = !fallbackCategory.isNullOrBlank() &&
+                        onExploreCategory != null &&
+                        (wallpapers.size <= 3 || currentWallpaperPage?.wallpaperIndex == wallpapers.lastIndex)
+
+                    if (showExploreMore) {
+                        Button(
+                            onClick = { onExploreCategory.invoke(fallbackCategory) },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CrimsonBlade.copy(alpha = 0.22f),
+                                contentColor = InkWhite,
+                            ),
+                            border = BorderStroke(1.dp, CrimsonBlade.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 4.dp)
+                                .heightIn(min = 48.dp)
+                                .testTag("detail_explore_more_category"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = CrimsonBlade,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Xem thêm trong $fallbackCategory",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -820,18 +925,17 @@ private fun WallpaperProcessingOverlay(
 private fun CarouselWallpaperCard(
     item: AppWallpaper,
     isActive: Boolean,
+    isVideoActive: Boolean,
     isFavorite: Boolean,
     isProcessing: Boolean,
     muted: Boolean,
+    sharedExoPlayer: SharedDetailExoPlayer,
     onCardClick: () -> Unit,
     onSetWallpaperClick: () -> Unit,
     onToggleFavoriteClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cardShape = RoundedCornerShape(24.dp)
-    var isMediaReady by remember(item.id, item.imageUrl, item.previewVideoUrl, item.videoUrl, item.isLive) {
-        mutableStateOf(true)
-    }
     // Always keep Apply enabled on the active card (when not already processing) so users never
     // get locked out while a high-res preview streams in; BitmapCropper / LiveWallpaperDownloader
     // manages its own verified download + progress bar.
@@ -852,9 +956,9 @@ private fun CarouselWallpaperCard(
         Box(modifier = Modifier.fillMaxSize()) {
             WallpaperMediaContent(
                 item = item,
-                isActive = isActive && !isProcessing,
+                isActive = isVideoActive && !isProcessing,
                 muted = muted,
-                onMediaReadyChanged = { ready -> isMediaReady = ready },
+                sharedExoPlayer = sharedExoPlayer,
                 modifier = Modifier.fillMaxSize(),
             )
 
@@ -950,16 +1054,18 @@ private fun CarouselWallpaperCard(
 }
 
 
+private const val DETAIL_DECODE_WIDTH_PX = 1080
+private const val DETAIL_DECODE_HEIGHT_PX = 1920
+
 @Composable
 private fun WallpaperMediaContent(
     item: AppWallpaper,
     isActive: Boolean,
     muted: Boolean,
-    onMediaReadyChanged: (Boolean) -> Unit = {},
+    sharedExoPlayer: SharedDetailExoPlayer,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val density = LocalDensity.current
     val previewMediaUri = remember(item.id, item.previewVideoUrl, item.videoUrl, item.isLive, context) {
         if (!item.isLive) {
             null
@@ -979,24 +1085,13 @@ private fun WallpaperMediaContent(
             thumbnailUrl = item.thumbnailUrl,
             isActive = isActive,
             muted = muted,
-            onVideoReadyChanged = onMediaReadyChanged,
+            sharedExoPlayer = sharedExoPlayer,
             modifier = modifier,
         )
     } else {
-        var isHighResLoading by remember(item.id, item.imageUrl) { mutableStateOf(true) }
-        val latestOnMediaReadyChanged by rememberUpdatedState(onMediaReadyChanged)
+        var isHighResLoading by remember(item.id, item.imageUrl) { mutableStateOf(false) }
 
-        LaunchedEffect(item.id, item.imageUrl) {
-            isHighResLoading = true
-            latestOnMediaReadyChanged(true)
-        }
-
-        BoxWithConstraints(modifier = modifier) {
-            // Cap mobile preview decode to crisp FHD+/2K display bounds (max 1080x2400 / 1440x2560)
-            // so DetailPreview renders fast without allocating huge raw 4K/8K bitmaps in RAM.
-            val targetWidthPx = with(density) { maxWidth.roundToPx().coerceIn(480, 1280) }
-            val targetHeightPx = with(density) { maxHeight.roundToPx().coerceIn(800, 2400) }
-
+        Box(modifier = modifier) {
             var bypassFullCache by remember(item.id, item.imageUrl) { mutableStateOf(false) }
 
             // Layer 1 (Instant 0ms progressive base): displays cached thumbnail from Home/Categories immediately.
@@ -1006,21 +1101,17 @@ private fun WallpaperMediaContent(
                     .precision(Precision.INEXACT)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .diskCachePolicy(CachePolicy.ENABLED)
-                    .bitmapConfig(Bitmap.Config.ARGB_8888)
-                    .allowHardware(false)
                     .build()
             }
-            // Layer 2 (Progressive HD upgrade): streams & downsamples mobile-optimal HD seamlessly over thumbnail.
-            val fullRequest = remember(item.imageUrl, targetWidthPx, targetHeightPx, bypassFullCache) {
+            // Layer 2 (Progressive HD upgrade): exact 1080x1920 decode synced with neighbor prefetch for Coil MemoryCache hit.
+            val fullRequest = remember(item.imageUrl, bypassFullCache) {
                 ImageRequest.Builder(context)
                     .data(item.imageUrl)
-                    .size(targetWidthPx, targetHeightPx)
+                    .size(DETAIL_DECODE_WIDTH_PX, DETAIL_DECODE_HEIGHT_PX)
                     .precision(Precision.INEXACT)
                     .scale(Scale.FIT)
                     .memoryCachePolicy(if (bypassFullCache) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
                     .diskCachePolicy(if (bypassFullCache) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
-                    .bitmapConfig(Bitmap.Config.ARGB_8888)
-                    .allowHardware(false)
                     .crossfade(220)
                     .build()
             }
@@ -1035,24 +1126,31 @@ private fun WallpaperMediaContent(
                 model = fullRequest,
                 contentDescription = "${item.title} full resolution preview",
                 contentScale = ContentScale.Crop,
-                onLoading = { isHighResLoading = true },
-                onSuccess = {
-                    isHighResLoading = false
-                    latestOnMediaReadyChanged(true)
-                },
-                onError = { errorState ->
-                    runCatching {
-                        android.util.Log.e(
-                            "COIL_IMAGE_ERROR",
-                            "Detail image load failed id=${item.id} bypassCache=$bypassFullCache url=${item.imageUrl}",
-                            errorState.result.throwable,
-                        )
-                    }
-                    if (!bypassFullCache) {
-                        bypassFullCache = true
-                    } else {
-                        isHighResLoading = false
-                        latestOnMediaReadyChanged(true)
+                onState = { state ->
+                    when (state) {
+                        is AsyncImagePainter.State.Loading -> {
+                            isHighResLoading = true
+                        }
+                        is AsyncImagePainter.State.Success -> {
+                            isHighResLoading = false
+                        }
+                        is AsyncImagePainter.State.Error -> {
+                            runCatching {
+                                android.util.Log.e(
+                                    "COIL_IMAGE_ERROR",
+                                    "Detail image load failed id=${item.id} bypassCache=$bypassFullCache url=${item.imageUrl}",
+                                    state.result.throwable,
+                                )
+                            }
+                            if (!bypassFullCache) {
+                                bypassFullCache = true
+                            } else {
+                                isHighResLoading = false
+                            }
+                        }
+                        AsyncImagePainter.State.Empty -> {
+                            isHighResLoading = false
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
@@ -1090,6 +1188,180 @@ private fun WallpaperMediaContent(
 
 
 @OptIn(UnstableApi::class)
+private class SharedDetailExoPlayer(
+    private val appContext: Context,
+) {
+    private val screenBounds: Pair<Int, Int> by lazy {
+        val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        if (wm == null) {
+            1080 to 1920
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.currentWindowMetrics.bounds
+            bounds.width().coerceAtLeast(480) to bounds.height().coerceAtLeast(640)
+        } else {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay?.getRealMetrics(metrics)
+            (metrics.widthPixels.takeIf { it > 0 } ?: 1080) to
+                (metrics.heightPixels.takeIf { it > 0 } ?: 1920)
+        }
+    }
+
+    private var internalPlayer: ExoPlayer? = null
+    private var activeOwnerToken: Any? = null
+    private var activePlayerView: PlayerView? = null
+    private var activeListener: Player.Listener? = null
+    private var activeVideoUrl: String? = null
+    private var activeUseEffects: Boolean? = null
+
+    private fun getOrCreatePlayer(): ExoPlayer {
+        internalPlayer?.let { return it }
+        val renderersFactory = DefaultRenderersFactory(appContext)
+            .setEnableDecoderFallback(true)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(NetworkModule.MEDIA_USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(20_000)
+            .setReadTimeoutMs(30_000)
+        val mediaSourceFactory = DefaultMediaSourceFactory(
+            DefaultDataSource.Factory(appContext, httpDataSourceFactory),
+        )
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(1500, 3000, 500, 1000)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        return ExoPlayer.Builder(appContext, renderersFactory)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(loadControl)
+            .build()
+            .apply {
+                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+                repeatMode = Player.REPEAT_MODE_ONE
+            }
+            .also { internalPlayer = it }
+    }
+
+    fun activate(
+        ownerToken: Any,
+        playerView: PlayerView?,
+        videoUrl: String,
+        muted: Boolean,
+        useEffects: Boolean,
+        listener: Player.Listener,
+        onReadyStateSnapshot: (Boolean) -> Unit,
+    ) {
+        val player = getOrCreatePlayer()
+        activeListener?.let { prev ->
+            if (prev !== listener) {
+                player.removeListener(prev)
+            }
+        }
+        if (activePlayerView != null && activePlayerView !== playerView) {
+            if (activePlayerView?.player === player) {
+                activePlayerView?.player = null
+            }
+        }
+
+        activeOwnerToken = ownerToken
+        activePlayerView = playerView
+        if (activeListener !== listener) {
+            player.addListener(listener)
+            activeListener = listener
+        }
+
+        updateAudioConfig(ownerToken, muted)
+
+        if (activeUseEffects != useEffects) {
+            player.setVideoEffects(if (useEffects) listOf(DelogoEffect()) else emptyList())
+            activeUseEffects = useEffects
+        }
+
+        if (playerView != null && playerView.player !== player) {
+            playerView.player = player
+        }
+
+        val needsReload = activeVideoUrl != videoUrl ||
+            player.playbackState == Player.STATE_IDLE ||
+            player.playerError != null
+        if (needsReload) {
+            activeVideoUrl = videoUrl
+            onReadyStateSnapshot(false)
+            player.setMediaItem(MediaItem.fromUri(videoUrl))
+            player.prepare()
+        } else {
+            onReadyStateSnapshot(player.playbackState == Player.STATE_READY && player.playerError == null)
+        }
+        player.playWhenReady = true
+        player.play()
+    }
+
+    fun bindView(ownerToken: Any, playerView: PlayerView) {
+        val player = internalPlayer ?: return
+        if (activeOwnerToken === ownerToken) {
+            if (activePlayerView != null && activePlayerView !== playerView && activePlayerView?.player === player) {
+                activePlayerView?.player = null
+            }
+            activePlayerView = playerView
+            if (playerView.player !== player) {
+                playerView.player = player
+            }
+        }
+    }
+
+    fun updateAudioConfig(ownerToken: Any, muted: Boolean) {
+        val player = internalPlayer ?: return
+        if (activeOwnerToken !== ownerToken) return
+        player.volume = if (muted) 0f else 1f
+        player.trackSelectionParameters = TrackSelectionParameters.Builder(appContext)
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, muted)
+            .setMaxVideoSize(screenBounds.first, screenBounds.second)
+            .build()
+    }
+
+    fun deactivate(ownerToken: Any, playerView: PlayerView?) {
+        val player = internalPlayer ?: return
+        if (playerView != null && playerView.player === player) {
+            playerView.player = null
+        }
+        if (activeOwnerToken === ownerToken) {
+            activeListener?.let { player.removeListener(it) }
+            activeListener = null
+            if (activePlayerView?.player === player) {
+                activePlayerView?.player = null
+            }
+            activePlayerView = null
+            activeOwnerToken = null
+            activeVideoUrl = null
+            player.playWhenReady = false
+            player.pause()
+            player.stop()
+            player.clearMediaItems()
+            player.clearVideoSurface()
+        }
+    }
+
+    fun release() {
+        val player = internalPlayer ?: return
+        activeListener?.let { player.removeListener(it) }
+        activeListener = null
+        if (activePlayerView?.player === player) {
+            activePlayerView?.player = null
+        }
+        activePlayerView = null
+        activeOwnerToken = null
+        activeVideoUrl = null
+        activeUseEffects = null
+        player.playWhenReady = false
+        player.clearVideoSurface()
+        player.stop()
+        player.release()
+        internalPlayer = null
+    }
+}
+
+@OptIn(UnstableApi::class)
 @Composable
 private fun LiveMp4FullScreenPlayer(
     videoUrl: String,
@@ -1097,13 +1369,12 @@ private fun LiveMp4FullScreenPlayer(
     thumbnailUrl: String,
     isActive: Boolean,
     muted: Boolean,
-    onVideoReadyChanged: (Boolean) -> Unit = {},
+    sharedExoPlayer: SharedDetailExoPlayer,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val latestOnVideoReadyChanged by rememberUpdatedState(onVideoReadyChanged)
     var isHostResumed by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
@@ -1135,7 +1406,6 @@ private fun LiveMp4FullScreenPlayer(
     LaunchedEffect(shouldPlay, activeVideoUrl) {
         if (!shouldPlay) {
             isVideoReady = false
-            latestOnVideoReadyChanged(false)
         }
     }
 
@@ -1151,8 +1421,6 @@ private fun LiveMp4FullScreenPlayer(
                 .scale(Scale.FILL)
                 .memoryCachePolicy(if (bypassThumbCache) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
                 .diskCachePolicy(if (bypassThumbCache) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
-                .bitmapConfig(Bitmap.Config.ARGB_8888)
-                .allowHardware(false)
                 .build()
         }
 
@@ -1172,9 +1440,9 @@ private fun LiveMp4FullScreenPlayer(
             ActiveExoPlayerOverlay(
                 videoUrl = activeVideoUrl,
                 muted = muted,
+                sharedExoPlayer = sharedExoPlayer,
                 onReadyChanged = { ready ->
                     isVideoReady = ready
-                    latestOnVideoReadyChanged(ready)
                 },
                 onFatalError = { error ->
                     val canTryFallback = !useFallbackUrl &&
@@ -1196,7 +1464,6 @@ private fun LiveMp4FullScreenPlayer(
                         }
                         isVideoReady = false
                         playbackFailed = true
-                        latestOnVideoReadyChanged(false)
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
@@ -1220,137 +1487,62 @@ private fun LiveMp4FullScreenPlayer(
 private fun ActiveExoPlayerOverlay(
     videoUrl: String,
     muted: Boolean,
+    sharedExoPlayer: SharedDetailExoPlayer,
     onReadyChanged: (Boolean) -> Unit = {},
     onFatalError: (PlaybackException) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
+    val ownerToken = remember { Any() }
     val latestOnReadyChanged by rememberUpdatedState(onReadyChanged)
     val latestOnFatalError by rememberUpdatedState(onFatalError)
+    val latestMuted by rememberUpdatedState(muted)
     // Disabled by default for Zero-Copy hardware TextureView output (R2 videos are pre-cleaned via FFmpeg).
     var useEffects by remember(videoUrl) { mutableStateOf(DelogoEffect.shouldEnableRuntimeDelogo()) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
-    val screenBounds = remember(context) {
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        if (wm == null) {
-            1080 to 1920
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = wm.currentWindowMetrics.bounds
-            bounds.width().coerceAtLeast(480) to bounds.height().coerceAtLeast(640)
-        } else {
-            val metrics = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            wm.defaultDisplay?.getRealMetrics(metrics)
-            (metrics.widthPixels.takeIf { it > 0 } ?: 1080) to
-                (metrics.heightPixels.takeIf { it > 0 } ?: 1920)
-        }
-    }
-
-    val player = remember(videoUrl, useEffects) {
-        val renderersFactory = DefaultRenderersFactory(context)
-            .setEnableDecoderFallback(true)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(NetworkModule.MEDIA_USER_AGENT)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(20_000)
-            .setReadTimeoutMs(30_000)
-        val mediaSourceFactory = DefaultMediaSourceFactory(
-            DefaultDataSource.Factory(context, httpDataSourceFactory),
-        )
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(1500, 3000, 500, 1000)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
-        val trackParams = TrackSelectionParameters.Builder(context)
-            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, muted)
-            .setMaxVideoSize(screenBounds.first, screenBounds.second)
-            .build()
-
-        ExoPlayer.Builder(context, renderersFactory)
-            .setMediaSourceFactory(mediaSourceFactory)
-            .setLoadControl(loadControl)
-            .build()
-            .apply {
-                trackSelectionParameters = trackParams
-                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
-                repeatMode = Player.REPEAT_MODE_ONE
-                volume = if (muted) 0f else 1f
-                if (useEffects) {
-                    setVideoEffects(listOf(DelogoEffect()))
-                }
-                addListener(
-                    object : Player.Listener {
-                        override fun onPlayerError(error: PlaybackException) {
-                            runCatching {
-                                Log.e(
-                                    "LIVE_DEBUG",
-                                    "ExoPlayer error url=$videoUrl useEffects=$useEffects code=${error.errorCodeName}",
-                                    error,
-                                )
-                            }
-                            if (useEffects) {
-                                useEffects = false
-                            } else {
-                                latestOnFatalError(error)
-                            }
-                        }
-                    },
-                )
-                setMediaItem(MediaItem.fromUri(videoUrl))
-                prepare()
-                playWhenReady = true
-                play()
-            }
-    }
-
-    DisposableEffect(player, muted) {
-        player.volume = if (muted) 0f else 1f
-        player.trackSelectionParameters = TrackSelectionParameters.Builder(context)
-            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, muted)
-            .setMaxVideoSize(screenBounds.first, screenBounds.second)
-            .build()
-        onDispose {
-            player.pause()
-        }
-    }
-
-    DisposableEffect(player) {
-        val readinessListener = object : Player.Listener {
+    DisposableEffect(sharedExoPlayer, ownerToken, videoUrl, useEffects) {
+        val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                latestOnReadyChanged(
-                    playbackState == Player.STATE_READY && player.playerError == null,
-                )
+                latestOnReadyChanged(playbackState == Player.STATE_READY)
             }
 
             override fun onRenderedFirstFrame() {
-                if (player.playbackState == Player.STATE_READY && player.playerError == null) {
-                    latestOnReadyChanged(true)
-                }
+                latestOnReadyChanged(true)
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                runCatching {
+                    Log.e(
+                        "LIVE_DEBUG",
+                        "ExoPlayer error url=$videoUrl useEffects=$useEffects code=${error.errorCodeName}",
+                        error,
+                    )
+                }
                 latestOnReadyChanged(false)
-            }
-        }
-        latestOnReadyChanged(
-            player.playbackState == Player.STATE_READY && player.playerError == null,
-        )
-        player.addListener(readinessListener)
-
-        onDispose {
-            latestOnReadyChanged(false)
-            player.removeListener(readinessListener)
-            playerViewRef?.let { view ->
-                if (view.player === player) {
-                    view.player = null
+                if (useEffects) {
+                    useEffects = false
+                } else {
+                    latestOnFatalError(error)
                 }
             }
-            player.clearVideoSurface()
-            player.stop()
-            player.release()
         }
+        sharedExoPlayer.activate(
+            ownerToken = ownerToken,
+            playerView = playerViewRef,
+            videoUrl = videoUrl,
+            muted = latestMuted,
+            useEffects = useEffects,
+            listener = listener,
+            onReadyStateSnapshot = { ready -> latestOnReadyChanged(ready) },
+        )
+        onDispose {
+            latestOnReadyChanged(false)
+            sharedExoPlayer.deactivate(ownerToken = ownerToken, playerView = playerViewRef)
+        }
+    }
+
+    LaunchedEffect(sharedExoPlayer, ownerToken, muted) {
+        sharedExoPlayer.updateAudioConfig(ownerToken = ownerToken, muted = muted)
     }
 
     AndroidView(
@@ -1362,14 +1554,12 @@ private fun ActiveExoPlayerOverlay(
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                 playerViewRef = this
-                this.player = player
+                sharedExoPlayer.bindView(ownerToken = ownerToken, playerView = this)
             }
         },
         update = { view ->
             playerViewRef = view
-            if (view.player !== player) {
-                view.player = player
-            }
+            sharedExoPlayer.bindView(ownerToken = ownerToken, playerView = view)
         },
         onRelease = { view ->
             view.player = null

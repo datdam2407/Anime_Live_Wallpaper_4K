@@ -86,20 +86,23 @@ import androidx.navigation.toRoute
 import com.example.ads.AdaptiveBannerAd
 import com.example.ads.findActivity
 import com.example.domain.model.WallpaperTarget
-import com.example.ui.components.RateLimitBreatherDialog
 import com.example.ui.navigation.CategoriesRoute
 import com.example.ui.navigation.DetailRoute
+import com.example.ui.navigation.DoubleDetailRoute
 import com.example.ui.navigation.FavoritesRoute
 import com.example.ui.navigation.HomeRoute
 import com.example.ui.navigation.SearchRoute
 import com.example.ui.navigation.SettingsRoute
+import com.example.ui.navigation.SetupWallpaperRoute
 import com.example.ui.navigation.SplashRoute
 import com.example.ui.screens.CategoriesScreen
 import com.example.ui.screens.DetailPreviewScreen
+import com.example.ui.screens.DoubleDetailScreen
 import com.example.ui.screens.FavoritesScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SetupWallpaperScreen
 import com.example.ui.screens.SplashScreen
 import com.example.ui.state.FeedStatus
 import com.example.ui.state.MainViewModel
@@ -157,6 +160,7 @@ private fun KuroWallAppRoot(
     val consentManager = appContainer.consentManager
     val interstitialAdManager = appContainer.interstitialAdManager
     val nativeAdManager = appContainer.nativeAdManager
+    val rewardedAdManager = appContainer.rewardedAdManager
     val canRequestAds by consentManager.canRequestAds.collectAsStateWithLifecycle()
     val isPrivacyOptionsRequired by consentManager.privacyOptionsRequired.collectAsStateWithLifecycle()
     val coroutineScope = rememberCoroutineScope()
@@ -202,13 +206,10 @@ private fun KuroWallAppRoot(
 
     // Gather Google UMP GDPR/CCPA consent BEFORE initializing MobileAds and preloading ads.
     // Native Ad buffer preload is deferred until Home/Categories feed is loaded to protect Show Rate.
-    LaunchedEffect(activity, consentManager, interstitialAdManager) {
+    LaunchedEffect(activity, consentManager) {
         if (activity != null) {
             consentManager.gatherConsentAndInitializeAds(
                 activity = activity,
-                onAdsReady = {
-                    interstitialAdManager.preload(context)
-                },
             )
         }
     }
@@ -294,7 +295,9 @@ private fun KuroWallAppRoot(
     }
 
     val isFullScreenRoute = currentDestination?.hasRoute<SplashRoute>() == true ||
-            currentDestination?.hasRoute<DetailRoute>() == true
+            currentDestination?.hasRoute<DetailRoute>() == true ||
+            currentDestination?.hasRoute<SetupWallpaperRoute>() == true ||
+            currentDestination?.hasRoute<DoubleDetailRoute>() == true
 
     var homeScrollTopTick by rememberSaveable { mutableIntStateOf(0) }
     var categoriesScrollTopTick by rememberSaveable { mutableIntStateOf(0) }
@@ -482,16 +485,28 @@ private fun KuroWallAppRoot(
                                 },
                             ) {
                                 val homeState by viewModel.homeState.collectAsStateWithLifecycle()
+                                val staticFacets by viewModel.staticCatalogFacets.collectAsStateWithLifecycle()
                                 val favoriteIdsState = viewModel.favoriteIds.collectAsStateWithLifecycle()
+                                val doubleWallpapers by viewModel.doubleWallpapers.collectAsStateWithLifecycle()
+                                val isDoubleLoading by viewModel.isDoubleWallpapersLoading.collectAsStateWithLifecycle()
                                 val homeFeedReady = (homeState.feedStatus as? FeedStatus.Success)
                                     ?.items?.isNotEmpty() == true
-                                LaunchedEffect(canRequestAds, homeFeedReady, nativeAdManager) {
+                                LaunchedEffect(
+                                    canRequestAds,
+                                    homeFeedReady,
+                                    nativeAdManager,
+                                    interstitialAdManager,
+                                    rewardedAdManager,
+                                ) {
                                     if (canRequestAds && homeFeedReady) {
                                         nativeAdManager.preloadBuffer()
+                                        interstitialAdManager.preload(context)
+                                        rewardedAdManager.preload(context)
                                     }
                                 }
                                 HomeScreen(
                                     uiState = homeState,
+                                    staticFacets = staticFacets,
                                     favoriteIdsState = favoriteIdsState,
                                     onSearchInputChange = viewModel::onSearchInputChange,
                                     onSubmitSearch = { viewModel.submitSearch() },
@@ -504,38 +519,74 @@ private fun KuroWallAppRoot(
                                     onToggleLiveTag = viewModel::toggleLiveTag,
                                     onClearLiveFilters = viewModel::clearLiveFilters,
                                     onSelectTab = viewModel::selectTab,
+                                    onSelectHomeTab = viewModel::selectHomeTab,
+                                    onSelectPopularSeries = viewModel::selectPopularSeries,
                                     onApplyFilter = viewModel::applyFilter,
                                     onRefresh = viewModel::refreshFeed,
                                     onLoadMore = viewModel::loadMore,
                                     onOpenDetail = { index ->
+                                        val items = (homeState.feedStatus as? FeedStatus.Success)?.items.orEmpty()
+                                        val clicked = items.getOrNull(index)
+                                        if (clicked != null) {
+                                            viewModel.openWallpaperInSeriesDetail(clicked)
+                                            navController.navigate(
+                                                DetailRoute(
+                                                    startIndex = 0,
+                                                    feedSource = DetailRoute.FEED_SERIES,
+                                                ),
+                                            )
+                                        } else {
+                                            navController.navigate(
+                                                DetailRoute(
+                                                    startIndex = index,
+                                                    feedSource = DetailRoute.FEED_MAIN,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                    onOpenFeaturedWallpaper = { wallpaper ->
+                                        viewModel.openWallpaperInSeriesDetail(wallpaper)
                                         navController.navigate(
                                             DetailRoute(
-                                                startIndex = index,
-                                                feedSource = DetailRoute.FEED_MAIN,
+                                                startIndex = 0,
+                                                feedSource = DetailRoute.FEED_SERIES,
                                             ),
                                         )
                                     },
                                     onToggleFavorite = viewModel::toggleFavorite,
+                                    doubleWallpapers = doubleWallpapers,
+                                    isDoubleLoading = isDoubleLoading,
+                                    onSelectDoubleFilterMode = viewModel::selectDoubleFilterMode,
+                                    onOpenDoubleDetail = { item ->
+                                        viewModel.selectDoubleWallpaper(item)
+                                        navController.navigate(DoubleDetailRoute(doubleId = item.id))
+                                    },
                                     scrollToTopTick = homeScrollTopTick,
                                 )
                             }
 
                             composable<CategoriesRoute> {
-                                val categories by viewModel.filteredCategories.collectAsStateWithLifecycle()
+                                val staticFacets by viewModel.staticCatalogFacets.collectAsStateWithLifecycle()
                                 val categoryFilterText by viewModel.categoryFilterText.collectAsStateWithLifecycle()
-                                val categoryPreviews by viewModel.animeCategoryPreviews.collectAsStateWithLifecycle()
                                 CategoriesScreen(
-                                    categories = categories,
+                                    seriesCollections = staticFacets.allSeriesCollections,
                                     filterText = categoryFilterText,
-                                    categoryPreviews = categoryPreviews,
                                     onFilterChange = viewModel::updateCategorySearch,
-                                    onVisibleCategoriesChanged = viewModel::requestAnimeCategoryPreviews,
-                                    onOpenCategoryDetail = { category, startIndex ->
-                                        viewModel.openAnimeCategoryInDetail(category)
+                                    onOpenSeriesWallpaper = { clickedWallpaper ->
+                                        viewModel.openWallpaperInSeriesDetail(clickedWallpaper)
                                         navController.navigate(
                                             DetailRoute(
-                                                startIndex = startIndex,
-                                                feedSource = DetailRoute.FEED_COLLECTION,
+                                                startIndex = 0,
+                                                feedSource = DetailRoute.FEED_SERIES,
+                                            ),
+                                        )
+                                    },
+                                    onOpenOtherSeriesWallpaper = { clickedWallpaper ->
+                                        viewModel.openOtherSeriesInDetail(clickedWallpaper)
+                                        navController.navigate(
+                                            DetailRoute(
+                                                startIndex = 0,
+                                                feedSource = DetailRoute.FEED_SERIES,
                                             ),
                                         )
                                     },
@@ -546,11 +597,13 @@ private fun KuroWallAppRoot(
 
                             composable<SearchRoute> {
                                 val liveFacets by viewModel.searchLiveFacets.collectAsStateWithLifecycle()
+                                val staticFacets by viewModel.staticCatalogFacets.collectAsStateWithLifecycle()
                                 val verifiedStaticTags by viewModel.searchVerifiedStaticTags.collectAsStateWithLifecycle()
                                 val trendingBanners by viewModel.searchTrendingBanners.collectAsStateWithLifecycle()
                                 val searchCategoryCovers by viewModel.searchCategoryCovers.collectAsStateWithLifecycle()
                                 SearchScreen(
                                     liveFacets = liveFacets,
+                                    staticFacets = staticFacets,
                                     verifiedStaticTags = verifiedStaticTags,
                                     trendingBanners = trendingBanners,
                                     categoryCovers = searchCategoryCovers,
@@ -643,6 +696,8 @@ private fun KuroWallAppRoot(
                                 val actionState by viewModel.detailActionState.collectAsStateWithLifecycle()
                                 val favoriteIdsState = viewModel.favoriteIds.collectAsStateWithLifecycle()
                                 val settings by viewModel.settings.collectAsStateWithLifecycle()
+                                val seriesState by viewModel.seriesDetailState.collectAsStateWithLifecycle()
+                                val isSeriesSource = route.feedSource == DetailRoute.FEED_SERIES
                                 val isCollectionSource = route.feedSource == DetailRoute.FEED_COLLECTION
                                 val isMainSource = route.feedSource == DetailRoute.FEED_MAIN
 
@@ -653,6 +708,13 @@ private fun KuroWallAppRoot(
                                 val isLoadingMore: Boolean
 
                                 when {
+                                    isSeriesSource -> {
+                                        feed = seriesState.items
+                                        totalCountHint = seriesState.items.size
+                                        isLoadingFeed = seriesState.items.isEmpty()
+                                        hasMore = false
+                                        isLoadingMore = false
+                                    }
                                     isCollectionSource -> {
                                         val collectionDetailState by viewModel.collectionDetailState.collectAsStateWithLifecycle()
                                         feed = collectionDetailState.items
@@ -692,7 +754,7 @@ private fun KuroWallAppRoot(
 
                                 DetailPreviewScreen(
                                     wallpapers = feed,
-                                    initialIndex = route.startIndex,
+                                    initialIndex = if (isSeriesSource) seriesState.initialIndex else route.startIndex,
                                     favoriteIdsState = favoriteIdsState,
                                     isProcessing = actionState.isProcessingAction,
                                     processingLabel = actionState.processingLabel,
@@ -704,7 +766,17 @@ private fun KuroWallAppRoot(
                                             navController.popBackStack()
                                         }
                                     },
-                                    onSetStaticWallpaper = viewModel::setStaticWallpaper,
+                                    onSetStaticWallpaper = { wp, target, scaleMode ->
+                                        viewModel.setStaticWallpaper(
+                                            wallpaper = wp,
+                                            target = target,
+                                            scaleMode = scaleMode,
+                                        )
+                                    },
+                                    onOpenSetupWallpaper = { wp ->
+                                        viewModel.selectWallpaperForSetup(wp)
+                                        navController.navigate(SetupWallpaperRoute(wallpaperId = wp.id))
+                                    },
                                     onSetLiveWallpaper = viewModel::applyLiveWallpaper,
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     onDismissAppliedSuccess = viewModel::dismissAppliedSuccess,
@@ -721,6 +793,158 @@ private fun KuroWallAppRoot(
                                             isMainSource -> viewModel.loadMore()
                                         }
                                     },
+                                    seriesName = if (isSeriesSource) seriesState.seriesName else null,
+                                    seriesSessionId = if (isSeriesSource) seriesState.sessionId else 0L,
+                                    fallbackCategory = if (isSeriesSource) seriesState.fallbackCategory else null,
+                                    onExploreCategory = if (isSeriesSource) {
+                                        { categoryName ->
+                                            viewModel.openCategoryFromDetail(categoryName)
+                                            navController.popBackStack()
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
+
+                            composable<SetupWallpaperRoute>(
+                                enterTransition = {
+                                    fadeIn(animationSpec = tween(260, easing = FastOutSlowInEasing))
+                                },
+                                popExitTransition = {
+                                    fadeOut(animationSpec = tween(220, easing = FastOutSlowInEasing))
+                                },
+                            ) { entry ->
+                                val route = entry.toRoute<SetupWallpaperRoute>()
+                                val selectedForSetup by viewModel.selectedWallpaperForSetup.collectAsStateWithLifecycle()
+                                val actionState by viewModel.detailActionState.collectAsStateWithLifecycle()
+                                val resolvedWallpaper = remember(route.wallpaperId, selectedForSetup) {
+                                    selectedForSetup?.takeIf { it.id == route.wallpaperId }
+                                        ?: viewModel.resolveWallpaperForSetup(route.wallpaperId)
+                                }
+
+                                SetupWallpaperScreen(
+                                    wallpaper = resolvedWallpaper,
+                                    isProcessing = actionState.isProcessingAction,
+                                    processingLabel = actionState.processingLabel,
+                                    progressPercent = actionState.liveDownloadProgress,
+                                    appliedSuccessTarget = actionState.appliedSuccessTarget,
+                                    onBack = { navController.popBackStack() },
+                                    onApplyWallpaper = { wp, target, filter, brightness ->
+                                        viewModel.setStaticWallpaper(
+                                            wallpaper = wp,
+                                            target = target,
+                                            filter = filter,
+                                            brightness = brightness,
+                                        )
+                                    },
+                                    onDownloadPortrait = { wp, filter, brightness ->
+                                        val startPortraitDownload = {
+                                            viewModel.downloadFilteredWallpaper(
+                                                wallpaper = wp,
+                                                filter = filter,
+                                                brightness = brightness,
+                                                cropToPortrait = true,
+                                            )
+                                        }
+                                        rewardedAdManager.show(
+                                            activity = activity,
+                                            onRewardEarned = startPortraitDownload,
+                                            onFallback = startPortraitDownload,
+                                            onDismissedWithoutReward = {
+                                                coroutineScope.launch {
+                                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                                    snackbarHostState.showSnackbar(
+                                                        message = "Watch the short ad to unlock Portrait download.",
+                                                        duration = SnackbarDuration.Short,
+                                                    )
+                                                }
+                                            },
+                                        )
+                                    },
+                                    onDownloadOriginal = { wp, filter, brightness ->
+                                        val startOriginalDownload = {
+                                            viewModel.downloadFilteredWallpaper(
+                                                wallpaper = wp,
+                                                filter = filter,
+                                                brightness = brightness,
+                                                cropToPortrait = false,
+                                            )
+                                        }
+                                        rewardedAdManager.show(
+                                            activity = activity,
+                                            onRewardEarned = startOriginalDownload,
+                                            onFallback = startOriginalDownload,
+                                            onDismissedWithoutReward = {
+                                                coroutineScope.launch {
+                                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                                    snackbarHostState.showSnackbar(
+                                                        message = "Watch the short ad to unlock Original resolution download.",
+                                                        duration = SnackbarDuration.Short,
+                                                    )
+                                                }
+                                            },
+                                        )
+                                    },
+                                    onDismissAppliedSuccess = viewModel::dismissAppliedSuccess,
+                                )
+                            }
+
+                            composable<DoubleDetailRoute>(
+                                enterTransition = {
+                                    fadeIn(animationSpec = tween(260, easing = FastOutSlowInEasing)) +
+                                            scaleIn(
+                                                initialScale = 0.96f,
+                                                animationSpec = tween(260, easing = FastOutSlowInEasing),
+                                            )
+                                },
+                                popExitTransition = {
+                                    fadeOut(animationSpec = tween(220, easing = FastOutSlowInEasing)) +
+                                            scaleOut(
+                                                targetScale = 0.96f,
+                                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                            )
+                                },
+                            ) { entry ->
+                                val route = entry.toRoute<DoubleDetailRoute>()
+                                val selectedDouble by viewModel.selectedDoubleWallpaper.collectAsStateWithLifecycle()
+                                val doubleList by viewModel.doubleWallpapers.collectAsStateWithLifecycle()
+                                val actionState by viewModel.detailActionState.collectAsStateWithLifecycle()
+                                val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
+                                val resolvedDouble = remember(route.doubleId, selectedDouble, doubleList) {
+                                    selectedDouble?.takeIf { it.id == route.doubleId }
+                                        ?: doubleList.firstOrNull { it.id == route.doubleId }
+                                        ?: viewModel.resolveDoubleWallpaper(route.doubleId)
+                                }
+
+                                DoubleDetailScreen(
+                                    item = resolvedDouble,
+                                    isFavorite = resolvedDouble != null && resolvedDouble.id in favoriteIds,
+                                    isProcessing = actionState.isProcessingAction,
+                                    processingLabel = actionState.processingLabel,
+                                    progressPercent = actionState.liveDownloadProgress,
+                                    appliedSuccessTarget = actionState.appliedSuccessTarget,
+                                    onBack = { navController.popBackStack() },
+                                    onRequestUnlock = { onUnlocked ->
+                                        rewardedAdManager.show(
+                                            activity = activity,
+                                            onRewardEarned = onUnlocked,
+                                            onFallback = onUnlocked,
+                                            onDismissedWithoutReward = {
+                                                coroutineScope.launch {
+                                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                                    snackbarHostState.showSnackbar(
+                                                        message = "Watch the short ad to unlock this Double Wallpaper.",
+                                                        duration = SnackbarDuration.Short,
+                                                    )
+                                                }
+                                            },
+                                        )
+                                    },
+                                    onApplyDoubleWallpaper = viewModel::applyDoubleWallpaper,
+                                    onDownloadDoubleWallpaper = viewModel::downloadDoubleWallpaperPair,
+                                    onToggleFavorite = viewModel::toggleDoubleFavorite,
+                                    onDismissAppliedSuccess = viewModel::dismissAppliedSuccess,
                                 )
                             }
                         }
@@ -733,27 +957,6 @@ private fun KuroWallAppRoot(
                     }
                 }
             }
-        }
-
-        RateLimitBreatherHost(
-            viewModel = viewModel,
-            isSplashRoute = currentDestination?.hasRoute<SplashRoute>() == true,
-        )
-    }
-}
-
-@Composable
-private fun RateLimitBreatherHost(
-    viewModel: MainViewModel,
-    isSplashRoute: Boolean,
-) {
-    val rateLimitDistraction by viewModel.rateLimitDistraction.collectAsStateWithLifecycle()
-    rateLimitDistraction?.let { prompt ->
-        if (!isSplashRoute) {
-            RateLimitBreatherDialog(
-                prompt = prompt,
-                onDismiss = viewModel::dismissRateLimitDistraction,
-            )
         }
     }
 }

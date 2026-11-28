@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,6 +56,8 @@ import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -68,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -78,6 +84,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -103,7 +110,11 @@ import com.example.domain.model.FacetType
 import com.example.domain.model.LiveCatalogFacets
 import com.example.domain.model.LiveSearchSuggestion
 import com.example.domain.model.LiveTagChip
+import com.example.domain.model.PopularSeriesItem
+import com.example.domain.model.PopularTagItem
 import com.example.domain.model.SearchSuggestionType
+import com.example.domain.model.StaticCatalogFacets
+import com.example.domain.model.toSearchKey
 import com.example.ui.components.CURATED_STATIC_TAGS
 import com.example.ui.components.SearchSuggestionStrip
 import com.example.ui.theme.CrimsonBlade
@@ -349,6 +360,7 @@ private val EXPLORE_CATEGORY_VISUALS: Map<String, TrendingCategoryVisualStyle> =
 @Composable
 fun SearchScreen(
     liveFacets: LiveCatalogFacets,
+    staticFacets: StaticCatalogFacets = StaticCatalogFacets(),
     verifiedStaticTags: List<LiveTagChip> = emptyList(),
     trendingBanners: List<AppWallpaper>,
     categoryCovers: Map<String, CategoryCoverCandidate>,
@@ -361,9 +373,11 @@ fun SearchScreen(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val gridState = rememberLazyGridState()
     var lastHandledScrollTick by rememberSaveable { mutableIntStateOf(scrollToTopTick) }
     var query by rememberSaveable { mutableStateOf("") }
+    var isSearchFocused by remember { mutableStateOf(false) }
     var suggestions by remember { mutableStateOf<List<LiveSearchSuggestion>>(emptyList()) }
 
     LaunchedEffect(query, liveFacets) {
@@ -456,15 +470,33 @@ fun SearchScreen(
             SearchPillBar(
                 query = query,
                 onQueryChange = { query = it },
+                onFocusChanged = { focused -> isSearchFocused = focused },
                 onSubmit = {
                     val trimmed = query.trim()
                     if (trimmed.isNotEmpty()) {
                         focusManager.clearFocus()
+                        keyboardController?.hide()
                         onSearchSubmit(trimmed, false, null, null)
                     }
                 },
                 onClear = { query = "" },
             )
+
+            // Zero-State Panel: hiển thị ngay khi focus ô Search và chưa nhập từ khóa
+            if (isSearchFocused && query.isEmpty() &&
+                (staticFacets.popularSeries.isNotEmpty() || staticFacets.popularTags.isNotEmpty())
+            ) {
+                SearchZeroStatePanel(
+                    popularSeries = staticFacets.popularSeries,
+                    popularTags = staticFacets.popularTags,
+                    onQuickSelect = { selectedText ->
+                        query = selectedText
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                        onSearchSubmit(selectedText, false, false, null)
+                    },
+                )
+            }
 
             // Instant Autocomplete Suggestion Strip while typing
             SearchSuggestionStrip(
@@ -682,6 +714,7 @@ fun SearchScreen(
 private fun SearchPillBar(
     query: String,
     onQueryChange: (String) -> Unit,
+    onFocusChanged: (Boolean) -> Unit = {},
     onSubmit: () -> Unit,
     onClear: () -> Unit,
 ) {
@@ -716,6 +749,7 @@ private fun SearchPillBar(
                 keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onFocusChanged { onFocusChanged(it.isFocused) }
                     .testTag("search_screen_input"),
             )
         }
@@ -748,6 +782,120 @@ private fun SearchPillBar(
                 tint = InkWhite,
                 modifier = Modifier.size(24.dp),
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SearchZeroStatePanel(
+    popularSeries: List<PopularSeriesItem>,
+    popularTags: List<PopularTagItem>,
+    onQuickSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .testTag("search_zero_state_panel"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (popularSeries.isNotEmpty()) {
+            Text(
+                text = "Popular Series",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = InkWhite,
+            )
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                items(
+                    items = popularSeries,
+                    key = { "zero_series_${it.normalizedKey}" },
+                ) { series ->
+                    Surface(
+                        onClick = { onQuickSelect(series.displayName) },
+                        shape = RoundedCornerShape(50),
+                        color = ObsidianSurfaceElevated,
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .testTag("zero_state_series_${series.normalizedKey}"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                        ) {
+                            if (series.thumbnailUrl.isNotBlank()) {
+                                val thumbReq = remember(series.thumbnailUrl) {
+                                    ImageRequest.Builder(context)
+                                        .data(series.thumbnailUrl)
+                                        .size(72, 72)
+                                        .precision(Precision.INEXACT)
+                                        .scale(Scale.FILL)
+                                        .memoryCachePolicy(CachePolicy.ENABLED)
+                                        .diskCachePolicy(CachePolicy.ENABLED)
+                                        .build()
+                                }
+                                AsyncImage(
+                                    model = thumbReq,
+                                    contentDescription = series.displayName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = series.displayName,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = InkWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (popularTags.isNotEmpty()) {
+            Text(
+                text = "Popular Tags",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = InkWhite,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                popularTags.forEach { tag ->
+                    SuggestionChip(
+                        onClick = { onQuickSelect(tag.tag) },
+                        label = {
+                            Text(
+                                text = "#${tag.tag}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = InkWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        colors = SuggestionChipDefaults.suggestionChipColors(
+                            containerColor = ObsidianSurfaceElevated,
+                            labelColor = InkWhite,
+                        ),
+                        border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.4f)),
+                        modifier = Modifier.testTag("zero_state_tag_${tag.tag.toSearchKey()}"),
+                    )
+                }
+            }
         }
     }
 }
@@ -960,7 +1108,6 @@ private fun TrendingCategoryCard(
                     .scale(Scale.FILL)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .diskCachePolicy(CachePolicy.ENABLED)
-                    .allowHardware(false)
                     .crossfade(120)
                     .build()
             }

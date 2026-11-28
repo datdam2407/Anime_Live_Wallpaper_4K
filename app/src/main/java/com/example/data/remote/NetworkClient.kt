@@ -175,11 +175,4 @@ object NetworkClient {
             .build()
             .create(LiveCatalogApi::class.java)
     }
-
-    /**
-     * Wallhaven API OkHttpClient (6h online disk cache, 7d offline fallback) to shield against 429 limits.
-     */
-    fun createWallhavenOkHttp(context: Context): OkHttpClient {
-        return buildCachedOkHttp(context, "wallhaven_cache", maxAgeHours = 6)
-    }
 }

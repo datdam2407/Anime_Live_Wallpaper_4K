@@ -1,10 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,13 +14,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -41,24 +37,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,38 +64,62 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Scale
 import com.example.KuroWallApplication
-import com.example.ads.CategoryGridEntry
 import com.example.ads.NativeAdCard
 import com.example.ads.NativeAdManager
 import com.example.ads.NativeAdStyle
-import com.example.ads.buildCategoriesWithProgressiveAds
-import com.example.domain.model.AnimeCategory
-import com.example.domain.model.AnimeSeriesPreview
+import com.example.ads.calculateProgressiveAdPositions
+import com.example.data.repository.StaticCatalogRepository
+import com.example.domain.model.AppWallpaper
+import com.example.domain.model.SeriesCollectionItem
+import com.example.domain.model.toSearchKey
 import com.example.ui.theme.CrimsonBlade
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkWhite
-import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianVoid
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
+import com.kuroanimelivewallpapers.app.R
+
+private sealed interface SeriesFeedGridEntry {
+    data class SeriesRow(val series: SeriesCollectionItem) : SeriesFeedGridEntry
+    data class NativeAdSlot(val slotKey: String) : SeriesFeedGridEntry
+}
+
+private fun buildSeriesEntriesWithProgressiveAds(
+    seriesList: List<SeriesCollectionItem>,
+    includeAds: Boolean,
+): List<SeriesFeedGridEntry> {
+    if (seriesList.isEmpty()) return emptyList()
+    if (!includeAds) {
+        return seriesList.map { SeriesFeedGridEntry.SeriesRow(it) }
+    }
+    val thresholds = calculateProgressiveAdPositions(totalItems = seriesList.size).toSet()
+    if (thresholds.isEmpty()) {
+        return seriesList.map { SeriesFeedGridEntry.SeriesRow(it) }
+    }
+    val entries = ArrayList<SeriesFeedGridEntry>(seriesList.size + thresholds.size)
+    seriesList.forEachIndexed { index, series ->
+        entries += SeriesFeedGridEntry.SeriesRow(series)
+        val countSoFar = index + 1
+        if (countSoFar in thresholds) {
+            entries += SeriesFeedGridEntry.NativeAdSlot(slotKey = "anime_series_ad_$countSoFar")
+        }
+    }
+    return entries
+}
 
 /**
- * Displays all 200 curated anime series in collection-row format:
- * each row shows the anime title above a 4-panel portrait wallpaper strip,
- * with the 4th panel displaying the remaining count (+N) when more than 4 wallpapers exist.
- * Only currently visible rows trigger throttled, cache-first preview loads.
+ * Displays the complete Anime Series catalog from [StaticCatalogFacets.allSeriesCollections]
+ * sorted descending by wallpaper count, rendered as 4-image vertical strips with overflow count
+ * badges on the 4th tile and progressive Native Ads interspersed.
  */
 @Composable
 fun CategoriesScreen(
-    categories: List<AnimeCategory>,
+    seriesCollections: List<SeriesCollectionItem>,
     filterText: String,
-    categoryPreviews: Map<String, AnimeSeriesPreview> = emptyMap(),
     onFilterChange: (String) -> Unit,
-    onVisibleCategoriesChanged: (List<AnimeCategory>) -> Unit = {},
-    onOpenCategoryDetail: (category: AnimeCategory, startIndex: Int) -> Unit,
+    onOpenSeriesWallpaper: (AppWallpaper) -> Unit,
+    onOpenOtherSeriesWallpaper: (AppWallpaper) -> Unit = onOpenSeriesWallpaper,
     scrollToTopTick: Int = 0,
     modifier: Modifier = Modifier,
     nativeAdManager: NativeAdManager? = null,
@@ -110,13 +128,21 @@ fun CategoriesScreen(
     val gridState = rememberLazyGridState()
     var lastHandledScrollTick by rememberSaveable { mutableIntStateOf(scrollToTopTick) }
     var lastHandledFilterText by rememberSaveable { mutableStateOf(filterText) }
-    var visibleSeriesLimit by rememberSaveable(filterText) { mutableIntStateOf(CATEGORIES_PAGE_SIZE) }
 
-    val pagedCategories = remember(categories, visibleSeriesLimit) {
-        categories.take(visibleSeriesLimit.coerceAtLeast(CATEGORIES_PAGE_SIZE))
-    }
-    val hasMoreCategories by remember(categories.size, pagedCategories.size) {
-        derivedStateOf { pagedCategories.size < categories.size }
+    val filteredSeries = remember(seriesCollections, filterText) {
+        val trimmed = filterText.trim()
+        if (trimmed.isEmpty()) {
+            seriesCollections
+        } else {
+            val normalizedQuery = trimmed.toSearchKey()
+            seriesCollections.filter { series ->
+                series.displayName.contains(trimmed, ignoreCase = true) ||
+                    series.normalizedKey.contains(trimmed, ignoreCase = true) ||
+                    (normalizedQuery.isNotEmpty() &&
+                        (series.normalizedKey.contains(normalizedQuery) ||
+                            series.displayName.toSearchKey().contains(normalizedQuery)))
+            }
+        }
     }
 
     LaunchedEffect(scrollToTopTick) {
@@ -135,12 +161,12 @@ fun CategoriesScreen(
     LaunchedEffect(filterText) {
         if (filterText != lastHandledFilterText) {
             lastHandledFilterText = filterText
-            visibleSeriesLimit = CATEGORIES_PAGE_SIZE
             if (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0) {
                 gridState.scrollToItem(0, 0)
             }
         }
     }
+
     val resolvedAdManager = remember(context, nativeAdManager) {
         nativeAdManager ?: (context.applicationContext as? KuroWallApplication)?.container?.nativeAdManager
     }
@@ -148,53 +174,18 @@ fun CategoriesScreen(
         (context.applicationContext as? KuroWallApplication)?.container?.consentManager
     }
     val canRequestAds = consentManager?.canRequestAds?.collectAsStateWithLifecycle()?.value ?: true
-    val gridEntries = remember(pagedCategories) {
-        buildCategoriesWithProgressiveAds(pagedCategories)
-    }
 
-    LaunchedEffect(resolvedAdManager, canRequestAds, pagedCategories.isNotEmpty()) {
-        if (canRequestAds && pagedCategories.isNotEmpty()) {
+    LaunchedEffect(resolvedAdManager, canRequestAds, seriesCollections.isNotEmpty()) {
+        if (canRequestAds && seriesCollections.isNotEmpty()) {
             resolvedAdManager?.preloadBuffer()
         }
     }
 
-    // Automatically paginate Anime 200+ in smooth 18-series chunks as the user approaches the bottom.
-    LaunchedEffect(gridState, gridEntries.size, hasMoreCategories) {
-        snapshotFlow {
-            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible to gridState.layoutInfo.totalItemsCount
-        }
-            .distinctUntilChanged()
-            .collect { (lastVisible, totalCount) ->
-                if (hasMoreCategories && totalCount > 0 && lastVisible >= totalCount - 5) {
-                    visibleSeriesLimit = (visibleSeriesLimit + CATEGORIES_PAGE_SIZE).coerceAtMost(categories.size)
-                }
-            }
-    }
-
-    // Observe visible viewport rows (plus 1 lookahead) to load 4-panel thumbnail previews safely.
-    LaunchedEffect(gridState, gridEntries) {
-        snapshotFlow {
-            val visibleIndices = gridState.layoutInfo.visibleItemsInfo.map { it.index }
-            if (visibleIndices.isEmpty()) {
-                gridEntries.filterIsInstance<CategoryGridEntry.CategoryItem>()
-                    .take(4)
-                    .map { it.category }
-            } else {
-                val first = visibleIndices.min()
-                val last = (visibleIndices.max() + 1).coerceAtMost(gridEntries.lastIndex)
-                (first..last).mapNotNull { idx ->
-                    (gridEntries.getOrNull(idx) as? CategoryGridEntry.CategoryItem)?.category
-                }
-            }
-        }
-            .distinctUntilChanged()
-            .collectLatest { visibleCategories ->
-                if (visibleCategories.isNotEmpty()) {
-                    delay(300L)
-                    onVisibleCategoriesChanged(visibleCategories)
-                }
-            }
+    val gridEntries = remember(filteredSeries, canRequestAds) {
+        buildSeriesEntriesWithProgressiveAds(
+            seriesList = filteredSeries,
+            includeAds = canRequestAds,
+        )
     }
 
     BoxWithConstraints(
@@ -202,7 +193,8 @@ fun CategoriesScreen(
             .fillMaxSize()
             .background(ObsidianVoid),
     ) {
-        val columnCount = if (maxWidth >= 840.dp) 2 else 1
+        // 1 column on phones, 2 columns on tablets / expanded layouts
+        val columnCount = if (maxWidth >= 600.dp) 2 else 1
 
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
@@ -216,7 +208,7 @@ fun CategoriesScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "200 Anime Worlds",
+                        text = stringResource(id = R.string.categories_screen_title),
                         style = MaterialTheme.typography.headlineLarge,
                         color = InkWhite,
                     )
@@ -225,10 +217,12 @@ fun CategoriesScreen(
                         shape = RoundedCornerShape(50),
                     ) {
                         Text(
-                            text = "${categories.size} SERIES",
+                            text = stringResource(id = R.string.categories_series_count_badge, filteredSeries.size),
                             style = MaterialTheme.typography.labelMedium,
                             color = CrimsonBlade,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .testTag("categories_series_count_badge"),
                         )
                     }
                 }
@@ -247,7 +241,7 @@ fun CategoriesScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Search,
-                        contentDescription = "Filter 200 anime list",
+                        contentDescription = stringResource(id = R.string.categories_search_cd),
                         tint = InkMuted,
                         modifier = Modifier.size(20.dp),
                     )
@@ -255,7 +249,7 @@ fun CategoriesScreen(
                     Box(modifier = Modifier.weight(1f)) {
                         if (filterText.isEmpty()) {
                             Text(
-                                text = "Filter 200 anime series…",
+                                text = stringResource(id = R.string.categories_search_hint),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = InkMuted,
                             )
@@ -278,7 +272,7 @@ fun CategoriesScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = "Clear filter",
+                                contentDescription = stringResource(id = R.string.categories_clear_filter_cd),
                                 tint = InkMuted,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -292,68 +286,91 @@ fun CategoriesScreen(
                 columns = GridCells.Fixed(columnCount),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("categories_grid"),
             ) {
-                itemsIndexed(
-                    items = gridEntries,
-                    key = { _, entry ->
-                        when (entry) {
-                            is CategoryGridEntry.CategoryItem -> "cat_${entry.category.id}"
-                            is CategoryGridEntry.NativeAdSlot -> entry.slotKey
-                        }
-                    },
-                    span = { _, entry ->
-                        when (entry) {
-                            is CategoryGridEntry.NativeAdSlot -> GridItemSpan(maxLineSpan)
-                            is CategoryGridEntry.CategoryItem -> GridItemSpan(1)
-                        }
-                    },
-                ) { _, entry ->
-                    when (entry) {
-                        is CategoryGridEntry.CategoryItem -> {
-                            AnimeCollectionStripRow(
-                                category = entry.category,
-                                preview = categoryPreviews[entry.category.id],
-                                onTileClick = { tileIndex ->
-                                    onOpenCategoryDetail(entry.category, tileIndex)
-                                },
-                            )
-                        }
-
-                        is CategoryGridEntry.NativeAdSlot -> {
-                            NativeAdCard(
-                                style = NativeAdStyle.GRID_CARD,
-                                slotKey = entry.slotKey,
-                                nativeAdManager = resolvedAdManager,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                }
-
-                if (hasMoreCategories) {
+                if (seriesCollections.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 12.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
+                                .padding(vertical = 48.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             CircularProgressIndicator(
                                 color = CrimsonBlade,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(28.dp),
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = "Loading more anime worlds (${pagedCategories.size}/${categories.size})…",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = stringResource(id = R.string.categories_loading),
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = InkMuted,
                             )
+                        }
+                    }
+                } else if (filteredSeries.isEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = stringResource(id = R.string.categories_empty_match, filterText),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = InkMuted,
+                            )
+                        }
+                    }
+                } else {
+                    items(
+                        items = gridEntries,
+                        key = { entry ->
+                            when (entry) {
+                                is SeriesFeedGridEntry.SeriesRow -> "series_row_${entry.series.normalizedKey}"
+                                is SeriesFeedGridEntry.NativeAdSlot -> entry.slotKey
+                            }
+                        },
+                        span = { entry ->
+                            when (entry) {
+                                is SeriesFeedGridEntry.SeriesRow -> GridItemSpan(1)
+                                is SeriesFeedGridEntry.NativeAdSlot -> GridItemSpan(maxLineSpan)
+                            }
+                        },
+                        contentType = { entry ->
+                            when (entry) {
+                                is SeriesFeedGridEntry.SeriesRow -> "series_strip_row"
+                                is SeriesFeedGridEntry.NativeAdSlot -> "native_ad_slot"
+                            }
+                        },
+                    ) { entry ->
+                        when (entry) {
+                            is SeriesFeedGridEntry.SeriesRow -> {
+                                val isOtherRow = entry.series.normalizedKey == StaticCatalogRepository.OTHER_SERIES_KEY
+                                SeriesCollectionStripRow(
+                                    series = entry.series,
+                                    onOpenWallpaper = { clickedWallpaper ->
+                                        if (isOtherRow) {
+                                            onOpenOtherSeriesWallpaper(clickedWallpaper)
+                                        } else {
+                                            onOpenSeriesWallpaper(clickedWallpaper)
+                                        }
+                                    },
+                                )
+                            }
+                            is SeriesFeedGridEntry.NativeAdSlot -> {
+                                NativeAdCard(
+                                    style = NativeAdStyle.GRID_CARD,
+                                    slotKey = entry.slotKey,
+                                    nativeAdManager = resolvedAdManager,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
                     }
                 }
@@ -362,151 +379,134 @@ fun CategoriesScreen(
     }
 }
 
-private const val CATEGORIES_PAGE_SIZE = 18
-
 @Composable
-private fun AnimeCollectionStripRow(
-    category: AnimeCategory,
-    preview: AnimeSeriesPreview?,
-    onTileClick: (Int) -> Unit,
+fun SeriesCollectionStripRow(
+    series: SeriesCollectionItem,
+    onOpenWallpaper: (AppWallpaper) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val density = LocalDensity.current
-    val accentColor = Color(category.accentHex)
-    val tileWidthPx = remember(density) { with(density) { 120.dp.roundToPx() } }
-    val tileHeightPx = remember(density) { with(density) { 210.dp.roundToPx() } }
-    val thumbnails = preview?.thumbnailUrls.orEmpty()
-    val remainingBadge = preview?.formatRemainingBadge()
-    val isLoading = preview == null || (preview.isLoading && thumbnails.isEmpty())
-
-    val shimmerAlpha = if (isLoading) {
-        val transition = rememberInfiniteTransition(label = "category_strip_shimmer")
-        transition.animateFloat(
-            initialValue = 0.28f,
-            targetValue = 0.62f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 900),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "shimmer_alpha",
-        ).value
-    } else {
-        0.35f
-    }
+    val firstWallpaper = series.previewWallpapers.firstOrNull()
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .testTag("category_card_${category.id}"),
+            .testTag("series_collection_row_${series.normalizedKey}"),
     ) {
-        // Anime title header — tapping opens DetailPreviewScreen starting at photo #1
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .clickable { onTileClick(0) }
-                .padding(top = 2.dp, bottom = 8.dp, start = 2.dp, end = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .clickable(
+                    enabled = firstWallpaper != null,
+                    role = Role.Button,
+                    onClickLabel = stringResource(id = R.string.categories_open_series_cd, series.displayName),
+                    onClick = { firstWallpaper?.let(onOpenWallpaper) },
+                )
+                .padding(horizontal = 4.dp, vertical = 8.dp)
+                .testTag("series_collection_header_${series.normalizedKey}"),
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = category.title,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                ),
+                text = series.displayName,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 color = InkWhite,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = "Open ${category.title} collection",
-                tint = InkMuted,
-                modifier = Modifier.size(20.dp),
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "${series.totalCount}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = InkMuted,
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = stringResource(id = R.string.categories_open_series_cd, series.displayName),
+                    tint = InkMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
 
-        // 4-panel seamless portrait strip — tapping any tile opens DetailPreviewScreen at that exact photo
-        val stripShape = RoundedCornerShape(14.dp)
+        Spacer(modifier = Modifier.height(4.dp))
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(176.dp)
-                .clip(stripShape)
-                .background(ObsidianSurface)
-                .border(1.dp, HairlineBorder.copy(alpha = 0.7f), stripShape),
+                .clip(RoundedCornerShape(12.dp))
+                .background(ObsidianSurfaceElevated)
+                .border(1.dp, HairlineBorder, RoundedCornerShape(12.dp)),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            val overflowText = series.overflowBadgeText
             for (slotIndex in 0 until 4) {
-                val thumbUrl = thumbnails.getOrNull(slotIndex)
-                val isLastSlot = slotIndex == 3
-                val targetIndex = if (thumbnails.isNotEmpty()) {
-                    slotIndex.coerceAtMost(thumbnails.lastIndex)
-                } else {
-                    slotIndex
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    ObsidianSurfaceElevated,
-                                    accentColor.copy(alpha = shimmerAlpha * (0.28f + slotIndex * 0.06f)),
-                                    ObsidianVoid,
-                                ),
-                            ),
-                        )
-                        .clickable { onTileClick(targetIndex) }
-                        .testTag("category_tile_${category.id}_$slotIndex"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (!thumbUrl.isNullOrBlank()) {
-                        val request = remember(thumbUrl, tileWidthPx, tileHeightPx) {
-                            ImageRequest.Builder(context)
-                                .data(thumbUrl)
-                                .size(tileWidthPx, tileHeightPx)
-                                .precision(Precision.INEXACT)
-                                .scale(Scale.FILL)
-                                .memoryCachePolicy(CachePolicy.ENABLED)
-                                .diskCachePolicy(CachePolicy.ENABLED)
-                                .crossfade(220)
-                                .build()
-                        }
+                val wallpaper = series.previewWallpapers.getOrNull(slotIndex)
+                if (wallpaper != null) {
+                    val thumbUrl = wallpaper.thumbnailUrl.ifBlank { wallpaper.imageUrl }
+                    val request = remember(thumbUrl) {
+                        ImageRequest.Builder(context)
+                            .data(thumbUrl)
+                            .size(270, 480)
+                            .precision(Precision.INEXACT)
+                            .scale(Scale.FILL)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .crossfade(140)
+                            .build()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .background(ObsidianSurfaceElevated)
+                            .clickable(
+                                role = Role.Image,
+                                onClick = { onOpenWallpaper(wallpaper) },
+                            )
+                            .testTag("series_collection_thumb_${series.normalizedKey}_$slotIndex"),
+                    ) {
                         AsyncImage(
                             model = request,
-                            contentDescription = "${category.title} wallpaper ${slotIndex + 1}",
+                            contentDescription = "${series.displayName} #${slotIndex + 1}",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )
-                    }
-
-                    // 4th tile overlay displaying remaining count (+116, +22, +1.2K, etc.)
-                    if (isLastSlot && remainingBadge != null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(ObsidianVoid.copy(alpha = 0.56f))
-                                .testTag("category_remaining_${category.id}"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = remainingBadge,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    letterSpacing = (-0.2).sp,
-                                ),
-                                color = InkWhite,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                        if (slotIndex == 3 && overflowText != null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.58f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = overflowText,
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    ),
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .background(ObsidianSurfaceElevated.copy(alpha = 0.55f)),
+                    )
                 }
             }
         }

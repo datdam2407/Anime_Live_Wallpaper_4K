@@ -39,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -337,8 +338,11 @@ fun AdaptiveBannerAd(
                                     isAdFailed = true
                                 }
                             }
-                            loadAd(AdRequest.Builder().build())
                         }
+                    }
+
+                    LaunchedEffect(adView) {
+                        adView.loadAd(AdRequest.Builder().build())
                     }
 
                     DisposableEffect(lifecycleOwner, adView) {

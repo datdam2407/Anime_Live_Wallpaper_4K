@@ -310,5 +310,29 @@ class AdMobPolicyTest {
         assertEquals(1, AdMobConstants.NATIVE_AD_BUFFER_SIZE)
         assertTrue(AdMobConstants.INTERSTITIAL_COOLDOWN_MS >= 180_000L)
         assertTrue(AdMobConstants.DETAIL_VIEW_BACK_THRESHOLD >= 5)
+        assertEquals("ca-app-pub-3940256099942544/5224354917", AdMobConstants.TEST_REWARDED_UNIT_ID)
+    }
+
+    @Test
+    fun `rewarded ad manager gracefully grants download when ad not loaded without affecting interstitial cooldown`() {
+        val rewardedManager = com.example.ads.RewardedAdManager(
+            appContext = null,
+            adUnitId = AdMobConstants.TEST_REWARDED_UNIT_ID,
+        )
+        var rewardedCount = 0
+        var fallbackCount = 0
+        var dismissedWithoutRewardCount = 0
+
+        assertEquals(false, rewardedManager.isAdReady)
+        rewardedManager.show(
+            activity = null,
+            onRewardEarned = { rewardedCount++ },
+            onFallback = { fallbackCount++ },
+            onDismissedWithoutReward = { dismissedWithoutRewardCount++ },
+        )
+
+        assertEquals(0, rewardedCount)
+        assertEquals(1, fallbackCount)
+        assertEquals(0, dismissedWithoutRewardCount)
     }
 }

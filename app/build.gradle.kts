@@ -17,6 +17,7 @@ val testAdMobAppId = "ca-app-pub-3940256099942544~3347511713"
 val testAdMobBannerId = "ca-app-pub-3940256099942544/9214589741"
 val testAdMobInterstitialId = "ca-app-pub-3940256099942544/1033173712"
 val testAdMobNativeId = "ca-app-pub-3940256099942544/2247696110"
+val testAdMobRewardedId = "ca-app-pub-3940256099942544/5224354917"
 
 val useProductionAdMob = readEnvConfig("ADMOB_USE_PRODUCTION_IDS").equals("true", ignoreCase = true)
 val releaseAdMobAppId = if (useProductionAdMob) {
@@ -39,6 +40,11 @@ val releaseAdMobNativeId = if (useProductionAdMob) {
 } else {
   testAdMobNativeId
 }
+val releaseAdMobRewardedId = if (useProductionAdMob) {
+  readEnvConfig("ADMOB_PROD_REWARDED_AD_UNIT_ID") ?: testAdMobRewardedId
+} else {
+  testAdMobRewardedId
+}
 
 plugins {
   alias(libs.plugins.android.application)
@@ -57,8 +63,8 @@ android {
     applicationId = "com.kuroanimelivewallpapers.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 5
-    versionName = "2.0.2"
+    versionCode = 6
+    versionName = "2.0.3"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -92,6 +98,7 @@ android {
       buildConfigField("String", "ADMOB_BANNER_AD_UNIT_ID", "\"$releaseAdMobBannerId\"")
       buildConfigField("String", "ADMOB_INTERSTITIAL_AD_UNIT_ID", "\"$releaseAdMobInterstitialId\"")
       buildConfigField("String", "ADMOB_NATIVE_AD_UNIT_ID", "\"$releaseAdMobNativeId\"")
+      buildConfigField("String", "ADMOB_REWARDED_AD_UNIT_ID", "\"$releaseAdMobRewardedId\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
@@ -102,9 +109,10 @@ android {
       buildConfigField("String", "ADMOB_BANNER_AD_UNIT_ID", "\"$testAdMobBannerId\"")
       buildConfigField("String", "ADMOB_INTERSTITIAL_AD_UNIT_ID", "\"$testAdMobInterstitialId\"")
       buildConfigField("String", "ADMOB_NATIVE_AD_UNIT_ID", "\"$testAdMobNativeId\"")
+      buildConfigField("String", "ADMOB_REWARDED_AD_UNIT_ID", "\"$testAdMobRewardedId\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
-     // signingConfig = signingConfigs.getByName("debugConfig")
+   //   signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
   compileOptions {

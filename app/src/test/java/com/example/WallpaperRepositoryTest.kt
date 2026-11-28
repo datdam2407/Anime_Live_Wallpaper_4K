@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.data.local.CacheExpiryPolicy
+import com.example.data.local.FileWallpaperLocalCache
+import com.example.data.local.InMemoryWallpaperLocalCache
 import com.example.data.local.LiveWallpaperDownloader
 import com.example.data.local.dao.WallpaperDao
 import com.example.data.local.entity.CachedWallpaperEntity
@@ -9,37 +11,24 @@ import com.example.data.local.entity.QueryCacheMetaEntity
 import com.example.data.remote.LiveCatalogApi
 import com.example.data.remote.LiveCatalogResponse
 import com.example.data.remote.LiveWallpaperItem
-import com.example.data.remote.RedditChild
-import com.example.data.remote.RedditImageSource
-import com.example.data.remote.RedditListingData
-import com.example.data.remote.RedditPost
-import com.example.data.remote.RedditPreview
-import com.example.data.remote.RedditPreviewImage
 import com.example.data.remote.RedditResponse
 import com.example.data.remote.RedditService
-import com.example.data.remote.WallhavenItem
-import com.example.data.remote.WallhavenResponse
-import com.example.data.remote.WallhavenService
-import com.example.data.remote.WallhavenThumbs
+import com.example.data.remote.StaticCatalogResponse
+import com.example.data.repository.ColorBucketMask
 import com.example.data.repository.LiveWallpaperRepository
+import com.example.data.repository.StaticCatalogRepository
 import com.example.data.repository.WallpaperRepository
-import com.example.domain.model.RatioFilter
-import com.example.domain.model.ResolutionTier
-import com.example.domain.model.SortOption
+import com.example.domain.model.StaticFilterState
+import com.example.domain.model.TrendingAnimeTopic
 import com.example.domain.model.WallpaperFilter
-import java.io.File
-import java.io.IOException
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.ResponseBody.Companion.toResponseBody
-import java.util.Collections
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
+import com.example.domain.model.toSearchKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.runTest
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,6 +36,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.Response
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 class WallpaperRepositoryTest {
 
@@ -115,310 +107,15 @@ class WallpaperRepositoryTest {
         }
     }
 
-    @Test
-    fun `includes non-FHD reddit images when resolution tier is ALL and caches 24h`() = runTest {
-        var wallhavenCalls = 0
-        val fakeWallhaven = object : WallhavenService {
-            override suspend fun searchAnime(
-                query: String?,
-                categories: String,
-                purity: String,
-                ratios: String?,
-                atleast: String?,
-                sorting: String,
-                order: String?,
-                topRange: String?,
-                page: Int,
-            ): Response<WallhavenResponse> {
-                wallhavenCalls++
-                return Response.success(
-                    WallhavenResponse(
-                        data = listOf(
-                            WallhavenItem(
-                                id = "wh1",
-                                path = "https://w.wallhaven.cc/full/wh1.png",
-                                dimensionX = 2160,
-                                dimensionY = 3840,
-                                thumbs = WallhavenThumbs(original = "https://th.wallhaven.cc/orig/wh1.jpg"),
-                            ),
-                        ),
-                    ),
-                )
-            }
-        }
-
-        val fakeReddit = object : RedditService {
-            override suspend fun searchSubreddit(
-                subreddit: String,
-                query: String,
-                restrictSr: String,
-                sort: String,
-                time: String,
-                limit: Int,
-            ): Response<RedditResponse> = Response.success(
-                RedditResponse(
-                    data = RedditListingData(
-                        children = listOf(
-                            RedditChild(
-                                RedditPost(
-                                    id = "hd720",
-                                    title = "720p Portrait",
-                                    url = "https://i.redd.it/hd720.jpg",
-                                    thumbnail = "https://b.thumbs.redditmedia.com/hd720.jpg",
-                                    preview = RedditPreview(
-                                        images = listOf(
-                                            RedditPreviewImage(
-                                                source = RedditImageSource("https://i.redd.it/hd720.jpg", 720, 1280),
-                                            ),
-                                        ),
-                                    ),
-                                ),
-                            ),
-                            RedditChild(
-                                RedditPost(
-                                    id = "qhd1",
-                                    title = "Gojo 2K",
-                                    url = "https://i.redd.it/qhd1.png",
-                                    thumbnail = "https://b.thumbs.redditmedia.com/qhd1.jpg",
-                                    preview = RedditPreview(
-                                        images = listOf(
-                                            RedditPreviewImage(
-                                                source = RedditImageSource("https://i.redd.it/qhd1.png", 1440, 2560),
-                                            ),
-                                        ),
-                                    ),
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
-            )
-        }
-
-        val repo = WallpaperRepository(fakeWallhaven, fakeReddit, FakeWallpaperDao())
-        val firstResult = repo.getWallpapers(
-            query = "Jujutsu Kaisen",
-            isLive = false,
-            filter = WallpaperFilter(resolution = ResolutionTier.ALL),
-        )
-        assertFalse(firstResult.isFromCache)
-        assertEquals(3, firstResult.wallpapers.size)
-        assertTrue(firstResult.wallpapers.any { it.id == "rd_hd720" && it.resolutionLabel == "HD" })
-
-        // Second call within 24h returns straight from Room cache without hitting Wallhaven again
-        val cachedResult = repo.getWallpapers(
-            query = "Jujutsu Kaisen",
-            isLive = false,
-            filter = WallpaperFilter(resolution = ResolutionTier.ALL),
-        )
-        assertTrue(cachedResult.isFromCache)
-        assertEquals(1, wallhavenCalls)
-    }
-
-    @Test
-    fun `home trending fetches initial 3 hot anime and queues remaining series on scroll`() = runTest {
-        val capturedQueries = Collections.synchronizedList(mutableListOf<String?>())
-        val capturedPages = Collections.synchronizedList(mutableListOf<Int>())
-        val fakeWallhaven = object : WallhavenService {
-            override suspend fun searchAnime(
-                query: String?,
-                categories: String,
-                purity: String,
-                ratios: String?,
-                atleast: String?,
-                sorting: String,
-                order: String?,
-                topRange: String?,
-                page: Int,
-            ): Response<WallhavenResponse> {
-                capturedQueries.add(query)
-                capturedPages.add(page)
-                val safeId = (query ?: "top").replace(Regex("[^a-zA-Z0-9]"), "")
-                return Response.success(
-                    WallhavenResponse(
-                        data = listOf(
-                            WallhavenItem(
-                                id = "${safeId}_p$page",
-                                path = "https://w.wallhaven.cc/full/${safeId}_p$page.png",
-                                dimensionX = 2160,
-                                dimensionY = 3840,
-                                thumbs = WallhavenThumbs(original = "https://th.wallhaven.cc/orig/${safeId}_p$page.jpg"),
-                            ),
-                        ),
-                    ),
-                )
-            }
-        }
-
-        val emptyReddit = object : RedditService {
-            override suspend fun searchSubreddit(
-                subreddit: String,
-                query: String,
-                restrictSr: String,
-                sort: String,
-                time: String,
-                limit: Int,
-            ): Response<RedditResponse> = Response.success(RedditResponse())
-        }
-
-        val repo = WallpaperRepository(
-            wallhavenApi = fakeWallhaven,
-            redditApi = emptyReddit,
-            wallpaperDao = FakeWallpaperDao(),
-            wallhavenRateLimiter = com.example.data.remote.WallhavenRateLimiter(minSpacingMillis = 0L),
-        )
-        val page1 = repo.getWallpapers(
-            query = WallpaperRepository.HOME_TRENDING_KEY,
-            isLive = false,
-            filter = WallpaperFilter(),
-            page = 1,
-        )
-
-        assertEquals(
-            setOf("Frieren: Beyond Journey's End", "Jujutsu Kaisen", "JoJo's Bizarre Adventure"),
-            capturedQueries.toSet(),
-        )
-        assertEquals(listOf(1, 1, 3), capturedPages.sorted())
-        assertEquals(3, page1.wallpapers.size)
-        assertTrue(page1.hasMore)
-        assertTrue(page1.wallpapers.none { it.animeSeries == "Trending Anime" })
-
-        val page2 = repo.getWallpapers(
-            query = WallpaperRepository.HOME_TRENDING_KEY,
-            isLive = false,
-            filter = WallpaperFilter(),
-            page = 2,
-        )
-        assertEquals(6, capturedQueries.size)
-        assertEquals(
-            setOf("Re:Zero", "Oshi no Ko", "Witch Hat Atelier"),
-            capturedQueries.drop(3).toSet(),
-        )
-        assertEquals(3, page2.wallpapers.size)
-    }
-
-    @Test
-    fun `handles wallhaven 429 rate limit gracefully and preserves reddit results`() = runTest {
-        val rateLimitedWallhaven = object : WallhavenService {
-            override suspend fun searchAnime(
-                query: String?,
-                categories: String,
-                purity: String,
-                ratios: String?,
-                atleast: String?,
-                sorting: String,
-                order: String?,
-                topRange: String?,
-                page: Int,
-            ): Response<WallhavenResponse> = Response.error(429, "Too Many Requests".toResponseBody())
-        }
-
-        val fakeReddit = object : RedditService {
-            override suspend fun searchSubreddit(
-                subreddit: String,
-                query: String,
-                restrictSr: String,
-                sort: String,
-                time: String,
-                limit: Int,
-            ): Response<RedditResponse> = Response.success(
-                RedditResponse(
-                    data = RedditListingData(
-                        children = listOf(
-                            RedditChild(
-                                RedditPost(
-                                    id = "rd99",
-                                    title = "Frieren 4K",
-                                    url = "https://i.redd.it/rd99.jpg",
-                                    thumbnail = "https://b.thumbs.redditmedia.com/rd99.jpg",
-                                    preview = RedditPreview(
-                                        images = listOf(
-                                            RedditPreviewImage(
-                                                source = RedditImageSource("https://i.redd.it/rd99.jpg", 2160, 3840),
-                                            ),
-                                        ),
-                                    ),
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
-            )
-        }
-
-        val repo = WallpaperRepository(rateLimitedWallhaven, fakeReddit, FakeWallpaperDao())
-        val result = repo.getWallpapers("Frieren", isLive = false, filter = WallpaperFilter())
-
-        assertTrue(result.rateLimited)
-        assertEquals(1, result.wallpapers.size)
-    }
-
-    @Test
-    fun `prefetchTrendingQueueBatch warms page 2 into cache so scroll uses cache without extra API calls`() = runTest {
-        val wallhavenCalls = AtomicInteger(0)
-        val wallhaven = object : WallhavenService {
-            override suspend fun searchAnime(
-                query: String?,
-                categories: String,
-                purity: String,
-                ratios: String?,
-                atleast: String?,
-                sorting: String,
-                order: String?,
-                topRange: String?,
-                page: Int,
-            ): Response<WallhavenResponse> {
-                val callNum = wallhavenCalls.incrementAndGet()
-                val q = query ?: "anime"
-                return Response.success(
-                    WallhavenResponse(
-                        data = listOf(
-                            WallhavenItem(
-                                id = "${q.hashCode()}_$page",
-                                path = "https://w.wallhaven.cc/full/01/sample_$callNum.jpg",
-                                dimensionX = 2160,
-                                dimensionY = 3840,
-                                thumbs = WallhavenThumbs(
-                                    large = "https://th.wallhaven.cc/lg/01/sample_$callNum.jpg",
-                                    original = "https://th.wallhaven.cc/orig/01/sample_$callNum.jpg",
-                                ),
-                            ),
-                        ),
-                    ),
-                )
-            }
-        }
-        val unusedReddit = object : RedditService {
-            override suspend fun searchSubreddit(
-                subreddit: String,
-                query: String,
-                restrictSr: String,
-                sort: String,
-                time: String,
-                limit: Int,
-            ): Response<RedditResponse> = Response.success(RedditResponse())
-        }
-        val repo = WallpaperRepository(
-            wallhavenApi = wallhaven,
-            redditApi = unusedReddit,
-            wallpaperDao = FakeWallpaperDao(),
-        )
-
-        repo.warmupLiveCatalog()
-        repo.prefetchTrendingQueueBatch(filter = WallpaperFilter(), page = 2)
-        val callsAfterPrefetch = wallhavenCalls.get()
-        assertEquals(3, callsAfterPrefetch)
-
-        // Scrolling down to page 2 should read from Room cache with 0 additional Wallhaven calls
-        val page2Result = repo.getWallpapers(
-            query = WallpaperRepository.HOME_TRENDING_KEY,
-            isLive = false,
-            filter = WallpaperFilter(),
-            page = 2,
-        )
-        assertTrue(page2Result.isFromCache)
-        assertEquals(3, page2Result.wallpapers.size)
-        assertEquals(callsAfterPrefetch, wallhavenCalls.get())
+    private val emptyReddit = object : RedditService {
+        override suspend fun searchSubreddit(
+            subreddit: String,
+            query: String,
+            restrictSr: String,
+            sort: String,
+            time: String,
+            limit: Int,
+        ): Response<RedditResponse> = Response.success(RedditResponse())
     }
 
     @Test
@@ -427,7 +124,7 @@ class WallpaperRepositoryTest {
         val now = 10_000_000_000L
         val retentionMillis = CacheExpiryPolicy.MAX_RETENTION_MILLIS
         val expiredTimestamp = now - retentionMillis - 60_000L
-        val staleButRetainedTimestamp = now - TimeUnit.HOURS.toMillis(16) // Expired for refresh, kept for Offline Mode
+        val staleButRetainedTimestamp = now - TimeUnit.HOURS.toMillis(16)
 
         dao.replaceCacheForKey(
             cacheKey = "expired_key",
@@ -438,13 +135,13 @@ class WallpaperRepositoryTest {
                     positionIndex = 0,
                     title = "Old",
                     animeSeries = "Old",
-                    imageUrl = "https://w.wallhaven.cc/full/old.jpg",
-                    thumbnailUrl = "https://th.wallhaven.cc/orig/old.jpg",
+                    imageUrl = "https://cdn.example.com/full/old.jpg",
+                    thumbnailUrl = "https://cdn.example.com/thumb/old.jpg",
                     videoUrl = null,
                     isLive = false,
                     width = 1920,
                     height = 1080,
-                    source = "Wallhaven",
+                    source = "R2",
                     category = "old_relevance",
                     cachedAt = expiredTimestamp,
                 ),
@@ -462,13 +159,13 @@ class WallpaperRepositoryTest {
                     positionIndex = 0,
                     title = "Offline Safe",
                     animeSeries = "Frieren",
-                    imageUrl = "https://w.wallhaven.cc/full/new.jpg",
-                    thumbnailUrl = "https://th.wallhaven.cc/orig/new.jpg",
+                    imageUrl = "https://cdn.example.com/full/new.jpg",
+                    thumbnailUrl = "https://cdn.example.com/thumb/new.jpg",
                     videoUrl = null,
                     isLive = false,
                     width = 1920,
                     height = 1080,
-                    source = "Wallhaven",
+                    source = "R2",
                     category = "frieren_toplist",
                     cachedAt = staleButRetainedTimestamp,
                 ),
@@ -478,131 +175,13 @@ class WallpaperRepositoryTest {
             expiresAtMillis = staleButRetainedTimestamp + CacheExpiryPolicy.TOPLIST_FEED_TTL_MILLIS,
         )
 
-        val unusedWallhaven = object : WallhavenService {
-            override suspend fun searchAnime(
-                query: String?,
-                categories: String,
-                purity: String,
-                ratios: String?,
-                atleast: String?,
-                sorting: String,
-                order: String?,
-                topRange: String?,
-                page: Int,
-            ): Response<WallhavenResponse> = Response.success(WallhavenResponse())
-        }
-        val unusedReddit = object : RedditService {
-            override suspend fun searchSubreddit(
-                subreddit: String,
-                query: String,
-                restrictSr: String,
-                sort: String,
-                time: String,
-                limit: Int,
-            ): Response<RedditResponse> = Response.success(RedditResponse())
-        }
-
-        val repo = WallpaperRepository(unusedWallhaven, unusedReddit, dao, clock = { now })
+        val repo = WallpaperRepository(emptyReddit, dao, clock = { now })
         repo.pruneExpiredCache(nowMillis = now)
 
         assertTrue(dao.getCachedWallpapers("expired_key").isEmpty())
         assertNull(dao.getCacheTimestamp("expired_key"))
         assertEquals(1, dao.getCachedWallpapers("offline_fallback_key").size)
         assertEquals(staleButRetainedTimestamp, dao.getCacheTimestamp("offline_fallback_key"))
-    }
-
-    @Test
-    fun `cache expiry policy enforces 12h default and toplist TTL with offline fallback`() = runTest {
-        var currentTimeMillis = 1_000_000_000L
-        val wallhavenCalls = AtomicInteger(0)
-        var failNetwork = false
-
-        val fakeWallhaven = object : WallhavenService {
-            override suspend fun searchAnime(
-                query: String?,
-                categories: String,
-                purity: String,
-                ratios: String?,
-                atleast: String?,
-                sorting: String,
-                order: String?,
-                topRange: String?,
-                page: Int,
-            ): Response<WallhavenResponse> {
-                val callNum = wallhavenCalls.incrementAndGet()
-                if (failNetwork) throw IOException("Device offline")
-                return Response.success(
-                    WallhavenResponse(
-                        data = listOf(
-                            WallhavenItem(
-                                id = "item_$callNum",
-                                path = "https://w.wallhaven.cc/full/wh_$callNum.png",
-                                dimensionX = 2160,
-                                dimensionY = 3840,
-                                thumbs = WallhavenThumbs(original = "https://th.wallhaven.cc/orig/wh_$callNum.jpg"),
-                            ),
-                        ),
-                    ),
-                )
-            }
-        }
-        val emptyReddit = object : RedditService {
-            override suspend fun searchSubreddit(
-                subreddit: String,
-                query: String,
-                restrictSr: String,
-                sort: String,
-                time: String,
-                limit: Int,
-            ): Response<RedditResponse> = Response.success(RedditResponse())
-        }
-
-        val dao = FakeWallpaperDao()
-        val repo = WallpaperRepository(
-            wallhavenApi = fakeWallhaven,
-            redditApi = emptyReddit,
-            wallpaperDao = dao,
-            clock = { currentTimeMillis },
-        )
-
-        val latestFilter = WallpaperFilter(sort = SortOption.RECENT)
-        val toplistFilter = WallpaperFilter(sort = SortOption.TOPLIST)
-
-        // 1. Initial fetch writes to Room (1 Wallhaven call for latest, 1 for toplist)
-        val latestFirst = repo.refreshWallpapersIfNeeded("Naruto", isLive = false, filter = latestFilter)
-        assertFalse(latestFirst.isFromCache)
-        assertEquals(1, wallhavenCalls.get())
-        assertEquals(1, repo.observeCachedWallpapers("Naruto", isLive = false, filter = latestFilter).first().size)
-
-        val toplistFirst = repo.refreshWallpapersIfNeeded("Naruto", isLive = false, filter = toplistFilter)
-        assertFalse(toplistFirst.isFromCache)
-        assertEquals(2, wallhavenCalls.get())
-
-        // 2. Advance 11h 59m: both Latest (12h TTL) and Toplist (12h TTL) must serve from Room with 0 API calls
-        currentTimeMillis += TimeUnit.HOURS.toMillis(11) + TimeUnit.MINUTES.toMillis(59)
-        assertTrue(repo.isFeedCacheFresh("Naruto", isLive = false, filter = latestFilter))
-        assertTrue(repo.isFeedCacheFresh("Naruto", isLive = false, filter = toplistFilter))
-        assertTrue(repo.refreshWallpapersIfNeeded("Naruto", isLive = false, filter = latestFilter).isFromCache)
-        assertTrue(repo.refreshWallpapersIfNeeded("Naruto", isLive = false, filter = toplistFilter).isFromCache)
-        assertEquals(2, wallhavenCalls.get())
-
-        // 3. Advance past 12h (at 12h 01m total): Latest expires & fetches fresh data
-        currentTimeMillis += TimeUnit.MINUTES.toMillis(2)
-        assertFalse(repo.isFeedCacheFresh("Naruto", isLive = false, filter = latestFilter))
-        assertFalse(repo.isFeedCacheFresh("Naruto", isLive = false, filter = toplistFilter))
-
-        val latestRefreshed = repo.refreshWallpapersIfNeeded("Naruto", isLive = false, filter = latestFilter)
-        assertFalse(latestRefreshed.isFromCache)
-        assertEquals(3, wallhavenCalls.get())
-        assertEquals("wh_item_3", latestRefreshed.wallpapers.first().id)
-
-        // 4. While offline past 12h: expired Toplist refresh fails network -> preserves & returns Room cache
-        failNetwork = true
-        val offlineResult = repo.refreshWallpapersIfNeeded("Naruto", isLive = false, filter = toplistFilter)
-        assertTrue(offlineResult.isFromCache)
-        assertEquals(1, offlineResult.wallpapers.size)
-        assertEquals("wh_item_2", offlineResult.wallpapers.first().id)
-        assertEquals(1, repo.getCachedWallpapersSnapshot("Naruto", isLive = false, filter = toplistFilter).size)
     }
 
     @Test
@@ -624,8 +203,8 @@ class WallpaperRepositoryTest {
             }
 
             override suspend fun getLiveCatalogByUrl(url: String): LiveCatalogResponse = getLiveCatalog()
-            override suspend fun fetchStaticCatalogCdn() = Response.success(com.example.data.remote.StaticCatalogResponse())
-            override suspend fun fetchStaticCatalogRaw() = Response.success(com.example.data.remote.StaticCatalogResponse())
+            override suspend fun fetchStaticCatalogCdn() = Response.success(StaticCatalogResponse())
+            override suspend fun fetchStaticCatalogRaw() = Response.success(StaticCatalogResponse())
         }
         val liveRepo = LiveWallpaperRepository(
             api = fakeLiveApi,
@@ -634,31 +213,7 @@ class WallpaperRepositoryTest {
                 downloadClient = OkHttpClient(),
             ),
         )
-        val emptyWallhaven = object : WallhavenService {
-            override suspend fun searchAnime(
-                query: String?,
-                categories: String,
-                purity: String,
-                ratios: String?,
-                atleast: String?,
-                sorting: String,
-                order: String?,
-                topRange: String?,
-                page: Int,
-            ): Response<WallhavenResponse> = Response.success(WallhavenResponse(emptyList()))
-        }
-        val emptyReddit = object : RedditService {
-            override suspend fun searchSubreddit(
-                subreddit: String,
-                query: String,
-                restrictSr: String,
-                sort: String,
-                time: String,
-                limit: Int,
-            ): Response<RedditResponse> = Response.success(RedditResponse())
-        }
         val repo = WallpaperRepository(
-            wallhavenApi = emptyWallhaven,
             redditApi = emptyReddit,
             wallpaperDao = FakeWallpaperDao(),
             liveWallpaperRepository = liveRepo,
@@ -686,917 +241,33 @@ class WallpaperRepositoryTest {
     }
 
     @Test
-    fun `pull-to-refresh rotates static artworks and enforces 45 req per minute guard under rapid refreshes`() = runTest {
-        var nowMs = 5_000_000L
-        val wallhavenCalls = AtomicInteger(0)
-
-        val fakeWallhaven = object : WallhavenService {
-            override suspend fun searchAnime(
-                query: String?,
-                categories: String,
-                purity: String,
-                ratios: String?,
-                atleast: String?,
-                sorting: String,
-                order: String?,
-                topRange: String?,
-                page: Int,
-            ): Response<WallhavenResponse> {
-                val callNum = wallhavenCalls.incrementAndGet()
-                val safeKey = (query ?: "top").replace(Regex("[^a-zA-Z0-9]"), "")
-                val items = (1..8).map { idx ->
-                    WallhavenItem(
-                        id = "${safeKey}_p${page}_c${callNum}_$idx",
-                        path = "https://w.wallhaven.cc/full/01/${safeKey}_p${page}_$idx.jpg",
-                        dimensionX = 2160,
-                        dimensionY = 3840,
-                        thumbs = WallhavenThumbs(
-                            large = "https://th.wallhaven.cc/lg/01/${safeKey}_p${page}_$idx.jpg",
-                            original = "https://th.wallhaven.cc/orig/01/${safeKey}_p${page}_$idx.jpg",
-                        ),
-                    )
-                }
-                return Response.success(WallhavenResponse(data = items))
-            }
-        }
-        val emptyReddit = object : RedditService {
-            override suspend fun searchSubreddit(
-                subreddit: String,
-                query: String,
-                restrictSr: String,
-                sort: String,
-                time: String,
-                limit: Int,
-            ): Response<RedditResponse> = Response.success(RedditResponse())
-        }
-
-        val limiter = com.example.data.remote.WallhavenRateLimiter(
-            minSpacingMillis = 0L,
-            clock = { nowMs },
-        )
-        val repo = WallpaperRepository(
-            wallhavenApi = fakeWallhaven,
-            redditApi = emptyReddit,
-            wallpaperDao = FakeWallpaperDao(),
-            wallhavenRateLimiter = limiter,
-            clock = { nowMs },
-        )
-
-        // 1. Initial Home Trending load (3 calls)
-        val initial = repo.getWallpapers(
-            query = WallpaperRepository.HOME_TRENDING_KEY,
-            isLive = false,
-            filter = WallpaperFilter(),
-            page = 1,
-            forceRefresh = false,
-        )
-        assertEquals(3, wallhavenCalls.get())
-        val initialIds = initial.wallpapers.map { it.id }
-        assertTrue(initialIds.isNotEmpty())
-
-        // 2. First pull-to-refresh rotates to a fresh trending batch with at most 2 Wallhaven calls
-        nowMs += 2_000L
-        val firstRefresh = repo.getWallpapers(
-            query = WallpaperRepository.HOME_TRENDING_KEY,
-            isLive = false,
-            filter = WallpaperFilter(),
-            page = 1,
-            forceRefresh = true,
-        )
-        val callsAfterFirstRefresh = wallhavenCalls.get()
-        assertEquals(5, callsAfterFirstRefresh)
-        assertTrue(firstRefresh.wallpapers.map { it.id } != initialIds)
-
-        // 3. Rapid spam pull-to-refresh 10 times within 10 seconds -> 0 extra Wallhaven calls, fresh shuffled cache!
-        var lastIds = firstRefresh.wallpapers.map { it.id }
-        var orderChangedCount = 0
-        repeat(10) {
-            nowMs += 1_000L
-            val rapidRefresh = repo.getWallpapers(
-                query = WallpaperRepository.HOME_TRENDING_KEY,
-                isLive = false,
-                filter = WallpaperFilter(),
-                page = 1,
-                forceRefresh = true,
-            )
-            assertTrue(rapidRefresh.isFromCache)
-            assertTrue(rapidRefresh.wallpapers.isNotEmpty())
-            val nextIds = rapidRefresh.wallpapers.map { it.id }
-            if (nextIds != lastIds) orderChangedCount++
-            lastIds = nextIds
-        }
-        assertEquals(callsAfterFirstRefresh, wallhavenCalls.get())
-        assertTrue("Expected rapid refreshes to shuffle visible artworks", orderChangedCount >= 8)
-
-        // 4. Even across a full 60-second window with repeated refreshes every 16 seconds,
-        //    total Wallhaven calls remain strictly capped well below 45 req/min!
-        repeat(4) {
-            nowMs += 16_000L
-            val periodicRefresh = repo.getWallpapers(
-                query = WallpaperRepository.HOME_TRENDING_KEY,
-                isLive = false,
-                filter = WallpaperFilter(),
-                page = 1,
-                forceRefresh = true,
-            )
-            assertTrue(periodicRefresh.wallpapers.isNotEmpty())
-        }
-        assertTrue(
-            "Total Wallhaven calls (${wallhavenCalls.get()}) must stay well below 45 req/min",
-            wallhavenCalls.get() <= 13,
-        )
-    }
-
-    @Test
-    fun `wallhaven 200 with zero matches plus reddit 403 does not trigger false server unreachable error`() = runTest {
-        val capturedAtleastList = mutableListOf<String?>()
-        val capturedRatiosList = mutableListOf<String?>()
-        val emptyWallhaven = object : WallhavenService {
-            override suspend fun searchAnime(
-                query: String?,
-                categories: String,
-                purity: String,
-                ratios: String?,
-                atleast: String?,
-                sorting: String,
-                order: String?,
-                topRange: String?,
-                page: Int,
-            ): Response<WallhavenResponse> {
-                capturedAtleastList.add(atleast)
-                capturedRatiosList.add(ratios)
-                return Response.success(WallhavenResponse(data = emptyList()))
-            }
-        }
-        val forbiddenReddit = object : RedditService {
-            override suspend fun searchSubreddit(
-                subreddit: String,
-                query: String,
-                restrictSr: String,
-                sort: String,
-                time: String,
-                limit: Int,
-            ): Response<RedditResponse> = Response.error(403, "Forbidden".toResponseBody())
-        }
-
-        val repo = WallpaperRepository(
-            wallhavenApi = emptyWallhaven,
-            redditApi = forbiddenReddit,
-            wallpaperDao = FakeWallpaperDao(),
-            wallhavenRateLimiter = com.example.data.remote.WallhavenRateLimiter(minSpacingMillis = 0L),
-        )
-
-        val resultAllRatio2K = repo.getWallpapers(
-            query = "ObscureAnimeQuery",
-            isLive = false,
-            filter = WallpaperFilter(resolution = ResolutionTier.QHD_2K, ratio = RatioFilter.ALL),
-        )
-        assertEquals(listOf("1440x1440"), capturedAtleastList)
-        assertEquals(listOf<String?>(null), capturedRatiosList)
-        assertTrue(resultAllRatio2K.wallpapers.isEmpty())
-        assertNull(
-            "Expected clean empty result without false 'Unable to reach wallpaper servers' banner",
-            resultAllRatio2K.warningMessage,
-        )
-
-        capturedAtleastList.clear()
-        capturedRatiosList.clear()
-
-        repo.getWallpapers(
-            query = "ObscureAnimeQuery2",
-            isLive = false,
-            filter = WallpaperFilter(resolution = ResolutionTier.UHD_4K, ratio = RatioFilter.PORTRAIT_MOBILE),
-        )
-        assertEquals("2160x3840", capturedAtleastList.first())
-        assertEquals(
-            listOf(RatioFilter.MOBILE_PORTRAIT_RATIOS, RatioFilter.FALLBACK_PORTRAIT_RATIO),
-            capturedRatiosList,
-        )
-    }
-
-    @Test
-    fun `mobile optimization sends portrait ratios, filters oversized raw files, and caps static pages to 18`() = runTest {
-        var capturedRatios: String? = null
-        val oversizedBytes = 12L * 1024L * 1024L
-        val normalBytes = 1_600_000L
-
-        val fakeWallhaven = object : WallhavenService {
-            override suspend fun searchAnime(
-                query: String?,
-                categories: String,
-                purity: String,
-                ratios: String?,
-                atleast: String?,
-                sorting: String,
-                order: String?,
-                topRange: String?,
-                page: Int,
-            ): Response<WallhavenResponse> {
-                capturedRatios = ratios
-                val oversizedDesktop8K = WallhavenItem(
-                    id = "heavy8k",
-                    path = "https://w.wallhaven.cc/full/01/heavy8k.png",
-                    dimensionX = 7680,
-                    dimensionY = 4320,
-                    fileSize = oversizedBytes,
-                    thumbs = WallhavenThumbs(original = "https://th.wallhaven.cc/orig/01/heavy8k.jpg"),
-                )
-                val mobilePortraitItems = (1..22).map { idx ->
-                    WallhavenItem(
-                        id = "mob_$idx",
-                        path = "https://w.wallhaven.cc/full/01/mob_$idx.jpg",
-                        dimensionX = 1080,
-                        dimensionY = 2400,
-                        fileSize = normalBytes,
-                        thumbs = WallhavenThumbs(
-                            large = "https://th.wallhaven.cc/lg/01/mob_$idx.jpg",
-                            original = "https://th.wallhaven.cc/orig/01/mob_$idx.jpg",
-                        ),
-                    )
-                }
-                return Response.success(
-                    WallhavenResponse(data = listOf(oversizedDesktop8K) + mobilePortraitItems),
-                )
-            }
-        }
-        val emptyReddit = object : RedditService {
-            override suspend fun searchSubreddit(
-                subreddit: String,
-                query: String,
-                restrictSr: String,
-                sort: String,
-                time: String,
-                limit: Int,
-            ): Response<RedditResponse> = Response.success(RedditResponse())
-        }
-
-        val repo = WallpaperRepository(
-            wallhavenApi = fakeWallhaven,
-            redditApi = emptyReddit,
-            wallpaperDao = FakeWallpaperDao(),
-            wallhavenRateLimiter = com.example.data.remote.WallhavenRateLimiter(minSpacingMillis = 0L),
-        )
-
-        val result = repo.getWallpapers(
-            query = "Solo Leveling",
-            isLive = false,
-            filter = WallpaperFilter(),
-            page = 1,
-        )
-
-        assertEquals("9x16,10x16,9x18,18x39,9x20,9x21", capturedRatios)
-        assertEquals(WallpaperRepository.STATIC_PAGE_SIZE, result.wallpapers.size)
-        assertTrue(
-            "Oversized 8K raw file (>8MB) must be filtered out when browsing default mobile feed",
-            result.wallpapers.none { it.id == "wh_heavy8k" },
-        )
-        assertTrue(
-            "Grid thumbnails must stay lightweight Wallhaven thumb URLs",
-            result.wallpapers.all { it.thumbnailUrl.startsWith("https://th.wallhaven.cc/") },
-        )
-    }
-
-    @Test
-    fun `bitmap cropper calculateInSampleSize downsamples 4K and 8K sources safely for mobile screens`() {
-        // 8K vertical artwork (4320x7680) targeting 1080x2400 phone display -> power-of-2 sample size 2
-        val sample8K = com.example.util.BitmapCropper.calculateInSampleSize(
-            srcWidth = 4320,
-            srcHeight = 7680,
-            reqWidth = 1080,
-            reqHeight = 2400,
-        )
-        assertEquals(2, sample8K)
-
-        // Exact FHD+ source (1080x2400) targeting 1080x2400 -> no downsampling needed (1)
-        val sampleExact = com.example.util.BitmapCropper.calculateInSampleSize(
-            srcWidth = 1080,
-            srcHeight = 2400,
-            reqWidth = 1080,
-            reqHeight = 2400,
-        )
-        assertEquals(1, sampleExact)
-
-        // Ultra-massive 16K image -> sample size >= 4
-        val sample16K = com.example.util.BitmapCropper.calculateInSampleSize(
-            srcWidth = 8640,
-            srcHeight = 15360,
-            reqWidth = 1080,
-            reqHeight = 2400,
-        )
-        assertTrue("Expected inSampleSize >= 4 for 16K image, got $sample16K", sample16K >= 4)
-    }
-
-    @Test
-    fun `home trending prefers uncropped wallhaven thumbs original and suppresses partial failure banner`() = runTest {
-        val fakeWallhaven = object : WallhavenService {
-            override suspend fun searchAnime(
-                query: String?,
-                categories: String,
-                purity: String,
-                ratios: String?,
-                atleast: String?,
-                sorting: String,
-                order: String?,
-                topRange: String?,
-                page: Int,
-            ): Response<WallhavenResponse> {
-                if (query?.contains("JoJo", ignoreCase = true) == true) {
-                    return Response.error(503, "Temporary topic failure".toResponseBody())
-                }
-                val safeId = (query ?: "top").replace(Regex("[^a-zA-Z0-9]"), "")
-                return Response.success(
-                    WallhavenResponse(
-                        data = listOf(
-                            WallhavenItem(
-                                id = safeId,
-                                path = "https://w.wallhaven.cc/full/01/$safeId.jpg",
-                                dimensionX = 2160,
-                                dimensionY = 3840,
-                                thumbs = WallhavenThumbs(
-                                    large = "https://th.wallhaven.cc/lg/01/$safeId.jpg",
-                                    original = "https://th.wallhaven.cc/orig/01/$safeId.jpg",
-                                ),
-                            ),
-                        ),
-                    ),
-                )
-            }
-        }
-        val forbiddenReddit = object : RedditService {
-            override suspend fun searchSubreddit(
-                subreddit: String,
-                query: String,
-                restrictSr: String,
-                sort: String,
-                time: String,
-                limit: Int,
-            ): Response<RedditResponse> = Response.error(403, "Forbidden".toResponseBody())
-        }
-
-        val repo = WallpaperRepository(
-            wallhavenApi = fakeWallhaven,
-            redditApi = forbiddenReddit,
-            wallpaperDao = FakeWallpaperDao(),
-            wallhavenRateLimiter = com.example.data.remote.WallhavenRateLimiter(minSpacingMillis = 0L),
-        )
-
-        val result = repo.getWallpapers(
-            query = WallpaperRepository.HOME_TRENDING_KEY,
-            isLive = false,
-            filter = WallpaperFilter(),
-            page = 1,
-        )
-        assertEquals(2, result.wallpapers.size)
-        assertNull(
-            "Partial topic failure must not display an error banner when other topics populated the feed",
-            result.warningMessage,
-        )
-        assertTrue(
-            "Wallhaven thumbnail must prefer uncropped thumbs.original over 3:2 cropped thumbs.large",
-            result.wallpapers.all { it.thumbnailUrl.contains("/orig/") },
-        )
-    }
-
-    @Test
-    fun `static filter combines max 1 category and max 1 tag and sends combined API parameters`() = runTest {
-        val initial = com.example.domain.model.StaticFilterState()
-        assertTrue(initial.isHome)
-        assertFalse(initial.isChipFilterActive)
-
-        val animeOnly = initial.toggleCategory("Anime")
-        assertEquals("Anime", animeOnly.selectedCategory)
-        assertNull(animeOnly.selectedTag)
-        assertTrue(animeOnly.isChipFilterActive)
-        assertFalse(animeOnly.isSearchQueryOnly)
-
-        // Combining Category + Tag keeps Anime and adds #Kawaii
-        val animeKawaii = animeOnly.toggleTag("Kawaii")
-        assertEquals("Anime", animeKawaii.selectedCategory)
-        assertEquals("Kawaii", animeKawaii.selectedTag)
-        assertTrue(animeKawaii.isChipFilterActive)
-        assertEquals("Anime · #Kawaii", animeKawaii.summaryLabel())
-
-        // Tapping another Tag replaces Kawaii while keeping Anime (strictly max 1 Tag)
-        val animeCyberpunk = animeKawaii.toggleTag("Cyberpunk")
-        assertEquals("Anime", animeCyberpunk.selectedCategory)
-        assertEquals("Cyberpunk", animeCyberpunk.selectedTag)
-
-        // Switching Category to Cars clears Anime-specific tag
-        val carsOnly = animeCyberpunk.toggleCategory("Cars")
-        assertEquals("Cars", carsOnly.selectedCategory)
-        assertNull(carsOnly.selectedTag)
-
-        // Verify Wallhaven API receives both category bitmask and combined tag query
-        val capturedCalls = mutableListOf<Pair<String, String?>>()
-        val fakeWallhaven = object : WallhavenService {
-            override suspend fun searchAnime(
-                query: String?,
-                categories: String,
-                purity: String,
-                ratios: String?,
-                atleast: String?,
-                sorting: String,
-                order: String?,
-                topRange: String?,
-                page: Int,
-            ): Response<WallhavenResponse> {
-                capturedCalls.add(categories to query)
-                return Response.success(
-                    WallhavenResponse(
-                        data = listOf(
-                            WallhavenItem(
-                                id = "comb_${capturedCalls.size}",
-                                path = "https://w.wallhaven.cc/full/01/comb_${capturedCalls.size}.jpg",
-                                dimensionX = 1080,
-                                dimensionY = 2400,
-                                thumbs = WallhavenThumbs(original = "https://th.wallhaven.cc/orig/01/comb_${capturedCalls.size}.jpg"),
-                            ),
-                        ),
-                    ),
-                )
-            }
-        }
-        val emptyReddit = object : RedditService {
-            override suspend fun searchSubreddit(
-                subreddit: String,
-                query: String,
-                restrictSr: String,
-                sort: String,
-                time: String,
-                limit: Int,
-            ): Response<RedditResponse> = Response.success(RedditResponse())
-        }
-        val repo = WallpaperRepository(
-            wallhavenApi = fakeWallhaven,
-            redditApi = emptyReddit,
-            wallpaperDao = FakeWallpaperDao(),
-            wallhavenRateLimiter = com.example.data.remote.WallhavenRateLimiter(minSpacingMillis = 0L),
-        )
-
-        repo.getWallpapers(
-            query = animeKawaii.toQueryKey(),
-            isLive = false,
-            filter = WallpaperFilter(),
-            staticFilter = animeKawaii,
-        )
-        val carsJdm = carsOnly.toggleTag("JDM")
-        repo.getWallpapers(
-            query = carsJdm.toQueryKey(),
-            isLive = false,
-            filter = WallpaperFilter(),
-            staticFilter = carsJdm,
-        )
-
-        assertEquals("010" to "Kawaii", capturedCalls[0])
-        assertEquals("100" to "car JDM", capturedCalls[1])
-    }
-
-    @Test
-    fun `probeExploreCategoryStaticCovers detects confirmed empty categories and contextual static tags vary by category`() = runTest {
-        val fakeWallhaven = object : WallhavenService {
-            override suspend fun searchAnime(
-                query: String?,
-                categories: String,
-                purity: String,
-                ratios: String?,
-                atleast: String?,
-                sorting: String,
-                order: String?,
-                topRange: String?,
-                page: Int,
-            ): Response<WallhavenResponse> {
-                // Simulate "Cute" returning 0 items (HTTP 200) while "Anime" returns items
-                if (query?.contains("cute", ignoreCase = true) == true) {
-                    return Response.success(WallhavenResponse(data = emptyList()))
-                }
-                return Response.success(
-                    WallhavenResponse(
-                        data = listOf(
-                            WallhavenItem(
-                                id = "cat_ok",
-                                path = "https://w.wallhaven.cc/full/01/cat_ok.jpg",
-                                dimensionX = 1080,
-                                dimensionY = 2400,
-                                thumbs = WallhavenThumbs(original = "https://th.wallhaven.cc/orig/01/cat_ok.jpg"),
-                            ),
-                        ),
-                    ),
-                )
-            }
-        }
-        val emptyReddit = object : RedditService {
-            override suspend fun searchSubreddit(
-                subreddit: String,
-                query: String,
-                restrictSr: String,
-                sort: String,
-                time: String,
-                limit: Int,
-            ): Response<RedditResponse> = Response.success(RedditResponse())
-        }
-        val repo = WallpaperRepository(
-            wallhavenApi = fakeWallhaven,
-            redditApi = emptyReddit,
-            wallpaperDao = FakeWallpaperDao(),
-            wallhavenRateLimiter = com.example.data.remote.WallhavenRateLimiter(minSpacingMillis = 0L),
-        )
-
-        val cuteTopic = com.example.domain.model.AnimeCatalog.exploreCategories.first { it.title == "Cute" }
-        val animeTopic = com.example.domain.model.AnimeCatalog.exploreCategories.first { it.title == "Anime" }
-
-        val cuteProbe = repo.probeExploreCategoryStaticCovers(cuteTopic)
-        assertTrue("Empty category from HTTP 200 API response must be flagged confirmedEmpty", cuteProbe.confirmedEmpty)
-        assertTrue(cuteProbe.coverUrls.isEmpty())
-
-        val animeProbe = repo.probeExploreCategoryStaticCovers(animeTopic)
-        assertFalse(animeProbe.confirmedEmpty)
-        assertEquals(1, animeProbe.coverUrls.size)
-        // Cached lookup immediately hits the probed category covers without extra API calls
-        assertEquals(animeProbe.coverUrls, repo.getCachedExploreCategoryStaticCovers(animeTopic))
-
-        // Dynamic contextual tag suggestions per Category
-        val animeTags = com.example.ui.components.getRotatedStaticTags(selectedCategory = "Anime").map { it.query }.toSet()
-        val gamesTags = com.example.ui.components.getRotatedStaticTags(selectedCategory = "Games").map { it.query }.toSet()
-        val carsTags = com.example.ui.components.getRotatedStaticTags(selectedCategory = "Cars").map { it.query }.toSet()
-        val natureTags = com.example.ui.components.getRotatedStaticTags(selectedCategory = "Nature").map { it.query }.toSet()
-
-        assertTrue(animeTags.contains("Kawaii"))
-        assertTrue(gamesTags.contains("RPG"))
-        assertTrue(gamesTags.contains("Knight"))
-        assertTrue(carsTags.contains("JDM"))
-        assertTrue(natureTags.contains("Sunset"))
-        assertFalse(carsTags.contains("Kawaii"))
-        assertFalse(natureTags.contains("JDM"))
-    }
-
-    @Test
-    fun `probeStaticTagAvailability filters out confirmed empty hashtags like Aesthetic and caches verified tags`() = runTest {
-        val apiCalls = AtomicInteger(0)
-        val fakeWallhaven = object : WallhavenService {
-            override suspend fun searchAnime(
-                query: String?,
-                categories: String,
-                purity: String,
-                ratios: String?,
-                atleast: String?,
-                sorting: String,
-                order: String?,
-                topRange: String?,
-                page: Int,
-            ): Response<WallhavenResponse> {
-                apiCalls.incrementAndGet()
-                // Simulate #Aesthetic returning 0 items (HTTP 200) while #Cyberpunk returns 42 matches
-                if (query.equals("Aesthetic", ignoreCase = true)) {
-                    return Response.success(
-                        WallhavenResponse(
-                            data = emptyList(),
-                            meta = com.example.data.remote.WallhavenMeta(total = 0),
-                        ),
-                    )
-                }
-                return Response.success(
-                    WallhavenResponse(
-                        data = listOf(
-                            WallhavenItem(
-                                id = "cyber_1",
-                                path = "https://w.wallhaven.cc/full/01/cyber_1.jpg",
-                                dimensionX = 1080,
-                                dimensionY = 2400,
-                                thumbs = WallhavenThumbs(original = "https://th.wallhaven.cc/orig/01/cyber_1.jpg"),
-                            ),
-                        ),
-                        meta = com.example.data.remote.WallhavenMeta(total = 42),
-                    ),
-                )
-            }
-        }
-        val emptyReddit = object : RedditService {
-            override suspend fun searchSubreddit(
-                subreddit: String,
-                query: String,
-                restrictSr: String,
-                sort: String,
-                time: String,
-                limit: Int,
-            ): Response<RedditResponse> = Response.success(RedditResponse())
-        }
-        val repo = WallpaperRepository(
-            wallhavenApi = fakeWallhaven,
-            redditApi = emptyReddit,
-            wallpaperDao = FakeWallpaperDao(),
-            wallhavenRateLimiter = com.example.data.remote.WallhavenRateLimiter(minSpacingMillis = 0L),
-        )
-
-        val aestheticProbe = repo.probeStaticTagAvailability(tag = "Aesthetic", selectedCategory = null)
-        assertTrue("Empty tag must be flagged confirmedEmpty", aestheticProbe.confirmedEmpty)
-        assertEquals(0, aestheticProbe.matchCount)
-
-        val cyberpunkProbe = repo.probeStaticTagAvailability(tag = "Cyberpunk", selectedCategory = null)
-        assertFalse(cyberpunkProbe.confirmedEmpty)
-        assertEquals(42, cyberpunkProbe.matchCount)
-        val callsAfterProbe = apiCalls.get()
-
-        // Subsequent cache lookup & probe hit Room with 0 extra network calls
-        assertEquals(42, repo.getCachedStaticTagCount(tag = "Cyberpunk", selectedCategory = null))
-        val cachedProbe = repo.probeStaticTagAvailability(tag = "Cyberpunk", selectedCategory = null)
-        assertEquals(42, cachedProbe.matchCount)
-        assertEquals(callsAfterProbe, apiCalls.get())
-
-        // Rotating verified tags only cycles through verified chips
-        val verified = listOf(
-            com.example.domain.model.LiveTagChip("#Cyberpunk", "Cyberpunk", count = 42),
-            com.example.domain.model.LiveTagChip("#Dark", "Dark", count = 18),
-            com.example.domain.model.LiveTagChip("#Samurai", "Samurai", count = 25),
-            com.example.domain.model.LiveTagChip("#Sakura", "Sakura", count = 31),
-        )
-        val rotated0 = com.example.ui.components.rotateVerifiedTagChips(verified, rotationSeed = 0)
-        val rotated1 = com.example.ui.components.rotateVerifiedTagChips(verified, rotationSeed = 1)
-        assertEquals(listOf("Cyberpunk", "Dark", "Samurai", "Sakura"), rotated0.map { it.query })
-        assertEquals(listOf("Sakura", "Cyberpunk", "Dark", "Samurai"), rotated1.map { it.query })
-    }
-
-    @Test
-    fun `WallhavenRateLimiter blocks BACKGROUND_PREFETCH when remaining quota is at or below 15 while allowing USER_INTERACTIVE`() = kotlinx.coroutines.runBlocking {
-        var nowMs = 100_000L
-        val limiter = com.example.data.remote.WallhavenRateLimiter(
-            maxRequestsPerWindow = 43,
-            minSpacingMillis = 0L,
-            clock = { nowMs },
-        )
-
-        // Default feed TTL is 12 hours to maximize Room cache hit rate
-        assertEquals(
-            java.util.concurrent.TimeUnit.HOURS.toMillis(12),
-            CacheExpiryPolicy.DEFAULT_FEED_TTL_MILLIS,
-        )
-
-        // Consume 27 requests -> remaining = 16 (> 15) -> BACKGROUND_PREFETCH still allowed
-        repeat(27) {
-            val result = limiter.tryAcquire(com.example.data.remote.WallhavenRateLimiter.RequestPriority.USER_INTERACTIVE)
-            assertTrue(result is com.example.data.remote.WallhavenRateLimiter.AcquireResult.Allowed)
-        }
-        assertEquals(16, limiter.remainingQuota())
-        val bgAllowed = limiter.tryAcquire(com.example.data.remote.WallhavenRateLimiter.RequestPriority.BACKGROUND_PREFETCH)
-        assertTrue(bgAllowed is com.example.data.remote.WallhavenRateLimiter.AcquireResult.Allowed)
-
-        // Now remaining = 15 (<= 15) -> BACKGROUND_PREFETCH must be blocked, USER_INTERACTIVE still allowed
-        assertEquals(15, limiter.remainingQuota())
-        val bgBlocked = limiter.tryAcquire(com.example.data.remote.WallhavenRateLimiter.RequestPriority.BACKGROUND_PREFETCH)
-        assertTrue(bgBlocked is com.example.data.remote.WallhavenRateLimiter.AcquireResult.RateLimited)
-        assertEquals(5_000L, (bgBlocked as com.example.data.remote.WallhavenRateLimiter.AcquireResult.RateLimited).retryAfterMs)
-        assertFalse(bgBlocked.fromServer429)
-
-        val userAllowed = limiter.tryAcquire(com.example.data.remote.WallhavenRateLimiter.RequestPriority.USER_INTERACTIVE)
-        assertTrue(userAllowed is com.example.data.remote.WallhavenRateLimiter.AcquireResult.Allowed)
-        assertEquals(14, limiter.remainingQuota())
-    }
-
-    @Test
-    fun `AI 4K Artworks is removed and Home Screen prioritizes GitHub Raw R2 JSON with Disk cache and Wallhaven expansion`() = runTest {
-        assertTrue(
-            com.example.domain.model.AnimeCatalog.exploreCategories.none {
-                it.title.contains("AI 4K", ignoreCase = true)
-            },
-        )
-
-        val wallhavenCalls = AtomicInteger(0)
-        val rawCalls = AtomicInteger(0)
-        val cdnCalls = AtomicInteger(0)
-        val sampleDtos = (1..30).map { idx ->
-            com.example.data.remote.StaticCatalogItemDto(
-                id = "r2_static_$idx",
-                imageUrl = "https://pub-demo.r2.dev/static/r2_static_$idx.jpg",
-                thumbnailUrl = "https://pub-demo.r2.dev/static/thumbs/r2_static_$idx.jpg",
-                width = 1080,
-                height = 1920,
-            )
-        }
-        val fakeWallhaven = object : WallhavenService {
-            override suspend fun searchAnime(
-                query: String?,
-                categories: String,
-                purity: String,
-                ratios: String?,
-                atleast: String?,
-                sorting: String,
-                order: String?,
-                topRange: String?,
-                page: Int,
-            ): Response<WallhavenResponse> {
-                val n = wallhavenCalls.incrementAndGet()
-                return Response.success(
-                    WallhavenResponse(
-                        data = listOf(
-                            WallhavenItem(
-                                id = "wh_exp_$n",
-                                path = "https://w.wallhaven.cc/full/wh_exp_$n.jpg",
-                                dimensionX = 1080,
-                                dimensionY = 1920,
-                                thumbs = WallhavenThumbs(
-                                    large = "https://th.wallhaven.cc/lg/wh_exp_$n.jpg",
-                                    original = "https://th.wallhaven.cc/orig/wh_exp_$n.jpg",
-                                ),
-                            ),
-                        ),
-                    ),
-                )
-            }
-        }
-        val emptyReddit = object : RedditService {
-            override suspend fun searchSubreddit(
-                subreddit: String,
-                query: String,
-                restrictSr: String,
-                sort: String,
-                time: String,
-                limit: Int,
-            ): Response<RedditResponse> = Response.success(RedditResponse())
-        }
-        val fakeCatalogApi = object : LiveCatalogApi {
-            override suspend fun getLiveCatalog(): LiveCatalogResponse = LiveCatalogResponse()
-            override suspend fun getLiveCatalogByUrl(url: String): LiveCatalogResponse = LiveCatalogResponse()
-            override suspend fun fetchStaticCatalogCdn(): Response<com.example.data.remote.StaticCatalogResponse> {
-                cdnCalls.incrementAndGet()
-                return Response.success(
-                    com.example.data.remote.StaticCatalogResponse(
-                        version = 1,
-                        total = sampleDtos.size,
-                        items = sampleDtos,
-                    ),
-                )
-            }
-            override suspend fun fetchStaticCatalogRaw(): Response<com.example.data.remote.StaticCatalogResponse> {
-                rawCalls.incrementAndGet()
-                return Response.success(com.example.data.remote.StaticCatalogResponse())
-            }
-        }
-
-        val tempCacheFile = java.io.File.createTempFile("static_catalog_test_", ".json")
-        tempCacheFile.delete()
-        try {
-            val staticRepo = com.example.data.repository.StaticCatalogRepository(
-                api = fakeCatalogApi,
-                catalogCacheFile = tempCacheFile,
-            )
-            val repo = WallpaperRepository(
-                wallhavenApi = fakeWallhaven,
-                redditApi = emptyReddit,
-                wallpaperDao = FakeWallpaperDao(),
-                staticCatalogRepository = staticRepo,
-            )
-
-            // Page 1 & 2 come directly from jsDelivr CDN R2 JSON with 0 GitHub Raw or Wallhaven calls
-            val page1 = repo.getWallpapers(
-                query = WallpaperRepository.HOME_TRENDING_KEY,
-                isLive = false,
-                filter = WallpaperFilter(),
-                page = 1,
-                forceRefresh = false,
-            )
-            assertEquals(24, page1.wallpapers.size)
-            assertTrue(page1.hasMore)
-            assertEquals("r2_static_1", page1.wallpapers.first().id)
-            assertEquals("R2", page1.wallpapers.first().source)
-            assertEquals(1, cdnCalls.get())
-            assertEquals(0, rawCalls.get())
-            assertEquals(0, wallhavenCalls.get())
-            assertTrue(tempCacheFile.exists() && tempCacheFile.length() > 0L)
-
-            val page2 = repo.getWallpapers(
-                query = WallpaperRepository.HOME_TRENDING_KEY,
-                isLive = false,
-                filter = WallpaperFilter(),
-                page = 2,
-                forceRefresh = false,
-            )
-            assertEquals(6, page2.wallpapers.size)
-            assertEquals("r2_static_25", page2.wallpapers.first().id)
-            assertEquals(1, cdnCalls.get())
-            assertEquals(0, wallhavenCalls.get())
-
-            // Page 3 expands smoothly into Wallhaven after all 30 R2 items are shown
-            val page3 = repo.getWallpapers(
-                query = WallpaperRepository.HOME_TRENDING_KEY,
-                isLive = false,
-                filter = WallpaperFilter(),
-                page = 3,
-                forceRefresh = false,
-            )
-            assertTrue(page3.wallpapers.isNotEmpty())
-            assertTrue(wallhavenCalls.get() > 0)
-
-            // Cold start with offline API hydrates instantaneously from LocalCache (0 network calls)
-            val offlineApi = object : LiveCatalogApi {
-                override suspend fun getLiveCatalog(): LiveCatalogResponse = throw IOException("Offline")
-                override suspend fun getLiveCatalogByUrl(url: String): LiveCatalogResponse = throw IOException("Offline")
-                override suspend fun fetchStaticCatalogCdn(): Response<com.example.data.remote.StaticCatalogResponse> =
-                    throw IOException("Offline")
-                override suspend fun fetchStaticCatalogRaw(): Response<com.example.data.remote.StaticCatalogResponse> =
-                    throw IOException("Offline")
-            }
-            val coldStaticRepo = com.example.data.repository.StaticCatalogRepository(
-                api = offlineApi,
-                catalogCacheFile = tempCacheFile,
-            )
-            val coldRepo = WallpaperRepository(
-                wallhavenApi = fakeWallhaven,
-                redditApi = emptyReddit,
-                wallpaperDao = FakeWallpaperDao(),
-                staticCatalogRepository = coldStaticRepo,
-            )
-            val instantSnapshot = coldRepo.getCachedWallpapersSnapshot(
-                query = WallpaperRepository.HOME_TRENDING_KEY,
-                isLive = false,
-                filter = WallpaperFilter(),
-                page = 1,
-            )
-            assertEquals(24, instantSnapshot.size)
-            assertEquals("r2_static_1", instantSnapshot.first().id)
-            assertTrue(
-                coldRepo.isFeedCacheFresh(
-                    query = WallpaperRepository.HOME_TRENDING_KEY,
-                    isLive = false,
-                    filter = WallpaperFilter(),
-                    page = 1,
-                ),
-            )
-        } finally {
-            tempCacheFile.delete()
-        }
-    }
-
-    @Test
-    fun `StaticCatalogItemDto resolves WebP R2 URLs across alias keys and derives series cleanly`() = runTest {
-        val webpUrl = "https://pub-d22f9bea4689411daf3cd7670bb7f7ff.r2.dev/wallpapers/black_clover/009e635cb5537fc28da5d5c5.webp"
-        val rawJson = """
-            {
-              "version": 1,
-              "wallpapers": [
-                {
-                  "id": "bc_01",
-                  "url": "  $webpUrl  "
-                }
-              ]
-            }
-        """.trimIndent()
-        val moshi = com.squareup.moshi.Moshi.Builder()
-            .addLast(com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory())
-            .build()
-        val parsed = moshi.adapter(com.example.data.remote.StaticCatalogResponse::class.java).fromJson(rawJson)
-        val items = parsed?.resolvedItems().orEmpty()
-        assertEquals(1, items.size)
-        assertEquals(webpUrl, items.first().resolvedImageUrl())
-        assertEquals(webpUrl, items.first().resolvedThumbnailUrl())
-
-        val fakeApi = object : LiveCatalogApi {
-            override suspend fun getLiveCatalog(): LiveCatalogResponse = LiveCatalogResponse()
-            override suspend fun getLiveCatalogByUrl(url: String): LiveCatalogResponse = LiveCatalogResponse()
-            override suspend fun fetchStaticCatalogCdn() = Response.success(parsed!!)
-            override suspend fun fetchStaticCatalogRaw() = Response.success(com.example.data.remote.StaticCatalogResponse())
-        }
-        val staticRepo = com.example.data.repository.StaticCatalogRepository(api = fakeApi)
-        val page = staticRepo.getHomePage(filter = WallpaperFilter(), page = 1)
-        assertEquals(1, page.items.size)
-        val wp = page.items.first()
-        assertEquals(webpUrl, wp.imageUrl)
-        assertEquals(webpUrl, wp.thumbnailUrl)
-        assertEquals("Black Clover", wp.animeSeries)
-
-        val candidates = com.example.ui.components.resolveCardImageCandidates(wp)
-        assertEquals(
-            listOf(webpUrl to false, webpUrl to true),
-            candidates,
-        )
-    }
-
-    @Test
     fun `fetchWallpapersJson tries jsDelivr CDN first and fails over to GitHub Raw with cache buster on forceRefresh`() = runTest {
         val requestedUrls = mutableListOf<String>()
         val validJson = """
             {
               "version": 1,
               "total": 1,
-              "items": [
+              "wallpapers": [
                 {
                   "id": "cdn_fallback_1",
-                  "imageUrl": "https://pub-d22f9bea4689411daf3cd7670bb7f7ff.r2.dev/wallpapers/naruto/img1.webp",
-                  "thumbnailUrl": "https://pub-d22f9bea4689411daf3cd7670bb7f7ff.r2.dev/wallpapers/naruto/img1.webp",
+                  "thumbUrl": "https://pub-d22f9bea4689411daf3cd7670bb7f7ff.r2.dev/wallpapers/naruto/thumb1.webp",
+                  "fullUrl": "https://pub-d22f9bea4689411daf3cd7670bb7f7ff.r2.dev/wallpapers/naruto/full1.webp",
                   "width": 2160,
                   "height": 3840
                 }
               ]
             }
         """.trimIndent()
-        val fakeClient = okhttp3.OkHttpClient.Builder()
-            .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+        val fakeClient = OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val url = chain.request().url.toString()
                 requestedUrls += url
-                if (url.startsWith(com.example.data.repository.StaticCatalogRepository.CDN_URL)) {
+                if (url.startsWith(StaticCatalogRepository.CDN_URL)) {
                     okhttp3.Response.Builder()
                         .request(chain.request())
-                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .protocol(Protocol.HTTP_1_1)
                         .code(503)
                         .message("CDN Unavailable")
                         .body("".toResponseBody("text/plain".toMediaType()))
@@ -1604,7 +275,7 @@ class WallpaperRepositoryTest {
                 } else {
                     okhttp3.Response.Builder()
                         .request(chain.request())
-                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .protocol(Protocol.HTTP_1_1)
                         .code(200)
                         .message("OK")
                         .body(validJson.toResponseBody("application/json".toMediaType()))
@@ -1613,9 +284,9 @@ class WallpaperRepositoryTest {
             }
             .build()
 
-        val localCache = com.example.data.local.InMemoryWallpaperLocalCache()
+        val localCache = InMemoryWallpaperLocalCache()
         val fixedTime = 1_732_500_000_000L
-        val staticRepo = com.example.data.repository.StaticCatalogRepository(
+        val staticRepo = StaticCatalogRepository(
             localCache = localCache,
             okHttpClient = fakeClient,
             clock = { fixedTime },
@@ -1625,25 +296,1434 @@ class WallpaperRepositoryTest {
         assertEquals(validJson, fetched)
         assertEquals(validJson, localCache.getJson())
         assertEquals(2, requestedUrls.size)
-        assertEquals(com.example.data.repository.StaticCatalogRepository.CDN_URL, requestedUrls[0])
-        assertEquals(
-            "${com.example.data.repository.StaticCatalogRepository.FALLBACK_URL}?t=$fixedTime",
-            requestedUrls[1],
-        )
+        assertEquals(StaticCatalogRepository.CDN_URL, requestedUrls[0])
+        assertEquals("${StaticCatalogRepository.FALLBACK_URL}?t=$fixedTime", requestedUrls[1])
         assertEquals(1, staticRepo.catalogUpdates.value.size)
         assertEquals("cdn_fallback_1", staticRepo.catalogUpdates.value.first().id)
 
-        // Verify default fast client timeout is configured to 5 seconds for rapid CDN failover
-        val defaultClient = com.example.data.repository.StaticCatalogRepository.defaultFastCatalogClient()
+        // Verify default fast client timeout keeps 5s connectTimeout and 15s read / 10s write timeouts for 3-4MB JSON
+        val defaultClient = StaticCatalogRepository.defaultFastCatalogClient()
         assertEquals(5_000, defaultClient.connectTimeoutMillis)
-        assertEquals(5_000, defaultClient.readTimeoutMillis)
+        assertEquals(15_000, defaultClient.readTimeoutMillis)
+        assertEquals(10_000, defaultClient.writeTimeoutMillis)
+    }
+
+    @Test
+    fun `StaticCatalogRepository fails over to GitHub Raw when jsDelivr returns HTTP 200 HTML page`() = runTest {
+        val requestedUrls = mutableListOf<String>()
+        val validJson = """
+            {
+              "wallpapers": [
+                {
+                  "id": "html_failover_1",
+                  "fullUrl": "https://pub-d22f9bea4689411daf3cd7670bb7f7ff.r2.dev/wallpapers/naruto/img2.webp",
+                  "thumbUrl": "https://pub-d22f9bea4689411daf3cd7670bb7f7ff.r2.dev/wallpapers/naruto/img2.webp",
+                  "width": 2160,
+                  "height": 3840
+                }
+              ]
+            }
+        """.trimIndent()
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                requestedUrls += url
+                if (url.startsWith(StaticCatalogRepository.CDN_URL)) {
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("  <!DOCTYPE html><html><body>Captive Portal</body></html>".toResponseBody("text/html".toMediaType()))
+                        .build()
+                } else {
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(validJson.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val staticRepo = StaticCatalogRepository(
+            localCache = InMemoryWallpaperLocalCache(),
+            okHttpClient = fakeClient,
+        )
+
+        val fetched = staticRepo.fetchWallpapersJson(forceRefresh = false)
+        assertEquals(validJson, fetched)
+        assertEquals(
+            listOf(StaticCatalogRepository.CDN_URL, StaticCatalogRepository.FALLBACK_URL),
+            requestedUrls,
+        )
+        assertEquals("html_failover_1", staticRepo.catalogUpdates.value.single().id)
+    }
+
+    @Test
+    fun `new 6167-item JSON schema parses popularSeries, stopword-filtered popularTags, seriesKey, searchKey, and FileWallpaperLocalCache persists across cold starts`() = runTest {
+        val tempFile = File.createTempFile("static_catalog_v1_test", ".json")
+        try {
+            val newSchemaJson = """
+                {
+                  "version": 1,
+                  "updatedAt": "2026-04-20T00:00:00Z",
+                  "total": 3,
+                  "categories": ["Anime", "Games"],
+                  "popularSeries": [
+                    {
+                      "name": "Solo Leveling",
+                      "seriesKey": "sololeveling",
+                      "count": 210,
+                      "thumbUrl": "https://cdn.example.com/thumbs/solo_1.webp"
+                    },
+                    {
+                      "name": "One Piece",
+                      "seriesKey": "onepiece",
+                      "count": 182,
+                      "thumbUrl": "https://cdn.example.com/thumbs/op_1.webp"
+                    }
+                  ],
+                  "popularTags": ["from", "the", "dark", "of", "and", "cyberpunk", "in", "her", "all", "to", "for", "with", "sword"],
+                  "wallpapers": [
+                    {
+                      "id": "sl_01",
+                      "slug": "solo-leveling-jinwoo",
+                      "title": "Sung Jin-Woo Shadow Monarch",
+                      "category": "Anime",
+                      "series": "Solo Leveling",
+                      "seriesKey": "sololeveling",
+                      "searchKey": "solo leveling anime dark shadow monarch",
+                      "tags": ["dark", "from", "shadow", "the"],
+                      "thumbUrl": "https://cdn.example.com/thumbs/solo_1.webp",
+                      "previewUrl": "https://cdn.example.com/previews/solo_1.webp",
+                      "fullUrl": "https://cdn.example.com/full/solo_1.webp",
+                      "sizeMb": 2.4,
+                      "width": 2160,
+                      "height": 3840,
+                      "dominantColor": "#0B0E1A",
+                      "tone": "dark",
+                      "addedAt": "2026-04-19"
+                    },
+                    {
+                      "id": "op_01",
+                      "slug": "one-piece-luffy",
+                      "title": "Monkey D. Luffy Gear 5",
+                      "category": "Anime",
+                      "series": "One Piece",
+                      "seriesKey": "onepiece",
+                      "searchKey": "one piece anime light white pirate",
+                      "tags": ["pirate", "white", "of"],
+                      "thumbUrl": "https://cdn.example.com/thumbs/op_1.webp",
+                      "previewUrl": "https://cdn.example.com/previews/op_1.webp",
+                      "fullUrl": "https://cdn.example.com/full/op_1.webp",
+                      "sizeMb": 1.8,
+                      "width": 1440,
+                      "height": 3200,
+                      "dominantColor": "#F5F7FA",
+                      "tone": "light",
+                      "addedAt": "2026-04-19"
+                    },
+                    {
+                      "id": "gi_01",
+                      "slug": "genshin-raiden",
+                      "title": "Raiden Shogun Electro",
+                      "category": "Games",
+                      "series": "Genshin Impact",
+                      "seriesKey": "genshinimpact",
+                      "searchKey": "genshin impact games dark purple lightning sword",
+                      "tags": ["purple", "sword", "cyberpunk"],
+                      "thumbUrl": "https://cdn.example.com/thumbs/gi_1.webp",
+                      "previewUrl": "https://cdn.example.com/previews/gi_1.webp",
+                      "fullUrl": "https://cdn.example.com/full/gi_1.webp",
+                      "sizeMb": 3.1,
+                      "width": 2160,
+                      "height": 3840,
+                      "dominantColor": "#7B2CBF",
+                      "tone": "dark",
+                      "addedAt": "2026-04-19"
+                    }
+                  ]
+                }
+            """.trimIndent()
+
+            val fakeClient = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(newSchemaJson.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                .build()
+
+            val now = 1_760_000_000_000L
+            val fileCache = FileWallpaperLocalCache(tempFile, clock = { now })
+            val repo = StaticCatalogRepository(
+                localCache = fileCache,
+                okHttpClient = fakeClient,
+                clock = { now },
+            )
+            repo.fetchWallpapersJson(forceRefresh = false)
+            repo.awaitPostProcessingForTest()
+
+            val facets = repo.catalogFacets.value
+            assertEquals(3, facets.totalWallpapers)
+            // JSON provides 2 popularSeries; remaining series from bySeries ("genshinimpact") top up toward 20
+            assertEquals(listOf("sololeveling", "onepiece", "genshinimpact"), facets.popularSeries.map { it.normalizedKey })
+            assertEquals(listOf(210, 182, 1), facets.popularSeries.map { it.count })
+            // Stopwords ("from", "the", "of", "and", "in", "her", "all", "to", "for", "with") must be removed!
+            assertEquals(listOf("dark", "cyberpunk", "sword"), facets.popularTags.map { it.tag })
+
+            val solo = repo.catalogUpdates.value.first { it.id == "sl_01" }
+            assertEquals("sololeveling", solo.normalizedSeries)
+            assertEquals("solo leveling anime dark shadow monarch", solo.precomputedSearchKey)
+            assertEquals("#0B0E1A", solo.dominantColor)
+            assertEquals("dark", solo.tone)
+            assertEquals(2.4, solo.sizeMb ?: 0.0, 0.001)
+            assertNull(solo.searchIndex) // Zero-Regex fast path leaves searchIndex null
+
+            // Cold start with offline network hydrates cleanly from FileWallpaperLocalCache via Okio BufferedSource
+            val offlineClient = OkHttpClient.Builder()
+                .addInterceptor { throw IOException("Offline") }
+                .build()
+            val coldRepo = StaticCatalogRepository(
+                localCache = FileWallpaperLocalCache(tempFile, clock = { now }),
+                okHttpClient = offlineClient,
+                clock = { now },
+            )
+            assertTrue(coldRepo.hydrateFromDiskIfNeeded())
+            assertEquals(3, coldRepo.catalogUpdates.value.size)
+            coldRepo.awaitPostProcessingForTest()
+            assertEquals(listOf("dark", "cyberpunk", "sword"), coldRepo.catalogFacets.value.popularTags.map { it.tag })
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun `ColorBucketMask classifies all 10 HSV color buckets and searchRanked filters color queries in O(1)`() = runTest {
+        assertTrue((ColorBucketMask.fromHexAndTone("#0A0A0A", "dark") and ColorBucketMask.BLACK) != 0)
+        assertTrue((ColorBucketMask.fromHexAndTone("#FAFAFA", "light") and ColorBucketMask.WHITE) != 0)
+        assertTrue((ColorBucketMask.fromHexAndTone("#808080", null) and ColorBucketMask.MONOCHROME) != 0)
+        assertTrue((ColorBucketMask.fromHexAndTone("#E53935", null) and ColorBucketMask.RED) != 0)
+        assertTrue((ColorBucketMask.fromHexAndTone("#FB8C00", null) and ColorBucketMask.ORANGE) != 0)
+        assertTrue((ColorBucketMask.fromHexAndTone("#FDD835", null) and ColorBucketMask.YELLOW) != 0)
+        assertTrue((ColorBucketMask.fromHexAndTone("#43A047", null) and ColorBucketMask.GREEN) != 0)
+        assertTrue((ColorBucketMask.fromHexAndTone("#1E88E5", null) and ColorBucketMask.BLUE) != 0)
+        assertTrue((ColorBucketMask.fromHexAndTone("#8E24AA", null) and ColorBucketMask.PURPLE) != 0)
+        assertTrue((ColorBucketMask.fromHexAndTone("#EC407A", null) and ColorBucketMask.PINK) != 0)
+
+        val json = """
+            {
+              "version": 1,
+              "wallpapers": [
+                {"id": "c_red", "series": "A", "seriesKey": "a", "searchKey": "a", "fullUrl": "https://cdn.example.com/red.webp", "dominantColor": "#E53935", "tone": "dark"},
+                {"id": "c_blue", "series": "B", "seriesKey": "b", "searchKey": "b", "fullUrl": "https://cdn.example.com/blue.webp", "dominantColor": "#1E88E5", "tone": "dark"},
+                {"id": "c_white", "series": "C", "seriesKey": "c", "searchKey": "c", "fullUrl": "https://cdn.example.com/white.webp", "dominantColor": "#F8F9FA", "tone": "light"}
+              ]
+            }
+        """.trimIndent()
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(json.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val repo = StaticCatalogRepository(InMemoryWallpaperLocalCache(), fakeClient)
+        repo.fetchWallpapersJson()
+
+        assertEquals(listOf("c_red"), repo.searchRanked("Red", isColorSearch = true).map { it.id })
+        assertEquals(listOf("c_blue"), repo.searchRanked("Blue", isColorSearch = true).map { it.id })
+        assertEquals(listOf("c_white"), repo.searchRanked("White", isColorSearch = true).map { it.id })
+        assertEquals(setOf("c_red", "c_blue"), repo.searchRanked("Black", isColorSearch = true).map { it.id }.toSet())
+    }
+
+    @Test
+    fun `searchRanked supports multi-token AND search and WallpaperRepository delegates 100 percent of static flows to StaticCatalogRepository`() = runTest {
+        val itemsJson = (1..66).joinToString(",") { idx ->
+            val isSolo = idx <= 10
+            val series = if (isSolo) "Solo Leveling" else "Demon Slayer"
+            val seriesKey = if (isSolo) "sololeveling" else "demonslayer"
+            val category = if (idx % 3 == 0) "Games" else "Anime"
+            val tone = if (idx % 2 == 0) "dark" else "light"
+            val hex = if (idx % 2 == 0) "#10121C" else "#E53935"
+            """
+            {
+              "id": "wp_$idx",
+              "title": "$series #$idx",
+              "series": "$series",
+              "seriesKey": "$seriesKey",
+              "category": "$category",
+              "searchKey": "${series.lowercase()} ${category.lowercase()} $tone samurai",
+              "tags": ["$tone", "samurai"],
+              "thumbUrl": "https://cdn.example.com/thumbs/wp_$idx.webp",
+              "fullUrl": "https://cdn.example.com/full/wp_$idx.webp",
+              "dominantColor": "$hex",
+              "tone": "$tone",
+              "width": 2160,
+              "height": 3840
+            }
+            """.trimIndent()
+        }
+        val json = """{"version":1,"total":66,"wallpapers":[$itemsJson]}"""
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(json.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val staticRepo = StaticCatalogRepository(InMemoryWallpaperLocalCache(), fakeClient)
+        val repo = WallpaperRepository(
+            redditApi = emptyReddit,
+            wallpaperDao = FakeWallpaperDao(),
+            staticCatalogRepository = staticRepo,
+        )
+
+        // Home Page 1 & Page 2 pagination (60 + 6 = 66, hasMore = false on Page 2)
+        val page1 = repo.getWallpapers(WallpaperRepository.HOME_TRENDING_KEY, isLive = false, filter = WallpaperFilter(), page = 1)
+        assertEquals(60, page1.wallpapers.size)
+        assertTrue(page1.hasMore)
+        assertEquals(66, page1.totalCount)
+
+        val page2 = repo.getWallpapers(WallpaperRepository.HOME_TRENDING_KEY, isLive = false, filter = WallpaperFilter(), page = 2)
+        assertEquals(6, page2.wallpapers.size)
+        assertFalse(page2.hasMore)
+
+        // Multi-token AND search ("solo dark") matches only dark Solo Leveling items (even ids 2,4,6,8,10)
+        val multiToken = repo.getWallpapers("solo dark", isLive = false, filter = WallpaperFilter(), page = 1)
+        assertEquals(5, multiToken.wallpapers.size)
+        assertTrue(multiToken.wallpapers.all { it.normalizedSeries == "sololeveling" && it.tone == "dark" })
+
+        // Category + Tag filter via StaticFilterState (22 Games items out of 66)
+        val gamesFilter = repo.getWallpapers(
+            query = WallpaperRepository.HOME_TRENDING_KEY,
+            isLive = false,
+            filter = WallpaperFilter(),
+            staticFilter = StaticFilterState(selectedCategory = "Games", selectedTag = "samurai"),
+        )
+        assertEquals(22, gamesFilter.wallpapers.size)
+        assertTrue(gamesFilter.wallpapers.all { it.category == "Games" })
+
+        // Color Search via WallpaperRepository (33 odd Red items out of 66)
+        val redOnly = repo.getWallpapers(
+            query = "Red",
+            isLive = false,
+            filter = WallpaperFilter(),
+            isColorSearch = true,
+        )
+        assertEquals(33, redOnly.wallpapers.size)
+        assertTrue(redOnly.wallpapers.all { it.dominantColor == "#E53935" })
+
+        // SearchScreen category covers read directly from StaticCatalogRepository
+        val covers = repo.getCachedExploreCategoryStaticCovers(
+            topic = TrendingAnimeTopic(title = "Games", query = "games"),
+            maxCount = 5,
+        )
+        assertEquals(5, covers.size)
     }
 
     @Test
     fun `BitmapCropper preserves full 4K native resolution and computes exact screen-aspect visibleCropHint`() {
-        // 4K portrait artwork stays 1:1 native (inSampleSize = 1), 8K steps down safely to 2
         assertEquals(1, com.example.util.BitmapCropper.calculateNativeCeilingSampleSize(2160, 3840))
         assertEquals(1, com.example.util.BitmapCropper.calculateNativeCeilingSampleSize(1440, 3200))
         assertEquals(2, com.example.util.BitmapCropper.calculateNativeCeilingSampleSize(7680, 4320))
     }
+
+    @Test
+    fun `Phase 1 StaticCatalogRepository supports Round-Robin Daily Seed, Facets, Ranked Search, and Series Detail`() = runTest {
+        assertEquals("onepiece", "One Piece".toSearchKey())
+        assertEquals("onepiece", "One-Piece!".toSearchKey())
+        assertEquals("onepiece", "onepiece".toSearchKey())
+
+        val sampleJson = """
+            {
+              "version": 1,
+              "items": [
+                {
+                  "id": "op_1",
+                  "title": "Luffy Gear 5",
+                  "series": "One Piece",
+                  "category": "Anime",
+                  "tags": ["shonen", "pirate", "dark"],
+                  "imageUrl": "https://cdn.example.com/wallpapers/one_piece/op1.webp"
+                },
+                {
+                  "id": "op_2",
+                  "title": "Zoro Ashura",
+                  "series": "One-Piece",
+                  "category": "Anime",
+                  "tags": ["katana", "dark"],
+                  "imageUrl": "https://cdn.example.com/wallpapers/one_piece/op2.webp"
+                },
+                {
+                  "id": "op_3",
+                  "title": "Sanji Ifrit",
+                  "series": "One Piece",
+                  "category": "Anime",
+                  "tags": ["fire", "dark"],
+                  "imageUrl": "https://cdn.example.com/wallpapers/one_piece/op3.webp"
+                },
+                {
+                  "id": "jjk_1",
+                  "title": "Gojo Domain",
+                  "series": "Jujutsu Kaisen",
+                  "category": "Anime",
+                  "tags": ["onepiece", "cyber"],
+                  "imageUrl": "https://cdn.example.com/wallpapers/jjk/jjk1.webp"
+                },
+                {
+                  "id": "jjk_2",
+                  "title": "Sukuna Shrine",
+                  "series": "Jujutsu Kaisen",
+                  "category": "Anime",
+                  "tags": ["dark", "curse"],
+                  "imageUrl": "https://cdn.example.com/wallpapers/jjk/jjk2.webp"
+                },
+                {
+                  "id": "gi_1",
+                  "title": "Raiden Shogun",
+                  "series": "Genshin Impact",
+                  "category": "Games",
+                  "tags": ["lightning", "onepiece"],
+                  "imageUrl": "https://cdn.example.com/wallpapers/genshin/gi1.webp"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(sampleJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val repo = StaticCatalogRepository(
+            localCache = InMemoryWallpaperLocalCache(),
+            okHttpClient = fakeClient,
+            clock = { 1_750_000_000_000L },
+        )
+        repo.fetchWallpapersJson(forceRefresh = false)
+
+        val interleaved = repo.catalogUpdates.value
+        assertEquals(6, interleaved.size)
+        assertEquals(3, interleaved.take(3).map { it.normalizedSeries }.toSet().size)
+
+        repo.awaitPostProcessingForTest()
+        val facets = repo.catalogFacets.value
+        assertEquals(6, facets.totalWallpapers)
+        assertEquals("All", facets.dynamicCategories.first().name)
+        assertTrue(facets.dynamicCategories.first().isPinned)
+        assertEquals("Anime", facets.dynamicCategories[1].name)
+        assertEquals(5, facets.dynamicCategories[1].count)
+        assertEquals("Games", facets.dynamicCategories[2].name)
+        assertEquals(1, facets.dynamicCategories[2].count)
+        assertEquals("onepiece", facets.popularSeries.first().normalizedKey)
+        assertEquals(3, facets.popularSeries.first().count)
+        assertEquals("dark", facets.popularTags.first().tag.lowercase())
+        assertEquals(4, facets.popularTags.first().count)
+        assertEquals(3, facets.featuredCarousel.size)
+
+        val ranked = repo.searchRanked(rawQuery = "onepiece")
+        assertEquals(5, ranked.size)
+        assertTrue(ranked.take(3).all { it.normalizedSeries == "onepiece" })
+        assertTrue(ranked.drop(3).map { it.id }.toSet() == setOf("jjk_1", "gi_1"))
+
+        val gamesOnly = repo.searchRanked(rawQuery = "", categoryFilter = "Games")
+        assertEquals(listOf("gi_1"), gamesOnly.map { it.id })
+
+        val clickedOp2 = interleaved.first { it.id == "op_2" }
+        val seriesDetail = repo.getSeriesWallpapersForDetail(clickedOp2)
+        assertEquals("onepiece", seriesDetail.normalizedSeries)
+        assertEquals(3, seriesDetail.items.size)
+        assertEquals(0, seriesDetail.initialIndex)
+        assertEquals("op_2", seriesDetail.items.first().id)
+        assertEquals(listOf("op_2", "op_3", "op_1"), seriesDetail.items.map { it.id })
+        assertEquals("Anime", seriesDetail.fallbackCategory)
+    }
+
+    @Test
+    fun `getSeriesWallpapersForDetail returns all deduplicated wallpapers in series rotated to index 0 without 50-item cap`() = runTest {
+        val itemsJson = (1..182).joinToString(",") { idx ->
+            """
+            {
+              "id": "op_$idx",
+              "title": "One Piece #$idx",
+              "series": "onepiece",
+              "category": "Anime",
+              "imageUrl": "https://cdn.example.com/wallpapers/onepiece/op_$idx.webp"
+            }
+            """.trimIndent()
+        }
+        val sampleJson = """{"version":1,"items":[$itemsJson]}"""
+
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(sampleJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val repo = StaticCatalogRepository(
+            localCache = InMemoryWallpaperLocalCache(),
+            okHttpClient = fakeClient,
+        )
+        repo.fetchWallpapersJson(forceRefresh = false)
+
+        val clicked27 = repo.catalogUpdates.value.first { it.id == "op_27" }
+        val detail27 = repo.getSeriesWallpapersForDetail(clicked27)
+        assertEquals(182, detail27.items.size)
+        assertEquals(0, detail27.initialIndex)
+        assertEquals("op_27", detail27.items.first().id)
+        assertEquals("op_26", detail27.items.last().id)
+
+        val clicked170 = repo.catalogUpdates.value.first { it.id == "op_170" }
+        val detail170 = repo.getSeriesWallpapersForDetail(clicked170)
+        assertEquals(182, detail170.items.size)
+        assertEquals(0, detail170.initialIndex)
+        assertEquals("op_170", detail170.items.first().id)
+        assertEquals("op_182", detail170.items[12].id)
+        assertEquals("op_1", detail170.items[13].id)
+        assertEquals("op_169", detail170.items.last().id)
+    }
+
+    @Test
+    fun `concurrent hydrateFromDiskIfNeeded waits on hydrationMutex and prefetchCatalog skips network when cache is fresh`() = runTest {
+        val tempFile = File.createTempFile("static_race_test", ".json")
+        try {
+            val itemsJson = (1..30).joinToString(",") { idx ->
+                """
+                {
+                  "id": "race_$idx",
+                  "title": "Anime #$idx",
+                  "series": "Series ${idx % 5}",
+                  "seriesKey": "series${idx % 5}",
+                  "category": "Anime",
+                  "searchKey": "series${idx % 5} anime dark",
+                  "tags": ["dark"],
+                  "thumbUrl": "https://cdn.example.com/t/race_$idx.webp",
+                  "fullUrl": "https://cdn.example.com/f/race_$idx.webp",
+                  "dominantColor": "#E53935",
+                  "tone": "dark"
+                }
+                """.trimIndent()
+            }
+            val rawJson = """{"version":1,"total":30,"wallpapers":[$itemsJson]}"""
+            tempFile.writeText(rawJson, Charsets.UTF_8)
+            val now = tempFile.lastModified()
+
+            val openCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val networkCalls = java.util.concurrent.atomic.AtomicInteger(0)
+            val baseFileCache = FileWallpaperLocalCache(tempFile, clock = { now })
+            val slowCache = object : com.example.data.local.WallpaperLocalCache by baseFileCache {
+                override fun openBufferedSource(): okio.BufferedSource? {
+                    openCount.incrementAndGet()
+                    Thread.sleep(80L) // Simulate cold-start 4MB disk read latency
+                    return baseFileCache.openBufferedSource()
+                }
+            }
+            val countingClient = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    networkCalls.incrementAndGet()
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(rawJson.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                .build()
+
+            val repo = StaticCatalogRepository(
+                localCache = slowCache,
+                okHttpClient = countingClient,
+                clock = { now + 60_000L }, // 1 minute old -> still fresh within 6h TTL
+            )
+
+            // Simulate Application.prefetchCatalog() racing concurrently with MainViewModel.loadFeed()
+            val prefetchScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+            try {
+                repo.prefetchCatalog(prefetchScope)
+                val concurrentSnapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    repo.getCachedPageSnapshot(filter = WallpaperFilter(), page = 1)
+                }
+                // Must NEVER return emptyList() due to race condition; must wait on hydrationMutex!
+                // With DEFAULT_PAGE_SIZE = 60, all 30 items fit in page 1.
+                assertEquals(30, concurrentSnapshot.items.size)
+                assertEquals(1, openCount.get())
+                assertTrue(repo.isCacheFresh())
+
+                // Give prefetchCatalog a moment to verify it short-circuits without hitting the network
+                kotlinx.coroutines.delay(100L)
+                assertEquals(0, networkCalls.get())
+
+                // Background post-processing populates facets & colorMask cleanly
+                repo.awaitPostProcessingForTest()
+                assertEquals(30, repo.catalogFacets.value.totalWallpapers)
+                assertEquals(30, repo.searchRanked("Red", isColorSearch = true).size)
+            } finally {
+                prefetchScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            }
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun `computeCatalogFacets groups series with 6 or more items and aggregates smaller series into Other at end`() = runTest {
+        val opItems = (1..26).map { idx ->
+            """
+            {
+              "id": "op_$idx",
+              "title": "One Piece #$idx",
+              "series": "One Piece",
+              "seriesKey": "onepiece",
+              "category": "Anime",
+              "thumbUrl": "https://cdn.example.com/t/op_$idx.webp",
+              "fullUrl": "https://cdn.example.com/f/op_$idx.webp"
+            }
+            """.trimIndent()
+        }
+        val jjkItems = (1..6).map { idx ->
+            """
+            {
+              "id": "jjk_$idx",
+              "title": "JJK #$idx",
+              "series": "Jujutsu Kaisen",
+              "seriesKey": "jujutsukaisen",
+              "category": "Anime",
+              "thumbUrl": "https://cdn.example.com/t/jjk_$idx.webp",
+              "fullUrl": "https://cdn.example.com/f/jjk_$idx.webp"
+            }
+            """.trimIndent()
+        }
+        val soloItems = (1..5).map { idx ->
+            """
+            {
+              "id": "sl_$idx",
+              "title": "Solo #$idx",
+              "series": "Solo Leveling",
+              "seriesKey": "sololeveling",
+              "category": "Anime",
+              "thumbUrl": "https://cdn.example.com/t/sl_$idx.webp",
+              "fullUrl": "https://cdn.example.com/f/sl_$idx.webp"
+            }
+            """.trimIndent()
+        }
+        val bleachItems = (1..3).map { idx ->
+            """
+            {
+              "id": "bl_$idx",
+              "title": "Bleach #$idx",
+              "series": "Bleach",
+              "seriesKey": "bleach",
+              "category": "Anime",
+              "thumbUrl": "https://cdn.example.com/t/bl_$idx.webp",
+              "fullUrl": "https://cdn.example.com/f/bl_$idx.webp"
+            }
+            """.trimIndent()
+        }
+        val rawJson = """{"version":1,"total":40,"wallpapers":[${(jjkItems + opItems + soloItems + bleachItems).joinToString(",")}]}"""
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(rawJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val repo = StaticCatalogRepository(InMemoryWallpaperLocalCache(), fakeClient)
+        repo.fetchWallpapersJson()
+        repo.awaitPostProcessingForTest()
+
+        val seriesCollections = repo.catalogFacets.value.allSeriesCollections
+        // One Piece (26) + Jujutsu Kaisen (6) stay individual; Solo Leveling (5) + Bleach (3) merge into Other (8) at end
+        assertEquals(3, seriesCollections.size)
+        assertEquals(
+            listOf("onepiece", "jujutsukaisen", StaticCatalogRepository.OTHER_SERIES_KEY),
+            seriesCollections.map { it.normalizedKey },
+        )
+        assertEquals(listOf(26, 6, 8), seriesCollections.map { it.totalCount })
+
+        val onePiece = seriesCollections[0]
+        assertEquals("One Piece", onePiece.displayName)
+        assertEquals(4, onePiece.previewWallpapers.size)
+        assertEquals("+23", onePiece.overflowBadgeText)
+
+        val jjk = seriesCollections[1]
+        assertEquals(4, jjk.previewWallpapers.size)
+        assertEquals("+3", jjk.overflowBadgeText)
+
+        val other = seriesCollections[2]
+        assertEquals("Other", other.displayName)
+        assertEquals(8, other.totalCount)
+        assertEquals(4, other.previewWallpapers.size)
+        assertEquals("+5", other.overflowBadgeText)
+
+        // getOtherSeriesWallpapersForDetail aggregates all <6 series, rotates clicked item to 0, leaves seriesName blank
+        val clickedBleach2 = repo.catalogUpdates.value.first { it.id == "bl_2" }
+        val otherDetail = repo.getOtherSeriesWallpapersForDetail(clickedBleach2)
+        assertEquals(StaticCatalogRepository.OTHER_SERIES_KEY, otherDetail.normalizedSeries)
+        assertEquals("", otherDetail.seriesName)
+        assertTrue(otherDetail.sessionId != 0L)
+        assertEquals(0, otherDetail.initialIndex)
+        assertEquals(8, otherDetail.items.size)
+        assertEquals("bl_2", otherDetail.items.first().id)
+        assertEquals("Bleach", otherDetail.items.first().animeSeries)
+        assertTrue(otherDetail.items.any { it.animeSeries == "Solo Leveling" })
+        assertFalse(otherDetail.items.any { it.normalizedSeries == "onepiece" || it.normalizedSeries == "jujutsukaisen" })
+    }
+
+    @Test
+    fun `deduplicates wallpapers by imageUrl and thumbnailUrl filename and supports instant RAM pull-to-refresh without cooldown`() = runTest {
+        val uniqueNaruto = (1..6).map { idx ->
+            val file = if (idx == 1) "HashABC.webp?v=1" else "naruto_0$idx.webp"
+            """
+            {
+              "id": "naruto_$idx",
+              "series": "Naruto",
+              "seriesKey": "naruto",
+              "thumbUrl": "https://cdn.example.com/t/$file",
+              "fullUrl": "https://cdn.example.com/f/$file"
+            }
+            """.trimIndent()
+        }
+        val extraEntries = listOf(
+            """
+            {
+              "id": "naruto_1_dup_image",
+              "series": "Naruto",
+              "seriesKey": "naruto",
+              "thumbUrl": "https://cdn.example.com/t/unique_t2.webp",
+              "fullUrl": "https://cdn.example.com/alt/hashabc.webp?v=2"
+            }
+            """.trimIndent(),
+            """
+            {
+              "id": "naruto_1_dup_thumb",
+              "series": "Naruto",
+              "seriesKey": "naruto",
+              "thumbUrl": "https://cdn.example.com/alt/hashabc.webp?w=300",
+              "fullUrl": "https://cdn.example.com/f/unique_f3.webp"
+            }
+            """.trimIndent(),
+            """
+            {
+              "id": "bleach_1",
+              "series": "Bleach",
+              "seriesKey": "bleach",
+              "thumbUrl": "https://cdn.example.com/t/bleach_01.webp",
+              "fullUrl": "https://cdn.example.com/f/bleach_01.webp"
+            }
+            """.trimIndent(),
+        )
+        val rawJson = """{"version":1,"wallpapers":[${(uniqueNaruto + extraEntries).joinToString(",")}]}"""
+
+        val networkCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        var nowMs = 1_760_000_000_000L
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                networkCalls.incrementAndGet()
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(rawJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val repo = StaticCatalogRepository(
+            localCache = InMemoryWallpaperLocalCache(clock = { nowMs }),
+            okHttpClient = fakeClient,
+            clock = { nowMs },
+        )
+        repo.fetchWallpapersJson()
+        repo.awaitPostProcessingForTest()
+
+        // 2 duplicate pairs removed -> 7 unique wallpapers remain (6 Naruto + 1 Bleach)
+        assertEquals(7, repo.catalogUpdates.value.size)
+        assertFalse(repo.catalogUpdates.value.any { it.id == "naruto_1_dup_image" || it.id == "naruto_1_dup_thumb" })
+
+        // Naruto (6 items >= 6) stays individual; Bleach (1 item < 6) is grouped into Other at end
+        assertEquals(
+            listOf("naruto", StaticCatalogRepository.OTHER_SERIES_KEY),
+            repo.catalogFacets.value.allSeriesCollections.map { it.normalizedKey },
+        )
+        val narutoCollection = repo.catalogFacets.value.allSeriesCollections[0]
+        assertEquals(6, narutoCollection.totalCount)
+        assertEquals(4, narutoCollection.previewWallpapers.size)
+
+        val otherCollection = repo.catalogFacets.value.allSeriesCollections[1]
+        assertEquals("Other", otherCollection.displayName)
+        assertEquals(1, otherCollection.totalCount)
+        assertNull(otherCollection.overflowBadgeText)
+
+        // Pull-to-refresh even 10 minutes later (> 60s cooldown) reshuffles instantaneously from RAM without network
+        assertEquals(1, networkCalls.get())
+        nowMs += 10L * 60L * 1000L
+        val refreshed = repo.getHomePage(filter = WallpaperFilter(), page = 1, forceRefresh = true)
+        assertEquals(7, refreshed.items.size)
+        assertTrue(refreshed.isFromCache)
+        assertEquals(1, networkCalls.get())
+    }
+
+    @Test
+    fun `interleaveBySeriesRoundRobin prioritizes series with 11 or more wallpapers across Home, Pull-to-Refresh, and Category filter`() = runTest {
+        val opRich = (1..12).map { idx ->
+            """{"id":"op_$idx","series":"One Piece","seriesKey":"onepiece","category":"Anime","thumbUrl":"https://cdn.example.com/t/op_$idx.webp","fullUrl":"https://cdn.example.com/f/op_$idx.webp"}"""
+        }
+        val soloRich = (1..11).map { idx ->
+            """{"id":"sl_$idx","series":"Solo Leveling","seriesKey":"sololeveling","category":"Anime","thumbUrl":"https://cdn.example.com/t/sl_$idx.webp","fullUrl":"https://cdn.example.com/f/sl_$idx.webp"}"""
+        }
+        val frierenSmall = (1..10).map { idx ->
+            """{"id":"fr_$idx","series":"Frieren","seriesKey":"frieren","category":"Anime","thumbUrl":"https://cdn.example.com/t/fr_$idx.webp","fullUrl":"https://cdn.example.com/f/fr_$idx.webp"}"""
+        }
+        val bleachSmall = (1..3).map { idx ->
+            """{"id":"bl_$idx","series":"Bleach","seriesKey":"bleach","category":"Anime","thumbUrl":"https://cdn.example.com/t/bl_$idx.webp","fullUrl":"https://cdn.example.com/f/bl_$idx.webp"}"""
+        }
+        val rawJson = """{"version":1,"wallpapers":[${(frierenSmall + bleachSmall + opRich + soloRich).joinToString(",")}]}"""
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(rawJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val repo = StaticCatalogRepository(InMemoryWallpaperLocalCache(), fakeClient)
+        repo.fetchWallpapersJson()
+
+        val richKeys = setOf("onepiece", "sololeveling")
+        val smallKeys = setOf("frieren", "bleach")
+
+        // 1. Daily Seed Home Feed: all 23 items from >= 11 series appear before the 13 items from <= 10 series
+        val homeItems = repo.catalogUpdates.value
+        assertEquals(36, homeItems.size)
+        assertTrue(homeItems.take(23).all { it.normalizedSeries in richKeys })
+        assertTrue(homeItems.drop(23).all { it.normalizedSeries in smallKeys })
+        // Round-Robin within Tier 1 alternates between the 2 rich series
+        assertEquals(2, homeItems.take(2).map { it.normalizedSeries }.toSet().size)
+
+        // 2. Pull-to-Refresh reshuffle preserves >= 11 priority tier
+        val reshuffled = repo.reshuffleForPullToRefresh()
+        assertEquals(36, reshuffled.size)
+        assertTrue(reshuffled.take(23).all { it.normalizedSeries in richKeys })
+        assertTrue(reshuffled.drop(23).all { it.normalizedSeries in smallKeys })
+
+        // 3. Category filter uses interleaveBySeriesRoundRobin and keeps >= 11 series at the top
+        val animeCategory = repo.searchRanked(rawQuery = "", categoryFilter = "Anime")
+        assertEquals(36, animeCategory.size)
+        assertTrue(animeCategory.take(23).all { it.normalizedSeries in richKeys })
+        assertTrue(animeCategory.drop(23).all { it.normalizedSeries in smallKeys })
+    }
+
+    @Test
+    fun `HomeTab AI Art and Rating feeds plus WallpaperColorFilter matrices work as expected`() = runTest {
+        assertEquals(
+            listOf("Discover", "Artworks", "Live", "Double", "Parallax", "Matching", "AI Art", "Rating"),
+            com.example.domain.model.HomeTab.entries.map { it.label },
+        )
+        assertEquals(
+            com.example.domain.model.HomeTab.DISCOVER,
+            com.example.ui.state.HomeUiState().selectedTab,
+        )
+        assertFalse(com.example.domain.model.HomeTab.DOUBLE.isComingSoonPlaceholder)
+        assertTrue(com.example.domain.model.HomeTab.PARALLAX.isComingSoonPlaceholder)
+        assertTrue(com.example.domain.model.HomeTab.MATCHING.isComingSoonPlaceholder)
+        assertFalse(com.example.domain.model.HomeTab.DISCOVER.isComingSoonPlaceholder)
+        assertFalse(com.example.domain.model.HomeTab.ARTWORKS.isComingSoonPlaceholder)
+        assertFalse(com.example.domain.model.HomeTab.AI_ART.isComingSoonPlaceholder)
+        assertFalse(com.example.domain.model.HomeTab.RATING.isComingSoonPlaceholder)
+
+        val opItems = (1..5).map { idx ->
+            """{"id":"op_$idx","title":"One Piece $idx","series":"One Piece","seriesKey":"onepiece","category":"Anime","thumbUrl":"https://cdn.example.com/t/op_$idx.webp","fullUrl":"https://cdn.example.com/f/op_$idx.webp"}"""
+        }
+        val aiItems = (1..3).map { idx ->
+            """{"id":"ai_$idx","title":"Cyber AI Art $idx","series":"AI Art","seriesKey":"aiart","category":"AI Art","tags":["ai art","neon"],"thumbUrl":"https://cdn.example.com/t/ai_$idx.webp","fullUrl":"https://cdn.example.com/f/ai_$idx.webp"}"""
+        }
+        val bleachItem = listOf(
+            """{"id":"bl_1","title":"Ichigo","series":"Bleach","seriesKey":"bleach","category":"Anime","thumbUrl":"https://cdn.example.com/t/bl_1.webp","fullUrl":"https://cdn.example.com/f/bl_1.webp"}""",
+        )
+        val rawJson = """{"version":1,"wallpapers":[${(bleachItem + aiItems + opItems).joinToString(",")}]}"""
+
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(rawJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val repo = StaticCatalogRepository(InMemoryWallpaperLocalCache(), fakeClient)
+        repo.fetchWallpapersJson()
+        repo.awaitPostProcessingForTest()
+
+        // Artworks Popular Series chip filtering via getSeriesPage
+        val onePieceSeriesPage = repo.getSeriesPage(normalizedSeriesKey = "onepiece")
+        assertEquals(5, onePieceSeriesPage.items.size)
+        assertTrue(onePieceSeriesPage.items.all { it.normalizedSeries == "onepiece" })
+
+        val allSeriesPage = repo.getSeriesPage(normalizedSeriesKey = "")
+        assertEquals(9, allSeriesPage.items.size)
+
+        // AI Art tab filters items matching "ai art" / "aiart" and exposes aiArtCoverUrl facet
+        val aiPage = repo.getAiArtPage()
+        assertEquals(3, aiPage.items.size)
+        assertTrue(aiPage.items.all { it.id.startsWith("ai_") })
+        assertTrue(repo.catalogFacets.value.aiArtCoverUrl?.contains("/t/ai_") == true)
+
+        // Rating tab sorts largest series first: One Piece (5) -> AI Art (3) -> Bleach (1)
+        val ratingPage = repo.getRatingPage()
+        assertEquals(9, ratingPage.items.size)
+        assertTrue(ratingPage.items.take(5).all { it.normalizedSeries == "onepiece" })
+        assertTrue(ratingPage.items.drop(5).take(3).all { it.normalizedSeries == "aiart" })
+        assertEquals("bl_1", ratingPage.items.last().id)
+
+        // Zero-latency synchronous RAM snapshots for instant HomeScreen tab switching
+        val instantDiscover = repo.getInstantTabPageSnapshot(com.example.domain.model.HomeTab.DISCOVER)
+        assertEquals(9, instantDiscover?.items?.size)
+        val instantArtworksSeries = repo.getInstantTabPageSnapshot(
+            tab = com.example.domain.model.HomeTab.ARTWORKS,
+            selectedSeriesKey = "onepiece",
+        )
+        assertEquals(5, instantArtworksSeries?.items?.size)
+        val instantAiArt = repo.getInstantTabPageSnapshot(com.example.domain.model.HomeTab.AI_ART)
+        assertEquals(3, instantAiArt?.items?.size)
+        assertTrue(instantAiArt?.items?.all { it.id.startsWith("ai_") } == true)
+        val instantRating = repo.getInstantTabPageSnapshot(com.example.domain.model.HomeTab.RATING)
+        assertEquals(9, instantRating?.items?.size)
+        assertTrue(instantRating?.items?.take(5)?.all { it.normalizedSeries == "onepiece" } == true)
+        assertEquals("bl_1", instantRating?.items?.last()?.id)
+
+        // Color matrix helper: 4x5 row-major matrix (20 floats) & identity detection
+        assertTrue(
+            com.example.domain.model.isIdentityWallpaperColorTransform(
+                com.example.domain.model.WallpaperColorFilter.ORIGINAL,
+                1.0f,
+            ),
+        )
+        assertFalse(
+            com.example.domain.model.isIdentityWallpaperColorTransform(
+                com.example.domain.model.WallpaperColorFilter.ORIGINAL,
+                0.6f,
+            ),
+        )
+        assertFalse(
+            com.example.domain.model.isIdentityWallpaperColorTransform(
+                com.example.domain.model.WallpaperColorFilter.BW,
+                1.0f,
+            ),
+        )
+
+        val dimOriginal = com.example.domain.model.buildWallpaperColorMatrix(
+            com.example.domain.model.WallpaperColorFilter.ORIGINAL,
+            0.5f,
+        )
+        assertEquals(20, dimOriginal.size)
+        assertEquals(0.5f, dimOriginal[0], 0.001f)
+        assertEquals(0.5f, dimOriginal[6], 0.001f)
+        assertEquals(0.5f, dimOriginal[12], 0.001f)
+        assertEquals(1.0f, dimOriginal[18], 0.001f)
+
+        val bw = com.example.domain.model.buildWallpaperColorMatrix(
+            com.example.domain.model.WallpaperColorFilter.BW,
+            1.0f,
+        )
+        assertEquals(20, bw.size)
+        assertEquals(bw[0], bw[5], 0.0001f)
+        assertEquals(bw[1], bw[6], 0.0001f)
+        assertEquals(bw[2], bw[7], 0.0001f)
+
+        assertEquals(
+            listOf("Original", "B&W", "Lordkelvin", "Amaro", "Lomofi", "Xpro2", "Brannan", "Hefe"),
+            com.example.domain.model.WallpaperColorFilter.entries.map { it.label },
+        )
+
+        com.example.domain.model.WallpaperColorFilter.entries.forEach { preset ->
+            val fullMatrix = com.example.domain.model.buildWallpaperColorMatrix(preset, 1.0f)
+            assertEquals(20, fullMatrix.size)
+            assertEquals(1.0f, fullMatrix[18], 0.0001f)
+            val dimMatrix = com.example.domain.model.buildWallpaperColorMatrix(preset, 0.5f)
+            assertEquals(20, dimMatrix.size)
+            assertEquals(fullMatrix[0] * 0.5f, dimMatrix[0], 0.001f)
+        }
+
+        val lordkelvin = com.example.domain.model.buildWallpaperColorMatrix(
+            com.example.domain.model.WallpaperColorFilter.LORDKELVIN,
+            1.0f,
+        )
+        assertTrue(lordkelvin[0] > lordkelvin[12])
+
+        val amaro = com.example.domain.model.buildWallpaperColorMatrix(
+            com.example.domain.model.WallpaperColorFilter.AMARO,
+            1.0f,
+        )
+        assertTrue(amaro[12] > amaro[0])
+
+        val lomofi = com.example.domain.model.buildWallpaperColorMatrix(
+            com.example.domain.model.WallpaperColorFilter.LOMOFI,
+            1.0f,
+        )
+        assertTrue(lomofi[0] > 1.2f)
+    }
+
+    @Test
+    fun `popularSeries expands to 20 items by topping up highest-count series from catalog without duplicates`() = runTest {
+        val jsonPopular = (1..5).joinToString(",") { idx ->
+            """{"name":"Top Series $idx","seriesKey":"topseries$idx","count":${500 - idx},"thumbUrl":"https://cdn.example.com/t/top_$idx.webp"}"""
+        }
+        val wallpaperEntries = buildList {
+            // Include 5 series already in popularSeries + 20 extra series with descending counts
+            for (s in 1..5) {
+                add("""{"id":"t_${s}_1","title":"Top $s","series":"Top Series $s","seriesKey":"topseries$s","category":"Anime","thumbUrl":"https://cdn.example.com/t/top_$s.webp","fullUrl":"https://cdn.example.com/f/top_$s.webp"}""")
+            }
+            for (extra in 1..20) {
+                val count = 25 - extra
+                for (i in 1..count) {
+                    add("""{"id":"e_${extra}_$i","title":"Extra $extra #$i","series":"Extra Series $extra","seriesKey":"extraseries$extra","category":"Anime","thumbUrl":"https://cdn.example.com/t/e_${extra}_$i.webp","fullUrl":"https://cdn.example.com/f/e_${extra}_$i.webp"}""")
+                }
+            }
+        }
+        val rawJson = """{"version":1,"popularSeries":[$jsonPopular],"wallpapers":[${wallpaperEntries.joinToString(",")}]}"""
+
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(rawJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val repo = StaticCatalogRepository(InMemoryWallpaperLocalCache(), fakeClient)
+        repo.fetchWallpapersJson()
+        repo.awaitPostProcessingForTest()
+
+        val popular = repo.catalogFacets.value.popularSeries
+        assertEquals(20, popular.size)
+        // First 5 preserved from JSON response
+        assertEquals(listOf("topseries1", "topseries2", "topseries3", "topseries4", "topseries5"), popular.take(5).map { it.normalizedKey })
+        // Remaining 15 topped up in descending count order without duplicates
+        assertEquals("extraseries1", popular[5].normalizedKey)
+        assertEquals(24, popular[5].count)
+        assertEquals("extraseries15", popular[19].normalizedKey)
+        assertEquals(10, popular[19].count)
+        assertEquals(20, popular.map { it.normalizedKey }.distinct().size)
+    }
+
+    @Test
+    fun `DoubleWallpaperRepository handles CDN HTML failover, deduplication, Best sorting, and Okio disk hydration`() = runTest {
+        val doubleJson = """
+            {
+              "version": 1,
+              "total": 5,
+              "items": [
+                {
+                  "id": "dbl_light_big",
+                  "title": "Skyline Duo",
+                  "category": "Anime",
+                  "lockThumbUrl": "https://cdn.example.com/t/sky_lock.webp",
+                  "homeThumbUrl": "https://cdn.example.com/t/sky_home.webp",
+                  "lockFullUrl": "https://cdn.example.com/f/sky_lock.webp",
+                  "homeFullUrl": "https://cdn.example.com/f/sky_home.webp",
+                  "width": 2160,
+                  "height": 3840,
+                  "sizeMb": 4.8,
+                  "dominantColor": "#DDEEFF",
+                  "tone": "light",
+                  "addedAt": "2026-11-20"
+                },
+                {
+                  "id": "dbl_dark_mid",
+                  "title": "Shadow Blade",
+                  "category": "Dark Anime",
+                  "lockThumbUrl": "https://cdn.example.com/t/shadow_lock.webp",
+                  "homeThumbUrl": "https://cdn.example.com/t/shadow_home.webp",
+                  "lockFullUrl": "https://cdn.example.com/f/shadow_lock.webp",
+                  "homeFullUrl": "https://cdn.example.com/f/shadow_home.webp",
+                  "width": 1080,
+                  "height": 1920,
+                  "sizeMb": 2.4,
+                  "dominantColor": "#111118",
+                  "tone": "dark",
+                  "addedAt": "2026-11-21"
+                },
+                {
+                  "id": "dbl_dark_4k",
+                  "title": "Eclipse Pair",
+                  "category": "Cyberpunk",
+                  "lockThumbUrl": "https://cdn.example.com/t/eclipse_lock.webp",
+                  "homeThumbUrl": "https://cdn.example.com/t/eclipse_home.webp",
+                  "lockFullUrl": "https://cdn.example.com/f/eclipse_lock.webp",
+                  "homeFullUrl": "https://cdn.example.com/f/eclipse_home.webp",
+                  "width": 2160,
+                  "height": 3840,
+                  "sizeMb": 2.4,
+                  "dominantColor": "#090910",
+                  "tone": "dark",
+                  "addedAt": "2026-11-22"
+                },
+                {
+                  "id": "dbl_dark_heavy",
+                  "title": "Crimson Moon",
+                  "category": "Anime",
+                  "lockThumbUrl": "https://cdn.example.com/t/crimson_lock.webp",
+                  "homeThumbUrl": "https://cdn.example.com/t/crimson_home.webp",
+                  "lockFullUrl": "https://cdn.example.com/f/crimson_lock.webp",
+                  "homeFullUrl": "https://cdn.example.com/f/crimson_home.webp",
+                  "width": 1440,
+                  "height": 2560,
+                  "sizeMb": 5.5,
+                  "dominantColor": "#1A050A",
+                  "tone": "dark",
+                  "addedAt": "2026-11-23"
+                },
+                {
+                  "id": "dbl_dup_lock_file",
+                  "title": "Duplicate Lock File",
+                  "category": "Anime",
+                  "lockThumbUrl": "https://cdn.example.com/t/crimson_lock.webp",
+                  "homeThumbUrl": "https://cdn.example.com/t/other_home.webp",
+                  "lockFullUrl": "https://other.cdn.com/assets/CRIMSON_LOCK.WEBP?v=2",
+                  "homeFullUrl": "https://other.cdn.com/assets/other_home.webp",
+                  "width": 2160,
+                  "height": 3840,
+                  "sizeMb": 9.9,
+                  "dominantColor": "#000000",
+                  "tone": "dark",
+                  "addedAt": "2026-11-24"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        var cdnCalls = 0
+        var rawCalls = 0
+        val failoverClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                if (url.contains("cdn.jsdelivr.net")) {
+                    cdnCalls++
+                    // Simulate CDN returning an HTML error page with HTTP 200
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("<html><body>CDN temporarily unavailable</body></html>".toResponseBody("text/html".toMediaType()))
+                        .build()
+                } else {
+                    rawCalls++
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(doubleJson.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val tempCacheFile = File.createTempFile("double_catalog_test_", ".json").apply { deleteOnExit() }
+        tempCacheFile.delete()
+
+        val repo = com.example.data.repository.DoubleWallpaperRepository(
+            cacheFile = tempCacheFile,
+            okHttpClient = failoverClient,
+        )
+        val popular = repo.loadDoubleWallpapers(forceRefresh = true)
+        assertEquals(1, cdnCalls)
+        assertEquals(1, rawCalls)
+        // Deduplication drops dbl_dup_lock_file because lockFullUrl filename matches crimson_lock.webp
+        assertEquals(4, popular.size)
+        assertTrue(tempCacheFile.exists() && tempCacheFile.length() > 0L)
+
+        // Best sorting: dark tone first -> sizeMb desc -> width*height desc
+        val best = repo.bestItems.value
+        assertEquals(
+            listOf("dbl_dark_heavy", "dbl_dark_4k", "dbl_dark_mid", "dbl_light_big"),
+            best.map { it.id },
+        )
+        assertEquals("Crimson Moon", best.first().title)
+        assertEquals(5.5, best.first().sizeMb, 0.001)
+        assertEquals("#1A050A", best.first().dominantColor)
+        assertEquals("dark", best.first().tone)
+        assertEquals("2026-11-23", best.first().addedAt)
+
+        // Second repository instance hydrates directly from disk via Okio BufferedSource with 0 network calls
+        var coldStartNetworkCalls = 0
+        val offlineClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                coldStartNetworkCalls++
+                throw java.io.IOException("Network should not be called when cache is fresh")
+            }
+            .build()
+        val hydratedRepo = com.example.data.repository.DoubleWallpaperRepository(
+            cacheFile = tempCacheFile,
+            okHttpClient = offlineClient,
+        )
+        assertTrue(hydratedRepo.hydrateFromDiskIfNeeded())
+        assertTrue(hydratedRepo.isCacheFresh())
+        val cachedPopular = hydratedRepo.loadDoubleWallpapers(forceRefresh = false)
+        assertEquals(4, cachedPopular.size)
+        assertEquals(0, coldStartNetworkCalls)
+        assertEquals(
+            listOf("dbl_dark_heavy", "dbl_dark_4k", "dbl_dark_mid", "dbl_light_big"),
+            hydratedRepo.getItemsForMode(com.example.domain.model.DoubleFilterMode.BEST).map { it.id },
+        )
+    }
+
+    @Test
+    fun `DoubleWallpaperRepository search suggestions prioritize startsWith over contains and search filters title plus tone`() = runTest {
+        val doubleJson = """
+            {
+              "version": 1,
+              "total": 4,
+              "items": [
+                {
+                  "id": "d_1",
+                  "title": "Shadow Ninja Duo",
+                  "category": "Anime",
+                  "lockThumbUrl": "https://cdn.example.com/t/d1_l.webp",
+                  "homeThumbUrl": "https://cdn.example.com/t/d1_h.webp",
+                  "lockFullUrl": "https://cdn.example.com/f/d1_l.webp",
+                  "homeFullUrl": "https://cdn.example.com/f/d1_h.webp",
+                  "width": 2160,
+                  "height": 3840,
+                  "sizeMb": 4.0,
+                  "dominantColor": "#101018",
+                  "tone": "dark",
+                  "addedAt": "2026-11-20"
+                },
+                {
+                  "id": "d_2",
+                  "title": "Crimson Shadow Pair",
+                  "category": "Anime",
+                  "lockThumbUrl": "https://cdn.example.com/t/d2_l.webp",
+                  "homeThumbUrl": "https://cdn.example.com/t/d2_h.webp",
+                  "lockFullUrl": "https://cdn.example.com/f/d2_l.webp",
+                  "homeFullUrl": "https://cdn.example.com/f/d2_h.webp",
+                  "width": 2160,
+                  "height": 3840,
+                  "sizeMb": 5.0,
+                  "dominantColor": "#FAFAFA",
+                  "tone": "light",
+                  "addedAt": "2026-11-21"
+                },
+                {
+                  "id": "d_3",
+                  "title": "Shadow Monarch 4K",
+                  "category": "Anime",
+                  "lockThumbUrl": "https://cdn.example.com/t/d3_l.webp",
+                  "homeThumbUrl": "https://cdn.example.com/t/d3_h.webp",
+                  "lockFullUrl": "https://cdn.example.com/f/d3_l.webp",
+                  "homeFullUrl": "https://cdn.example.com/f/d3_h.webp",
+                  "width": 2160,
+                  "height": 3840,
+                  "sizeMb": 6.0,
+                  "dominantColor": "#050508",
+                  "tone": "dark",
+                  "addedAt": "2026-11-22"
+                },
+                {
+                  "id": "d_4",
+                  "title": "Neon City Horizon",
+                  "category": "Cyberpunk",
+                  "lockThumbUrl": "https://cdn.example.com/t/d4_l.webp",
+                  "homeThumbUrl": "https://cdn.example.com/t/d4_h.webp",
+                  "lockFullUrl": "https://cdn.example.com/f/d4_l.webp",
+                  "homeFullUrl": "https://cdn.example.com/f/d4_h.webp",
+                  "width": 1440,
+                  "height": 2560,
+                  "sizeMb": 3.0,
+                  "dominantColor": "#0E1A2A",
+                  "tone": "dark",
+                  "addedAt": "2026-11-23"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(doubleJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val tempCacheFile = File.createTempFile("double_search_test_", ".json").apply { deleteOnExit() }
+        tempCacheFile.delete()
+        val repo = com.example.data.repository.DoubleWallpaperRepository(
+            cacheFile = tempCacheFile,
+            okHttpClient = client,
+        )
+        repo.loadDoubleWallpapers(forceRefresh = true)
+
+        // Autocomplete: startsWith ("Shadow Monarch 4K", "Shadow Ninja Duo") must precede contains ("Crimson Shadow Pair")
+        val suggestions = repo.getSearchSuggestions("shad", limit = 8)
+        assertEquals(3, suggestions.size)
+        assertTrue(suggestions.all { it.type == com.example.domain.model.SearchSuggestionType.TITLE })
+        assertTrue(suggestions[0].label.startsWith("Shadow"))
+        assertTrue(suggestions[1].label.startsWith("Shadow"))
+        assertEquals("Crimson Shadow Pair", suggestions[2].label)
+
+        // Multi-token AND search combining title token + tone ("shadow dark")
+        val bestDarkShadows = repo.searchDoubleWallpapers("shadow dark", com.example.domain.model.DoubleFilterMode.BEST)
+        assertEquals(listOf("d_3", "d_1"), bestDarkShadows.map { it.id })
+
+        val lightShadows = repo.searchDoubleWallpapers("shadow light", com.example.domain.model.DoubleFilterMode.BEST)
+        assertEquals(listOf("d_2"), lightShadows.map { it.id })
+    }
+
+    @Test
+    fun `StaticCatalogRepository prioritizes Series then Tag then Title suggestions and scopes AI Art search strictly to AI Art`() = runTest {
+        val rawJson = """
+            {
+              "version": 1,
+              "total": 4,
+              "wallpapers": [
+                {
+                  "id": "st_1",
+                  "title": "Cyber Samurai Ronin",
+                  "series": "Cyberpunk Edgerunners",
+                  "seriesKey": "cyberpunkedgerunners",
+                  "category": "Anime",
+                  "tags": ["neon", "cyberblade"],
+                  "searchKey": "cyberpunk edgerunners anime neon cyberblade cyber samurai ronin",
+                  "thumbUrl": "https://cdn.example.com/t/st1.webp",
+                  "fullUrl": "https://cdn.example.com/f/st1.webp",
+                  "width": 2160,
+                  "height": 3840
+                },
+                {
+                  "id": "st_2",
+                  "title": "Cyber Girl Night City",
+                  "series": "Original",
+                  "seriesKey": "original",
+                  "category": "Anime",
+                  "tags": ["cybercity", "dark"],
+                  "searchKey": "original anime cybercity dark cyber girl night city",
+                  "thumbUrl": "https://cdn.example.com/t/st2.webp",
+                  "fullUrl": "https://cdn.example.com/f/st2.webp",
+                  "width": 2160,
+                  "height": 3840
+                },
+                {
+                  "id": "ai_1",
+                  "title": "Cyber Angel AI Vision",
+                  "series": "Cyber Dreamscape",
+                  "seriesKey": "cyberdreamscape",
+                  "category": "AI Art",
+                  "tags": ["cyberai", "midjourney"],
+                  "searchKey": "cyber dreamscape ai art cyberai midjourney cyber angel ai vision",
+                  "thumbUrl": "https://cdn.example.com/t/ai1.webp",
+                  "fullUrl": "https://cdn.example.com/f/ai1.webp",
+                  "width": 2160,
+                  "height": 3840
+                },
+                {
+                  "id": "ai_2",
+                  "title": "Sakura Shrine Synth",
+                  "series": "AI Visions",
+                  "seriesKey": "aivisions",
+                  "category": "AI Art",
+                  "tags": ["sakura", "synthwave"],
+                  "searchKey": "ai visions ai art sakura synthwave sakura shrine synth",
+                  "thumbUrl": "https://cdn.example.com/t/ai2.webp",
+                  "fullUrl": "https://cdn.example.com/f/ai2.webp",
+                  "width": 2160,
+                  "height": 3840
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(rawJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val repo = StaticCatalogRepository(InMemoryWallpaperLocalCache(), client)
+        repo.fetchWallpapersJson(forceRefresh = true)
+        repo.awaitPostProcessingForTest()
+
+        // Static suggestions strictly follow Series -> Tag -> Title order
+        val staticSuggestions = repo.getSearchSuggestions("cyber", limit = 8)
+        assertTrue(staticSuggestions.isNotEmpty())
+        val typesOrder = staticSuggestions.map { it.type }
+        val firstTagIdx = typesOrder.indexOf(com.example.domain.model.SearchSuggestionType.TAG)
+        val firstTitleIdx = typesOrder.indexOf(com.example.domain.model.SearchSuggestionType.TITLE)
+        assertEquals(com.example.domain.model.SearchSuggestionType.SERIES, typesOrder.first())
+        assertTrue(firstTagIdx > 0)
+        assertTrue(firstTitleIdx > firstTagIdx)
+
+        // AI Art suggestions and search must ONLY return AI Art items
+        val aiSuggestions = repo.getAiArtSearchSuggestions("cyber", limit = 8)
+        assertTrue(aiSuggestions.isNotEmpty())
+        assertTrue(aiSuggestions.none { it.label.equals("Cyberpunk Edgerunners", ignoreCase = true) })
+        assertTrue(aiSuggestions.any { it.label == "Cyber Dreamscape" })
+
+        val aiResults = repo.searchAiArt("cyber")
+        assertEquals(listOf("ai_1"), aiResults.map { it.id })
+    }
 }
+
+

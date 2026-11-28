@@ -19,7 +19,6 @@ import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 object NetworkModule {
-    private const val WALLHAVEN_BASE_URL = "https://wallhaven.cc/"
     private const val REDDIT_BASE_URL = "https://www.reddit.com/"
     private val APP_USER_AGENT =
         "android:com.kuroanimelivewallpapers.app:v${BuildConfig.VERSION_NAME} (by /u/kurowall_engine)"
@@ -154,24 +153,6 @@ object NetworkModule {
             .addInterceptor(transientGetRetryInterceptor)
             .addInterceptor(createLoggingInterceptor())
             .build()
-    }
-
-    val wallhavenService: WallhavenService by lazy {
-        Retrofit.Builder()
-            .baseUrl(WALLHAVEN_BASE_URL)
-            .client(apiOkHttpClient)
-            .addConverterFactory(MoshiConverterFactory.create(moshi))
-            .build()
-            .create(WallhavenService::class.java)
-    }
-
-    fun createWallhavenService(context: android.content.Context): WallhavenService {
-        return Retrofit.Builder()
-            .baseUrl(WALLHAVEN_BASE_URL)
-            .client(NetworkClient.createWallhavenOkHttp(context))
-            .addConverterFactory(MoshiConverterFactory.create(moshi))
-            .build()
-            .create(WallhavenService::class.java)
     }
 
     val redditService: RedditService by lazy {

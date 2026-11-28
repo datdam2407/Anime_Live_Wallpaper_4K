@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,13 +25,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed as lazyRowItemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -41,7 +45,9 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PlayCircleFilled
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -87,7 +93,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -104,18 +113,18 @@ import com.example.ads.NativeAdCard
 import com.example.ads.NativeAdStyle
 import com.example.ads.WallpaperGridEntry
 import com.example.ads.buildFeedWithNativeAds
-import com.example.domain.model.AnimeCatalog
 import com.example.domain.model.AppWallpaper
+import com.example.domain.model.DoubleFilterMode
+import com.example.domain.model.DoubleWallpaperItem
+import com.example.domain.model.HomeTab
 import com.example.domain.model.LiveSearchSuggestion
+import com.example.domain.model.PopularSeriesItem
+import com.example.domain.model.StaticCatalogFacets
 import com.example.domain.model.WallpaperFilter
 import com.example.ui.components.FilterBottomSheet
 import com.example.ui.components.LiveCatalogFilterSection
-import com.example.ui.components.PremiumGoldBadge
-import com.example.ui.components.PremiumGoldBorderBrush
 import com.example.ui.components.SearchSuggestionStrip
 import com.example.ui.components.ShimmerBox
-import com.example.ui.components.SilverBorderBrush
-import com.example.ui.components.StaticCatalogFilterSection
 import com.example.ui.components.WallpaperStaggeredCard
 import com.example.ui.state.FeedStatus
 import com.example.ui.state.HomeUiState
@@ -129,12 +138,6 @@ import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianSurfaceHighest
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.PremiumGold
-import com.example.ui.theme.SilverMetallic
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -142,6 +145,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun HomeScreen(
     uiState: HomeUiState,
+    staticFacets: StaticCatalogFacets = StaticCatalogFacets(),
     favoriteIdsState: State<Set<String>>,
     onSearchInputChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
@@ -154,11 +158,18 @@ fun HomeScreen(
     onToggleLiveTag: (String) -> Unit = {},
     onClearLiveFilters: () -> Unit = {},
     onSelectTab: (Boolean) -> Unit,
+    onSelectHomeTab: (HomeTab) -> Unit = { tab -> onSelectTab(tab == HomeTab.LIVE) },
+    onSelectPopularSeries: (String?) -> Unit = {},
     onApplyFilter: (WallpaperFilter) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onOpenDetail: (Int) -> Unit,
+    onOpenFeaturedWallpaper: (AppWallpaper) -> Unit = {},
     onToggleFavorite: (AppWallpaper) -> Unit,
+    doubleWallpapers: List<DoubleWallpaperItem> = emptyList(),
+    isDoubleLoading: Boolean = false,
+    onSelectDoubleFilterMode: (DoubleFilterMode) -> Unit = {},
+    onOpenDoubleDetail: (DoubleWallpaperItem) -> Unit = {},
     scrollToTopTick: Int = 0,
     modifier: Modifier = Modifier,
 ) {
@@ -210,11 +221,11 @@ fun HomeScreen(
                 },
             )
 
-            // 2 Tabs: Static (Tĩnh) | Live (Động)
-            StaticLiveTabs(
-                isLiveTab = uiState.isLiveTab,
-                onSelectTab = onSelectTab,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            // Horizontal scrollable 7-tab bar (WallCraft style)
+            HomeTabBar(
+                selectedTab = uiState.selectedTab,
+                onSelectTab = onSelectHomeTab,
+                modifier = Modifier.fillMaxWidth(),
             )
 
             val gridEntries = remember(uiState.feedStatus) {
@@ -263,6 +274,8 @@ fun HomeScreen(
             )
             val canLoadMoreState = rememberUpdatedState(uiState.hasMore && !uiState.isLoadingMore)
             var lastLoadMoreTriggeredAtCount by remember(
+                uiState.selectedTab,
+                uiState.selectedPopularSeriesKey,
                 uiState.activeQuery,
                 uiState.isLiveTab,
                 uiState.liveFilter,
@@ -280,6 +293,8 @@ fun HomeScreen(
 
             LaunchedEffect(
                 gridState,
+                uiState.selectedTab,
+                uiState.selectedPopularSeriesKey,
                 uiState.activeQuery,
                 uiState.isLiveTab,
                 uiState.liveFilter,
@@ -295,7 +310,7 @@ fun HomeScreen(
                     canLoadMore &&
                         feedCount > 0 &&
                         totalItems > 0 &&
-                        lastVisibleIndex >= totalItems - 4 &&
+                        lastVisibleIndex >= totalItems - 12 &&
                         lastLoadMoreTriggeredAtCount != feedCount
                 }
                     .distinctUntilChanged()
@@ -314,25 +329,41 @@ fun HomeScreen(
 
             val pullToRefreshState = rememberPullToRefreshState()
 
-            // Body: Pull-to-Refresh + Auto-scrolling Trending Carousel + Trending Chips + Staggered Grid
-            PullToRefreshBox(
-                isRefreshing = uiState.isRefreshing,
-                onRefresh = onRefresh,
-                state = pullToRefreshState,
-                indicator = {
-                    PullToRefreshDefaults.Indicator(
-                        state = pullToRefreshState,
-                        isRefreshing = uiState.isRefreshing,
-                        containerColor = ObsidianSurfaceElevated,
-                        color = if (uiState.isLiveTab) PremiumGold else CrimsonBlade,
-                        modifier = Modifier.align(Alignment.TopCenter),
-                    )
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .testTag("home_pull_to_refresh"),
-            ) {
+            // Body: Dedicated Double VerticalPager (no PullToRefreshBox) OR Pull-to-Refresh Staggered Grid
+            if (uiState.selectedTab == HomeTab.DOUBLE) {
+                val effectiveDoubleItems = uiState.doubleWallpapers.ifEmpty { doubleWallpapers }
+                DoubleWallpapersFeed(
+                    items = effectiveDoubleItems,
+                    isLoading = isDoubleLoading,
+                    selectedMode = uiState.doubleFilterMode,
+                    onSelectMode = onSelectDoubleFilterMode,
+                    onItemClick = onOpenDoubleDetail,
+                    onRetry = onRefresh,
+                    scrollToTopSignal = uiState.scrollToTopSignal,
+                    scrollToTopTick = scrollToTopTick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                )
+            } else {
+                PullToRefreshBox(
+                    isRefreshing = uiState.isRefreshing,
+                    onRefresh = onRefresh,
+                    state = pullToRefreshState,
+                    indicator = {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullToRefreshState,
+                            isRefreshing = uiState.isRefreshing,
+                            containerColor = ObsidianSurfaceElevated,
+                            color = if (uiState.isLiveTab) PremiumGold else CrimsonBlade,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("home_pull_to_refresh"),
+                ) {
                 LazyVerticalStaggeredGrid(
                     state = gridState,
                     columns = StaggeredGridCells.Fixed(columnCount),
@@ -343,30 +374,55 @@ fun HomeScreen(
                         .fillMaxSize()
                         .testTag("home_staggered_grid"),
                 ) {
-                item(key = "home_trending_carousel", span = StaggeredGridItemSpan.FullLine) {
-                    TrendingCarouselBanner(
-                        banners = uiState.trendingBanners,
-                        onBannerClick = { index, banner ->
-                            if (banner != null && uiState.feedStatus is FeedStatus.Success) {
-                                val found = uiState.feedStatus.items.indexOfFirst { it.id == banner.id }
-                                if (found >= 0) {
-                                    onOpenDetail(found)
-                                } else {
-                                    onSelectTrendingTopic(banner.animeSeries)
-                                }
-                            } else {
-                                val topic = AnimeCatalog.trendingTopics.getOrElse(index) {
-                                    AnimeCatalog.trendingTopics.first()
-                                }
-                                onSelectTrendingTopic(topic.title)
-                            }
-                        },
-                    )
+                // 5 vertical highlight cards on ONE single row (ONLY when on Discover tab)
+                if (uiState.selectedTab == HomeTab.DISCOVER) {
+                    item(key = "home_highlight_strip", span = StaggeredGridItemSpan.FullLine) {
+                        val artworksCover = staticFacets.featuredCarousel.firstOrNull()
+                            ?.let { it.thumbnailUrl.ifBlank { it.imageUrl } }
+                            ?: uiState.trendingBanners.firstOrNull()?.thumbnailUrl
+                        val doubleCover = uiState.doubleWallpapers.ifEmpty { doubleWallpapers }
+                            .firstOrNull()
+                            ?.let { it.lockThumbUrl.ifBlank { it.lockFullUrl } }
+                        val highlightCards = remember(
+                            artworksCover,
+                            uiState.liveHighlightCoverUrl,
+                            doubleCover,
+                            staticFacets.aiArtCoverUrl,
+                        ) {
+                            listOf(
+                                HomeHighlightItem(HomeTab.ARTWORKS, artworksCover),
+                                HomeHighlightItem(HomeTab.LIVE, uiState.liveHighlightCoverUrl),
+                                HomeHighlightItem(HomeTab.DOUBLE, doubleCover),
+                                HomeHighlightItem(HomeTab.PARALLAX, null),
+                                HomeHighlightItem(HomeTab.AI_ART, staticFacets.aiArtCoverUrl),
+                            )
+                        }
+                        HomeHighlightStrip(
+                            items = highlightCards,
+                            onSelectTab = onSelectHomeTab,
+                        )
+                    }
                 }
 
-                item(key = "home_catalog_filter_section", span = StaggeredGridItemSpan.FullLine) {
-                    val currentResultCount = (uiState.feedStatus as? FeedStatus.Success)?.items?.size
-                    if (uiState.isLiveTab) {
+                // Artworks tab: Popular Series pill strip + Refresh button (no Category chips)
+                if (uiState.selectedTab == HomeTab.ARTWORKS) {
+                    item(key = "home_artworks_popular_series_bar", span = StaggeredGridItemSpan.FullLine) {
+                        ArtworksPopularSeriesBar(
+                            popularSeries = staticFacets.popularSeries,
+                            selectedSeriesKey = uiState.selectedPopularSeriesKey,
+                            onSelectSeries = { key ->
+                                focusManager.clearFocus()
+                                onSelectPopularSeries(key)
+                            },
+                            onRefresh = onRefresh,
+                        )
+                    }
+                }
+
+                // Live tab: preserve existing LiveCatalogFilterSection untouched
+                if (uiState.selectedTab == HomeTab.LIVE) {
+                    item(key = "home_catalog_filter_section", span = StaggeredGridItemSpan.FullLine) {
+                        val currentResultCount = (uiState.feedStatus as? FeedStatus.Success)?.items?.size
                         LiveCatalogFilterSection(
                             filterState = uiState.liveFilter,
                             facets = uiState.liveCatalogFacets,
@@ -382,26 +438,6 @@ fun HomeScreen(
                             onClearFilter = {
                                 focusManager.clearFocus()
                                 onClearLiveFilters()
-                            },
-                            onRefresh = onRefresh,
-                        )
-                    } else {
-                        StaticCatalogFilterSection(
-                            filterState = uiState.staticFilter,
-                            hiddenEmptyCategories = uiState.hiddenEmptyStaticCategories,
-                            verifiedTags = uiState.verifiedStaticTags,
-                            tagRotationVersion = uiState.staticTagRotationVersion,
-                            onToggleCategory = { category ->
-                                focusManager.clearFocus()
-                                onToggleStaticCategory(category)
-                            },
-                            onToggleTag = { tagQuery ->
-                                focusManager.clearFocus()
-                                onToggleStaticTag(tagQuery)
-                            },
-                            onClearFilter = {
-                                focusManager.clearFocus()
-                                onClearStaticFilters()
                             },
                             onRefresh = onRefresh,
                         )
@@ -434,13 +470,38 @@ fun HomeScreen(
                                 isLive = uiState.isLiveTab,
                                 onRetry = onRefresh,
                                 onBrowseAll = {
-                                    if (uiState.isLiveTab) onClearLiveFilters() else onClearStaticFilters()
+                                    when (uiState.selectedTab) {
+                                        HomeTab.LIVE -> onClearLiveFilters()
+                                        HomeTab.ARTWORKS -> onClearStaticFilters()
+                                        else -> onSelectHomeTab(HomeTab.ARTWORKS)
+                                    }
                                 },
                             )
                         }
                     }
 
                     is FeedStatus.Success -> {
+                        if (gridEntries.isEmpty()) {
+                            item(span = StaggeredGridItemSpan.FullLine) {
+                                if (uiState.selectedTab.isComingSoonPlaceholder) {
+                                    ComingSoonTabCard(
+                                        tab = uiState.selectedTab,
+                                        onExploreArtworks = { onSelectHomeTab(HomeTab.ARTWORKS) },
+                                    )
+                                } else {
+                                    EmptyFeedCard(
+                                        message = if (uiState.selectedTab == HomeTab.AI_ART) {
+                                            "No AI Art wallpapers found in the current catalog yet."
+                                        } else {
+                                            "No wallpapers match this tab right now."
+                                        },
+                                        isLive = uiState.isLiveTab,
+                                        onRetry = onRefresh,
+                                        onBrowseAll = { onSelectHomeTab(HomeTab.ARTWORKS) },
+                                    )
+                                }
+                            }
+                        } else {
                         itemsIndexed(
                             items = gridEntries,
                             key = { _, entry ->
@@ -514,6 +575,7 @@ fun HomeScreen(
                                 }
                             }
                         }
+                        }
                     }
                 }
                 }
@@ -552,6 +614,7 @@ fun HomeScreen(
                         )
                     }
                 }
+                }
             }
         }
     }
@@ -574,6 +637,35 @@ private fun HomeSearchHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        val brandName = stringResource(id = R.string.home_brand_name)
+        val brandText = remember(brandName) {
+            buildAnnotatedString {
+                if (brandName.length >= 4) {
+                    withStyle(SpanStyle(color = InkWhite)) {
+                        append(brandName.substring(0, 2))
+                    }
+                    withStyle(SpanStyle(color = CrimsonBlade)) {
+                        append(brandName.substring(2))
+                    }
+                } else {
+                    withStyle(SpanStyle(color = InkWhite)) {
+                        append(brandName)
+                    }
+                }
+            }
+        }
+        Text(
+            text = brandText,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontWeight = FontWeight.Black,
+                fontSize = 18.sp,
+                letterSpacing = 1.5.sp,
+            ),
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.testTag("home_brand_kuro"),
+        )
+
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -658,121 +750,76 @@ private fun HomeSearchHeader(
     }
 }
 
+private data class HomeHighlightItem(
+    val tab: HomeTab,
+    val coverUrl: String?,
+)
+
 @Composable
-private fun StaticLiveTabs(
-    isLiveTab: Boolean,
-    onSelectTab: (Boolean) -> Unit,
+private fun HomeTabBar(
+    selectedTab: HomeTab,
+    onSelectTab: (HomeTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(ObsidianSurface)
-            .border(1.dp, HairlineBorder, RoundedCornerShape(16.dp))
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        val staticSelected = !isLiveTab
-        val staticTabShape = RoundedCornerShape(12.dp)
-        Box(
-            modifier = Modifier
-                .weight(0.90f)
-                .fillMaxSize()
-                .clip(staticTabShape)
-                .background(
-                    if (staticSelected) {
-                        Brush.horizontalGradient(listOf(CrimsonBlade, Color(0xFFD5004F)))
-                    } else {
-                        SolidColor(Color.Transparent)
-                    },
-                )
-                .then(
-                    if (staticSelected) {
-                        Modifier.border(1.2.dp, SilverBorderBrush, staticTabShape)
-                    } else {
-                        Modifier.border(0.8.dp, SilverMetallic.copy(alpha = 0.36f), staticTabShape)
-                    },
-                )
-                .clickable { onSelectTab(false) }
-                .testTag("tab_static"),
-            contentAlignment = Alignment.Center,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier.padding(horizontal = 6.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Image,
-                    contentDescription = null,
-                    tint = if (staticSelected) InkWhite else InkMuted,
-                    modifier = Modifier.size(15.dp),
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(
-                    text = stringResource(id = R.string.tab_static),
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    color = if (staticSelected) InkWhite else InkMuted,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+    val tabs = remember { HomeTab.entries }
+    val listState = rememberLazyListState()
 
-        val liveSelected = isLiveTab
-        val liveTabShape = RoundedCornerShape(12.dp)
-        Box(
-            modifier = Modifier
-                .weight(1.12f)
-                .fillMaxSize()
-                .clip(liveTabShape)
-                .background(
-                    if (liveSelected) {
-                        Brush.horizontalGradient(
-                            colors = listOf(Color(0xFF431873), Color(0xFF7B1540)),
-                        )
-                    } else {
-                        SolidColor(Color.Transparent)
-                    },
-                )
-                .then(
-                    if (liveSelected) {
-                        Modifier.border(1.2.dp, PremiumGoldBorderBrush, liveTabShape)
-                    } else {
-                        Modifier.border(0.8.dp, PremiumGold.copy(alpha = 0.42f), liveTabShape)
-                    },
-                )
-                .clickable { onSelectTab(true) }
-                .testTag("tab_live"),
-            contentAlignment = Alignment.Center,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier.padding(horizontal = 6.dp),
+    LaunchedEffect(selectedTab) {
+        val index = tabs.indexOf(selectedTab)
+        if (index >= 0) {
+            listState.animateScrollToItem(index = (index - 1).coerceAtLeast(0))
+        }
+    }
+
+    LazyRow(
+        state = listState,
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .height(48.dp)
+            .testTag("home_tab_bar"),
+    ) {
+        lazyRowItemsIndexed(
+            items = tabs,
+            key = { _, tab -> tab.name },
+        ) { _, tab ->
+            val selected = tab == selectedTab
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onSelectTab(tab) }
+                    .padding(horizontal = 4.dp)
+                    .testTag("home_tab_${tab.name.lowercase()}"),
             ) {
                 Text(
-                    text = stringResource(id = R.string.tab_live),
+                    text = tab.label,
                     style = MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = if (selected) 15.sp else 14.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     ),
-                    color = if (liveSelected) InkWhite else InkMuted,
+                    color = if (selected) InkWhite else InkMuted,
                     maxLines = 1,
                     softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.width(4.dp))
-                PremiumGoldBadge(
-                    label = "PREMIUM",
-                    compact = true,
-                    modifier = Modifier.testTag("tab_live_premium_badge"),
+                Spacer(modifier = Modifier.height(5.dp))
+                Box(
+                    modifier = Modifier
+                        .height(3.dp)
+                        .width(if (selected) 26.dp else 0.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (selected) {
+                                Brush.horizontalGradient(
+                                    colors = listOf(CrimsonBlade, Color(0xFFFF4D8D)),
+                                )
+                            } else {
+                                SolidColor(Color.Transparent)
+                            },
+                        ),
                 )
             }
         }
@@ -780,95 +827,61 @@ private fun StaticLiveTabs(
 }
 
 @Composable
-private fun TrendingCarouselBanner(
-    banners: List<AppWallpaper>,
-    onBannerClick: (Int, AppWallpaper?) -> Unit,
+private fun HomeHighlightStrip(
+    items: List<HomeHighlightItem>,
+    onSelectTab: (HomeTab) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val pageCount = if (banners.isNotEmpty()) banners.size else AnimeCatalog.trendingTopics.size
-    val pagerState = rememberPagerState(pageCount = { pageCount })
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    LaunchedEffect(pagerState, pageCount, lifecycleOwner) {
-        if (pageCount <= 1) return@LaunchedEffect
-        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            snapshotFlow { pagerState.isScrollInProgress }
-                .collectLatest { isScrolling ->
-                    if (!isScrolling) {
-                        while (true) {
-                            delay(4000L)
-                            val next = (pagerState.currentPage + 1) % pageCount
-                            pagerState.animateScrollToPage(next)
-                        }
-                    }
-                }
-        }
-    }
-
     val context = LocalContext.current
     val density = LocalDensity.current
+    val cardWidthPx = with(density) { 80.dp.roundToPx().coerceAtLeast(160) }
+    val cardHeightPx = with(density) { 130.dp.roundToPx().coerceAtLeast(260) }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        HorizontalPager(
-            state = pagerState,
-            key = { page -> banners.getOrNull(page)?.id ?: "topic_$page" },
-            contentPadding = PaddingValues(end = 24.dp),
-            pageSpacing = 12.dp,
-            beyondViewportPageCount = 1,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(176.dp)
-                .testTag("trending_carousel"),
-        ) { page ->
-            val banner = banners.getOrNull(page)
-            val topicTitle = AnimeCatalog.trendingTopics.getOrNull(page)?.title ?: "Trending Anime"
-
-            BoxWithConstraints(
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp, bottom = 4.dp)
+            .testTag("home_highlight_strip"),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        items.forEach { item ->
+            val shape = RoundedCornerShape(12.dp)
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(22.dp))
+                    .weight(1f)
+                    .aspectRatio(0.62f)
+                    .clip(shape)
                     .background(ObsidianSurfaceElevated)
-                    .border(1.dp, HairlineBorder, RoundedCornerShape(22.dp))
-                    .clickable { onBannerClick(page, banner) },
+                    .border(1.dp, HairlineBorder, shape)
+                    .clickable { onSelectTab(item.tab) }
+                    .testTag("highlight_card_${item.tab.name.lowercase()}"),
             ) {
-                if (banner != null) {
-                    val bannerWidthPx = with(density) { maxWidth.roundToPx().coerceIn(720, 1280) }
-                    val bannerHeightPx = with(density) { maxHeight.roundToPx().coerceIn(360, 640) }
-                    val primaryBannerUrl = remember(banner.id, banner.imageUrl, banner.thumbnailUrl, banner.isLive) {
-                        banner.thumbnailUrl.ifBlank { banner.imageUrl }
-                    }
-                    var useFallbackThumb by remember(banner.id, primaryBannerUrl) { mutableStateOf(false) }
-                    val activeBannerUrl = if (useFallbackThumb && banner.imageUrl.isNotBlank()) {
-                        banner.imageUrl
-                    } else {
-                        primaryBannerUrl
-                    }
-                    val bannerRequest = remember(activeBannerUrl, bannerWidthPx, bannerHeightPx) {
+                val url = item.coverUrl?.takeIf { it.isNotBlank() }
+                if (url != null) {
+                    val request = remember(url, cardWidthPx, cardHeightPx) {
                         ImageRequest.Builder(context)
-                            .data(activeBannerUrl)
-                            .size(bannerWidthPx, bannerHeightPx)
+                            .data(url)
+                            .size(cardWidthPx, cardHeightPx)
                             .precision(Precision.INEXACT)
                             .scale(Scale.FILL)
                             .memoryCachePolicy(CachePolicy.ENABLED)
                             .diskCachePolicy(CachePolicy.ENABLED)
-                            .crossfade(160)
+                            .crossfade(150)
                             .build()
                     }
                     AsyncImage(
-                        model = bannerRequest,
-                        contentDescription = "Trending anime banner",
+                        model = request,
+                        contentDescription = "${item.tab.label} wallpapers",
                         contentScale = ContentScale.Crop,
-                        filterQuality = FilterQuality.High,
-                        onError = {
-                            if (!useFallbackThumb && banner.imageUrl.isNotBlank() && banner.imageUrl != primaryBannerUrl) {
-                                useFallbackThumb = true
-                            }
-                        },
+                        filterQuality = FilterQuality.Medium,
+                        placeholder = painterResource(id = R.drawable.img_splash_bg),
+                        error = painterResource(id = R.drawable.img_splash_bg),
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
                     Image(
-                        painter = painterResource(id = R.drawable.img_hero_anime_night),
-                        contentDescription = "Trending anime banner",
+                        painter = painterResource(id = R.drawable.img_splash_bg),
+                        contentDescription = "${item.tab.label} wallpapers",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -878,78 +891,253 @@ private fun TrendingCarouselBanner(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
-                            Brush.horizontalGradient(
-                                0.0f to ObsidianVoid.copy(alpha = 0.92f),
-                                0.58f to ObsidianVoid.copy(alpha = 0.45f),
-                                1.0f to Color.Transparent,
+                            Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                0.45f to Color.Black.copy(alpha = 0.14f),
+                                1.0f to Color.Black.copy(alpha = 0.88f),
                             ),
                         ),
                 )
 
-                Column(
+                Text(
+                    text = item.tab.label.uppercase(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.3.sp,
+                    ),
+                    color = InkWhite,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
                     modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .padding(18.dp),
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 3.dp, vertical = 7.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtworksPopularSeriesBar(
+    popularSeries: List<PopularSeriesItem>,
+    selectedSeriesKey: String?,
+    onSelectSeries: (String?) -> Unit,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val thumbSizePx = with(density) { 20.dp.roundToPx().coerceAtLeast(48) }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .testTag("artworks_popular_series_bar"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        LazyRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            item(key = "popular_series_all") {
+                val allSelected = selectedSeriesKey == null
+                Surface(
+                    onClick = { onSelectSeries(null) },
+                    shape = RoundedCornerShape(50),
+                    color = if (allSelected) CrimsonBlade else ObsidianSurfaceElevated,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (allSelected) CrimsonBlade else HairlineBorder,
+                    ),
+                    modifier = Modifier.testTag("artworks_series_chip_all"),
                 ) {
-                    Surface(
-                        color = CrimsonBlade.copy(alpha = 0.22f),
-                        shape = RoundedCornerShape(50),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, CrimsonBlade.copy(alpha = 0.6f)),
+                    Box(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = CrimsonBlade,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "TRENDING NOW",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = InkWhite,
-                            )
-                        }
+                        Text(
+                            text = "All",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (allSelected) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (allSelected) InkWhite else InkMuted,
+                            maxLines = 1,
+                        )
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Text(
-                        text = banner?.animeSeries?.takeIf {
-                            it.isNotBlank() &&
-                                !it.equals("anime", true) &&
-                                !it.equals("Trending Anime", true) &&
-                                !it.equals("Hot Anime", true)
-                        } ?: topicTitle,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = InkWhite,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            items(
+                items = popularSeries,
+                key = { it.normalizedKey },
+            ) { series ->
+                val isSelected = selectedSeriesKey.equals(series.normalizedKey, ignoreCase = true)
+                val thumbRequest = remember(series.thumbnailUrl, thumbSizePx) {
+                    ImageRequest.Builder(context)
+                        .data(series.thumbnailUrl)
+                        .size(thumbSizePx, thumbSizePx)
+                        .precision(Precision.INEXACT)
+                        .scale(Scale.FILL)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .build()
+                }
+                Surface(
+                    onClick = { onSelectSeries(series.normalizedKey) },
+                    shape = RoundedCornerShape(50),
+                    color = if (isSelected) CrimsonBlade else ObsidianSurfaceElevated,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isSelected) CrimsonBlade else HairlineBorder,
+                    ),
+                    modifier = Modifier.testTag("artworks_series_chip_${series.normalizedKey}"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                    ) {
+                        AsyncImage(
+                            model = thumbRequest,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            placeholder = painterResource(id = R.drawable.img_splash_bg),
+                            error = painterResource(id = R.drawable.img_splash_bg),
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(ObsidianSurface),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = series.displayName,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (isSelected) InkWhite else InkWhite.copy(alpha = 0.86f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 115.dp),
+                        )
+                    }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Carousel dot indicators
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
+        FilledTonalIconButton(
+            onClick = onRefresh,
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = ObsidianSurfaceElevated,
+                contentColor = InkWhite,
+            ),
+            shape = CircleShape,
+            modifier = Modifier
+                .size(48.dp)
+                .border(1.dp, HairlineBorder, CircleShape)
+                .testTag("artworks_series_refresh_button"),
         ) {
-            repeat(pageCount.coerceAtMost(10)) { index ->
-                val selected = pagerState.currentPage == index
-                Box(
-                    modifier = Modifier
-                        .padding(horizontal = 3.dp)
-                        .height(6.dp)
-                        .width(if (selected) 20.dp else 6.dp)
-                        .clip(CircleShape)
-                        .background(if (selected) CrimsonBlade else HairlineBorder),
+            Icon(
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = "Refresh artworks",
+                tint = CyberCyan,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ComingSoonTabCard(
+    tab: HomeTab,
+    onExploreArtworks: () -> Unit,
+) {
+    Surface(
+        color = ObsidianSurface,
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, HairlineBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 24.dp)
+            .testTag("coming_soon_tab_${tab.name.lowercase()}"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(CrimsonBlade.copy(alpha = 0.16f))
+                    .border(1.dp, CrimsonBlade.copy(alpha = 0.55f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Layers,
+                    contentDescription = null,
+                    tint = CrimsonBlade,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            Surface(
+                color = CrimsonBlade.copy(alpha = 0.18f),
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, CrimsonBlade.copy(alpha = 0.5f)),
+            ) {
+                Text(
+                    text = stringResource(id = R.string.home_coming_soon_badge),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp,
+                    ),
+                    color = InkWhite,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = stringResource(id = R.string.home_coming_soon_title, tab.label),
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = InkWhite,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = stringResource(id = R.string.home_coming_soon_body, tab.label),
+                style = MaterialTheme.typography.bodyMedium,
+                color = InkMuted,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+            Button(
+                onClick = onExploreArtworks,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = CrimsonBlade,
+                    contentColor = InkWhite,
+                ),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("coming_soon_explore_btn"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(id = R.string.home_coming_soon_cta),
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         }

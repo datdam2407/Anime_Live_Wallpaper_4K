@@ -6,7 +6,6 @@ import com.example.data.local.LiveWallpaperDownloader
 import com.example.data.remote.LiveCatalogApi
 import com.example.data.remote.LiveCatalogResponse
 import com.example.data.remote.LiveWallpaperItem
-import com.example.data.remote.WallhavenResponse
 import com.example.data.repository.LiveWallpaperRepository
 import com.example.domain.model.AnimeSeriesPreview
 import com.example.domain.model.CategoryCoverCandidate
@@ -454,34 +453,7 @@ class LiveWallpaperR2Test {
     }
 
     @Test
-    fun `anime 200+ series preview computes remaining count badge and parses Wallhaven meta total`() {
-        val sampleWallhavenJson = """
-            {
-              "data": [
-                {
-                  "id": "abc123",
-                  "path": "https://w.wallhaven.cc/full/ab/wallhaven-abc123.jpg",
-                  "dimension_x": 1440,
-                  "dimension_y": 2560,
-                  "thumbs": {
-                    "large": "https://th.wallhaven.cc/lg/ab/abc123.jpg",
-                    "original": "https://th.wallhaven.cc/orig/ab/abc123.jpg"
-                  }
-                }
-              ],
-              "meta": {
-                "current_page": 1,
-                "last_page": 5,
-                "per_page": 24,
-                "total": 120
-              }
-            }
-        """.trimIndent()
-
-        val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
-        val parsed = moshi.adapter(WallhavenResponse::class.java).fromJson(sampleWallhavenJson)!!
-        assertEquals(120, parsed.meta?.total)
-
+    fun `anime 200+ series preview computes remaining count badge`() {
         val fourThumbs = listOf("u1", "u2", "u3", "u4")
         val onePiecePreview = AnimeSeriesPreview(
             categoryId = "0_one_piece",

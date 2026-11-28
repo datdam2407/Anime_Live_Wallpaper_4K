@@ -27,6 +27,7 @@
 }
 -keep class com.squareup.moshi.** { *; }
 
-# Keep Live Wallpaper Services under R8
--keep class com.example.service.AnimeLiveWallpaperService { *; }
--keep class com.example.service.AnimeLiveWallpaperAlternateService { *; }
+# Keep Live Wallpaper Services, MediaCodec selectors, and Media3 renderers under R8
+-keep class com.example.service.** { *; }
+-keep class androidx.media3.exoplayer.** { *; }
+-dontwarn androidx.media3.decoder.**

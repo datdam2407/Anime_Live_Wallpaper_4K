@@ -8,33 +8,8 @@ import android.content.Intent
 import android.os.Build
 import com.example.service.AnimeLiveWallpaperAlternateService
 import com.example.service.AnimeLiveWallpaperService
-import java.io.File
 
 object LiveWallpaperHelper {
-
-    fun hasSelectedLiveWallpaper(
-        context: Context,
-        activeLiveWallpaperPath: String?,
-    ): Boolean {
-        val appCtx = context.applicationContext ?: context
-        val path = activeLiveWallpaperPath?.trim().orEmpty()
-        if (path.isEmpty()) return false
-        val resolved = MediaDownloadManager.resolveValidInternalFile(
-            rawPath = path,
-            filesRoot = appCtx.filesDir,
-            cacheDir = appCtx.cacheDir,
-            externalCacheDir = appCtx.externalCacheDir,
-        )
-        if (resolved != null) {
-            return true
-        }
-        val activeSlotFile = MediaDownloadManager.getActiveLiveVideoFile(appCtx)
-        return com.example.service.VideoCompatibilityInspector.isReliableLocalVideoFile(
-            file = activeSlotFile,
-            cacheDir = appCtx.cacheDir,
-            externalCacheDir = appCtx.externalCacheDir,
-        )
-    }
 
     fun isAnimeLiveWallpaperActive(context: Context): Boolean {
         val wm = runCatching { WallpaperManager.getInstance(context) }.getOrNull() ?: return false
@@ -57,14 +32,6 @@ object LiveWallpaperHelper {
         }
 
         return false
-    }
-
-    fun isLiveWallpaperOnLockScreen(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
-        val wm = runCatching { WallpaperManager.getInstance(context) }.getOrNull() ?: return false
-        val lockInfo = runCatching { wm.getWallpaperInfo(WallpaperManager.FLAG_LOCK) }.getOrNull()
-        return lockInfo != null &&
-            isKnownAnimeService(lockInfo.packageName, lockInfo.serviceName, context.packageName)
     }
 
     /**
@@ -175,30 +142,4 @@ object LiveWallpaperHelper {
         expectedPackage: String,
         expectedService: String,
     ): Boolean = infoPackage == expectedPackage && infoService == expectedService
-
-    fun launchLiveWallpaperPicker(
-        context: Context,
-        preferAllChooserIfActive: Boolean = false,
-    ) {
-        val nextComponent = getNextLiveWallpaperComponent(context)
-        val componentIntent = createChangeLiveWallpaperIntent(nextComponent).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-        val chooserIntent = createLiveWallpaperChooserIntent().apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-
-        val primaryIntent = if (preferAllChooserIfActive && isAnimeLiveWallpaperActive(context)) {
-            chooserIntent
-        } else {
-            componentIntent
-        }
-        val secondaryIntent = if (primaryIntent === chooserIntent) componentIntent else chooserIntent
-
-        try {
-            context.startActivity(primaryIntent)
-        } catch (_: Exception) {
-            runCatching { context.startActivity(secondaryIntent) }
-        }
-    }
 }

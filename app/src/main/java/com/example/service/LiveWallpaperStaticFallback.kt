@@ -147,8 +147,8 @@ object LiveWallpaperStaticFallback {
             }
         }
 
-        // 4. Bundled offline anime night artwork fallback
-        return decodeSampledResource(context, R.drawable.img_hero_anime_night, capW, capH, preferredConfig)
+        // 4. Bundled offline anime splash artwork fallback
+        return decodeSampledResource(context, R.drawable.img_splash_bg, capW, capH, preferredConfig)
             ?: decodeSampledResource(context, R.drawable.img_launcher_emblem, capW, capH, preferredConfig)
     }
 

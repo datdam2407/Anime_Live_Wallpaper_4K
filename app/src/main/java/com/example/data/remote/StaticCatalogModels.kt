@@ -1,53 +1,55 @@
 package com.example.data.remote
 
-import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 
 @JsonClass(generateAdapter = true)
 data class StaticCatalogResponse(
     val version: Int? = 1,
-    val total: Int? = 0,
-    val items: List<StaticCatalogItemDto>? = null,
+    val updatedAt: String? = null,
+    val total: Int? = null,
+    val categories: List<String>? = null,
+    val popularSeries: List<StaticPopularSeriesDto>? = null,
+    val popularTags: List<String>? = null,
     val wallpapers: List<StaticCatalogItemDto>? = null,
-    val data: List<StaticCatalogItemDto>? = null,
+    val items: List<StaticCatalogItemDto>? = null,
 ) {
     fun resolvedItems(): List<StaticCatalogItemDto> {
-        return items?.takeIf { it.isNotEmpty() }
-            ?: wallpapers?.takeIf { it.isNotEmpty() }
-            ?: data?.takeIf { it.isNotEmpty() }
+        return wallpapers?.takeIf { it.isNotEmpty() }
+            ?: items?.takeIf { it.isNotEmpty() }
             ?: emptyList()
     }
 }
 
 @JsonClass(generateAdapter = true)
+data class StaticPopularSeriesDto(
+    val name: String? = null,
+    val seriesKey: String? = null,
+    val count: Int? = null,
+    val thumbUrl: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
 data class StaticCatalogItemDto(
     val id: String? = null,
     val slug: String? = null,
-    val imageUrl: String? = null,
-    @Json(name = "image_url") val imageUrlSnake: String? = null,
-    val fullUrl: String? = null,
-    @Json(name = "full_url") val fullUrlSnake: String? = null,
-    val url: String? = null,
-    val path: String? = null,
-    val thumbnailUrl: String? = null,
-    @Json(name = "thumbnail_url") val thumbnailUrlSnake: String? = null,
-    val thumbUrl: String? = null,
-    @Json(name = "thumb_url") val thumbUrlSnake: String? = null,
-    val previewUrl: String? = null,
-    val width: Int? = 1080,
-    val height: Int? = 1920,
     val title: String? = null,
-    val series: String? = null,
     val category: String? = null,
+    val series: String? = null,
+    val seriesKey: String? = null,
+    val searchKey: String? = null,
+    val tags: List<String>? = null,
+    val thumbUrl: String? = null,
+    val previewUrl: String? = null,
+    val fullUrl: String? = null,
+    val sizeMb: Double? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val dominantColor: String? = null,
+    val tone: String? = null,
+    val addedAt: String? = null,
+    val imageUrl: String? = null,
+    val thumbnailUrl: String? = null,
 ) {
-    fun resolvedImageUrl(): String? = normalizeR2MediaUrl(
-        imageUrl ?: imageUrlSnake ?: fullUrl ?: fullUrlSnake ?: url ?: path,
-    )
-
-    fun resolvedThumbnailUrl(): String? = normalizeR2MediaUrl(
-        thumbnailUrl ?: thumbnailUrlSnake ?: thumbUrl ?: thumbUrlSnake ?: previewUrl,
-    ) ?: resolvedImageUrl()
-
     fun resolvedId(): String {
         val candidate = id?.trim().orEmpty().ifEmpty { slug?.trim().orEmpty() }
         if (candidate.isNotEmpty()) return candidate
@@ -55,7 +57,21 @@ data class StaticCatalogItemDto(
         return if (fallbackUrl.isNotEmpty()) "r2_${fallbackUrl.hashCode().toUInt()}" else ""
     }
 
+    fun resolvedThumbnailUrl(): String? = normalizeR2MediaUrl(
+        thumbUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: previewUrl?.trim()?.takeIf { it.isNotEmpty() },
+    ) ?: resolvedImageUrl()
+
+    fun resolvedImageUrl(): String? = normalizeR2MediaUrl(
+        fullUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: previewUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: imageUrl?.trim()?.takeIf { it.isNotEmpty() },
+    )
+
     companion object {
+        private val MULTI_SLASH_REGEX = Regex("/{2,}")
+
         internal fun normalizeR2MediaUrl(raw: String?): String? {
             val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             val upgraded = if (trimmed.startsWith("http://", ignoreCase = true)) {
@@ -65,13 +81,18 @@ data class StaticCatalogItemDto(
             }
             val schemeIdx = upgraded.indexOf("://")
             val collapsed = if (schemeIdx > 0) {
-                val scheme = upgraded.substring(0, schemeIdx + 3)
-                val rest = upgraded.substring(schemeIdx + 3).replace(Regex("/{2,}"), "/")
-                scheme + rest
+                val afterSchemeIdx = schemeIdx + 3
+                if (upgraded.indexOf("//", startIndex = afterSchemeIdx) >= 0) {
+                    val scheme = upgraded.substring(0, afterSchemeIdx)
+                    val rest = upgraded.substring(afterSchemeIdx).replace(MULTI_SLASH_REGEX, "/")
+                    scheme + rest
+                } else {
+                    upgraded
+                }
             } else {
                 upgraded
             }
-            return collapsed.replace(" ", "%20")
+            return if (collapsed.indexOf(' ') >= 0) collapsed.replace(" ", "%20") else collapsed
         }
     }
 }

@@ -1,7 +1,6 @@
 package com.example.di
 
 import android.content.Context
-import android.os.SystemClock
 import android.util.Log
 import coil.EventListener
 import coil.ImageLoader
@@ -13,7 +12,8 @@ import coil.request.ImageRequest
 import com.example.ads.GoogleMobileAdsConsentManager
 import com.example.ads.InterstitialAdManager
 import com.example.ads.NativeAdManager
-import com.example.data.local.DataStoreWallpaperLocalCache
+import com.example.ads.RewardedAdManager
+import com.example.data.local.FileWallpaperLocalCache
 import com.example.data.local.KuroWallDatabase
 import com.example.data.local.LiveWallpaperDownloader
 import com.example.data.local.SettingsDataStore
@@ -21,8 +21,7 @@ import com.example.data.local.WallpaperLocalCache
 import com.example.data.remote.LiveCatalogApi
 import com.example.data.remote.NetworkClient
 import com.example.data.remote.NetworkModule
-import com.example.data.remote.WallhavenRateLimiter
-import com.example.data.remote.WallhavenService
+import com.example.data.repository.DoubleWallpaperRepository
 import com.example.data.repository.LiveWallpaperRepository
 import com.example.data.repository.StaticCatalogRepository
 import com.example.data.repository.WallpaperRepository
@@ -65,10 +64,13 @@ class AppContainer(context: Context) {
         )
     }
 
+    /**
+     * File-backed JSON cache for the 6,167-item static catalog (~3-4 MB).
+     * Avoids Preferences DataStore protobuf heap spikes on low-RAM devices.
+     */
     val wallpaperLocalCache: WallpaperLocalCache by lazy {
-        DataStoreWallpaperLocalCache(
-            context = appContext,
-            legacyCacheFile = File(appContext.filesDir, StaticCatalogRepository.DEFAULT_DISK_CACHE_FILE_NAME),
+        FileWallpaperLocalCache(
+            file = File(appContext.filesDir, StaticCatalogRepository.DEFAULT_DISK_CACHE_FILE_NAME),
         )
     }
 
@@ -78,17 +80,20 @@ class AppContainer(context: Context) {
         )
     }
 
+    val doubleWallpaperRepository: DoubleWallpaperRepository by lazy {
+        DoubleWallpaperRepository(
+            cacheFile = File(appContext.filesDir, DoubleWallpaperRepository.DEFAULT_DISK_CACHE_FILE_NAME),
+        )
+    }
+
     /**
-     * Hydrates both static_wallpapers_v1.json and live_wallpapers_v1.json from persistent disk cache
-     * and immediately kicks off non-blocking background fetches on Dispatchers.IO.
+     * Hydrates static, live, and double catalogs from persistent disk cache
+     * and kicks off non-blocking background fetches on Dispatchers.IO.
      */
     fun prefetchCatalogsOnStartup() {
         staticCatalogRepository.prefetchCatalog(startupIoScope)
         liveWallpaperRepository.prefetchCatalog(startupIoScope)
-    }
-
-    val wallhavenService: WallhavenService by lazy {
-        NetworkModule.createWallhavenService(appContext)
+        doubleWallpaperRepository.prefetchCatalog(startupIoScope)
     }
 
     val imageLoader: ImageLoader by lazy {
@@ -126,22 +131,15 @@ class AppContainer(context: Context) {
             }
             .respectCacheHeaders(false)
             .allowRgb565(false)
-            .allowHardware(false)
             .crossfade(false)
             .build()
     }
 
-    val wallhavenRateLimiter: WallhavenRateLimiter by lazy {
-        WallhavenRateLimiter(clock = { SystemClock.elapsedRealtime() })
-    }
-
     val wallpaperRepository: WallpaperRepository by lazy {
         WallpaperRepository(
-            wallhavenApi = wallhavenService,
             redditApi = NetworkModule.redditService,
             wallpaperDao = database.wallpaperDao(),
             liveWallpaperRepository = liveWallpaperRepository,
-            wallhavenRateLimiter = wallhavenRateLimiter,
             staticCatalogRepository = staticCatalogRepository,
         )
     }
@@ -149,7 +147,6 @@ class AppContainer(context: Context) {
     val bitmapCropper: BitmapCropper by lazy {
         BitmapCropper(
             context = appContext,
-            imageLoader = imageLoader,
             okHttpClient = NetworkModule.mediaOkHttpClient,
         )
     }
@@ -171,5 +168,9 @@ class AppContainer(context: Context) {
 
     val nativeAdManager: NativeAdManager by lazy {
         NativeAdManager(appContext = appContext)
+    }
+
+    val rewardedAdManager: RewardedAdManager by lazy {
+        RewardedAdManager(appContext = appContext)
     }
 }

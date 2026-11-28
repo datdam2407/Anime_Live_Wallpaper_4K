@@ -19,7 +19,6 @@ import com.example.service.LiveWallpaperStaticFallback
 import com.example.service.SoftwarePreferredMediaCodecSelector
 import com.example.service.VideoCompatibilityInspector
 import com.example.service.VideoCompatibilityReport
-import com.example.util.LiveWallpaperHelper
 import com.example.util.MediaDownloadManager
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
@@ -64,7 +63,6 @@ class LiveWallpaperCompatibilityTest {
                 externalCacheDir = context.externalCacheDir,
             ),
         )
-        assertFalse(LiveWallpaperHelper.hasSelectedLiveWallpaper(context, cachedTempMp4.absolutePath))
 
         val rejectedCacheResolved = AnimeLiveWallpaperService.resolvePreferredLiveFile(
             configuredPath = cachedTempMp4.absolutePath,

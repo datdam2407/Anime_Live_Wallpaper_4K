@@ -15,6 +15,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import okio.BufferedSource
+import okio.buffer
+import okio.sink
+import okio.source
 import java.io.File
 
 private val Context.staticWallpaperCacheDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -27,6 +31,7 @@ private val Context.staticWallpaperCacheDataStore: DataStore<Preferences> by pre
  */
 interface WallpaperLocalCache {
     suspend fun getJson(): String?
+    fun openBufferedSource(): BufferedSource? = null
     suspend fun saveJson(json: String)
     suspend fun getLastUpdatedAtMs(): Long
     fun observeJson(): Flow<String?>
@@ -120,7 +125,15 @@ class FileWallpaperLocalCache(
         runCatching { file.readText(Charsets.UTF_8) }
             .getOrNull()
             ?.takeIf { it.isNotBlank() }
-            ?.also { jsonFlow.value = it }
+    }
+
+    /**
+     * Streams the cached JSON file directly via Okio [BufferedSource] so Moshi can parse
+     * 6,167+ items (~4 MB) without allocating an intermediate multi-megabyte [String] in RAM.
+     */
+    override fun openBufferedSource(): BufferedSource? {
+        if (!file.exists() || file.length() <= 0L) return null
+        return runCatching { file.source().buffer() }.getOrNull()
     }
 
     override suspend fun saveJson(json: String) {
@@ -129,12 +142,11 @@ class FileWallpaperLocalCache(
             runCatching {
                 file.parentFile?.mkdirs()
                 val tmp = File(file.parentFile, "${file.name}.tmp")
-                tmp.writeText(json, Charsets.UTF_8)
+                tmp.sink().buffer().use { sink -> sink.writeUtf8(json) }
                 if (!tmp.renameTo(file)) {
-                    file.writeText(json, Charsets.UTF_8)
+                    file.sink().buffer().use { sink -> sink.writeUtf8(json) }
                     tmp.delete()
                 }
-                jsonFlow.value = json
             }
         }
     }

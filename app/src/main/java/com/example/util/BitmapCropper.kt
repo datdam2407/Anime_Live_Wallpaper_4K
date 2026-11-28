@@ -1,21 +1,26 @@
 package com.example.util
 
 import android.app.WallpaperManager
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.ColorSpace
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
-import coil.ImageLoader
 import com.example.data.remote.NetworkModule
 import com.example.domain.model.WallpaperScaleMode
 import com.example.domain.model.WallpaperTarget
@@ -24,9 +29,13 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import kotlin.math.abs
@@ -49,7 +58,6 @@ import kotlin.math.roundToInt
  */
 class BitmapCropper(
     private val context: Context,
-    @Suppress("unused") private val imageLoader: ImageLoader,
     private val okHttpClient: OkHttpClient = NetworkModule.mediaOkHttpClient,
 ) {
     private val applyCacheDir: File by lazy {
@@ -71,6 +79,7 @@ class BitmapCropper(
         target: WallpaperTarget,
         fallbackThumbnailUrl: String? = null,
         scaleMode: WallpaperScaleMode = WallpaperScaleMode.CENTER_CROP,
+        colorMatrixValues: FloatArray? = null,
         onProgress: (percent: Int, statusLabel: String) -> Unit = { _, _ -> },
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
@@ -96,8 +105,24 @@ class BitmapCropper(
                 error("Could not decode downloaded wallpaper image. Please try again.")
             }
 
+            val finalBitmap = if (colorMatrixValues != null && colorMatrixValues.size >= 20) {
+                onProgress(80, "Applying color filter & brightness…")
+                try {
+                    val filtered = applyColorMatrixToBitmap(decodedBitmap, colorMatrixValues)
+                    if (filtered !== decodedBitmap && !decodedBitmap.isRecycled) {
+                        decodedBitmap.recycle()
+                    }
+                    filtered
+                } catch (t: Throwable) {
+                    if (!decodedBitmap.isRecycled) decodedBitmap.recycle()
+                    throw t
+                }
+            } else {
+                decodedBitmap
+            }
+
             applyDecodedBitmap(
-                decodedBitmap = decodedBitmap,
+                decodedBitmap = finalBitmap,
                 screenWidth = screenWidth,
                 screenHeight = screenHeight,
                 target = target,
@@ -107,27 +132,297 @@ class BitmapCropper(
         }
     }
 
-    suspend fun setStaticWallpaperFromUri(
-        imageUri: Uri,
-        target: WallpaperTarget,
-        scaleMode: WallpaperScaleMode = WallpaperScaleMode.CENTER_CROP,
+    /**
+     * Applies a Double Wallpaper pair:
+     * 1. Downloads [lockImageUrl] and [homeImageUrl] in parallel on [Dispatchers.IO].
+     * 2. Decodes both at native resolution with EXIF orientation via [ImageDecoder] (Android 9+).
+     * 3. Computes independent screen-aspect `visibleCropHint` rects for Lockscreen & Homescreen.
+     * 4. Applies sequentially: `WallpaperManager.FLAG_LOCK` for lockBitmap, then
+     *    `WallpaperManager.FLAG_SYSTEM` for homeBitmap, recycling both bitmaps in `finally`.
+     */
+    suspend fun setDoubleWallpaper(
+        lockImageUrl: String,
+        homeImageUrl: String,
         onProgress: (percent: Int, statusLabel: String) -> Unit = { _, _ -> },
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            onProgress(15, "Reading selected image…")
-            val (screenWidth, screenHeight) = getRealScreenSize()
-            val decodedBitmap = decodeFullResolutionBitmapFromUri(imageUri)
-                ?: error("Unable to load selected photo. Please try another image.")
+            val cleanLockUrl = lockImageUrl.trim()
+            val cleanHomeUrl = homeImageUrl.trim()
+            if (cleanLockUrl.isEmpty() || cleanHomeUrl.isEmpty()) {
+                throw IOException("Missing Lockscreen or Homescreen full-resolution wallpaper URL.")
+            }
 
-            applyDecodedBitmap(
-                decodedBitmap = decodedBitmap,
-                screenWidth = screenWidth,
-                screenHeight = screenHeight,
-                target = target,
-                scaleMode = scaleMode,
-                onProgress = onProgress,
-            )
+            onProgress(4, "Downloading Double Wallpaper pair…")
+            val lockDl = AtomicInteger(0)
+            val homeDl = AtomicInteger(0)
+            val (lockFile, homeFile) = coroutineScope {
+                val lockDeferred = async {
+                    downloadFullResolutionWithRetry(
+                        url = cleanLockUrl,
+                        onDownloadPercent = { pct ->
+                            lockDl.set(pct)
+                            val combined = ((pct + homeDl.get()) / 2f * 0.60f + 5f).roundToInt().coerceIn(5, 65)
+                            onProgress(combined, "Downloading Lock & Home artworks…")
+                        },
+                    )
+                }
+                val homeDeferred = async {
+                    downloadFullResolutionWithRetry(
+                        url = cleanHomeUrl,
+                        onDownloadPercent = { pct ->
+                            homeDl.set(pct)
+                            val combined = ((lockDl.get() + pct) / 2f * 0.60f + 5f).roundToInt().coerceIn(5, 65)
+                            onProgress(combined, "Downloading Lock & Home artworks…")
+                        },
+                    )
+                }
+                lockDeferred.await() to homeDeferred.await()
+            }
+
+            onProgress(70, "Decoding native resolution artworks…")
+            val (screenWidth, screenHeight) = getRealScreenSize()
+            var lockBitmap: Bitmap? = null
+            var homeBitmap: Bitmap? = null
+            try {
+                lockBitmap = decodeFullResolutionBitmapFromFile(lockFile) ?: run {
+                    runCatching { lockFile.delete() }
+                    error("Could not decode Lockscreen wallpaper image. Please try again.")
+                }
+                homeBitmap = decodeFullResolutionBitmapFromFile(homeFile) ?: run {
+                    runCatching { homeFile.delete() }
+                    error("Could not decode Homescreen wallpaper image. Please try again.")
+                }
+
+                val lockCrop = computeVisibleCropHint(
+                    srcWidth = lockBitmap.width,
+                    srcHeight = lockBitmap.height,
+                    screenWidth = screenWidth,
+                    screenHeight = screenHeight,
+                )
+                val homeCrop = computeVisibleCropHint(
+                    srcWidth = homeBitmap.width,
+                    srcHeight = homeBitmap.height,
+                    screenWidth = screenWidth,
+                    screenHeight = screenHeight,
+                )
+
+                onProgress(84, "Applying Lockscreen wallpaper…")
+                applyBitmapToWallpaperManager(
+                    bitmap = lockBitmap,
+                    target = WallpaperTarget.LOCK,
+                    screenWidth = screenWidth,
+                    screenHeight = screenHeight,
+                    visibleCropHint = lockCrop,
+                )
+
+                onProgress(94, "Applying Homescreen wallpaper…")
+                applyBitmapToWallpaperManager(
+                    bitmap = homeBitmap,
+                    target = WallpaperTarget.HOME,
+                    screenWidth = screenWidth,
+                    screenHeight = screenHeight,
+                    visibleCropHint = homeCrop,
+                )
+
+                onProgress(100, "Double Wallpaper applied!")
+            } finally {
+                if (lockBitmap != null && !lockBitmap.isRecycled) {
+                    lockBitmap.recycle()
+                }
+                if (homeBitmap != null && !homeBitmap.isRecycled) {
+                    homeBitmap.recycle()
+                }
+            }
         }
+    }
+
+    /**
+     * Downloads both Lockscreen & Homescreen images from a Double Wallpaper pair into the Android
+     * Gallery (`Pictures/KuroWall`) via scoped MediaStore (zero broad storage permissions).
+     */
+    suspend fun downloadDoubleWallpaperPairToGallery(
+        lockImageUrl: String,
+        homeImageUrl: String,
+        pairId: String,
+        onProgress: (percent: Int, statusLabel: String) -> Unit = { _, _ -> },
+    ): Result<Pair<Uri, Uri>> = withContext(Dispatchers.IO) {
+        try {
+            val lockUri = downloadFilteredWallpaperToGallery(
+                imageUrl = lockImageUrl,
+                wallpaperId = "${pairId}_lock",
+                cropToPortrait = false,
+                onProgress = { pct, _ ->
+                    val mapped = (pct * 0.5f).roundToInt().coerceIn(2, 50)
+                    onProgress(mapped, "Saving Lockscreen wallpaper…")
+                },
+            ).getOrThrow()
+
+            val homeUri = downloadFilteredWallpaperToGallery(
+                imageUrl = homeImageUrl,
+                wallpaperId = "${pairId}_home",
+                cropToPortrait = false,
+                onProgress = { pct, _ ->
+                    val mapped = (50 + pct * 0.5f).roundToInt().coerceIn(50, 100)
+                    onProgress(mapped, "Saving Homescreen wallpaper…")
+                },
+            ).getOrThrow()
+
+            Result.success(lockUri to homeUri)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Downloads full native-resolution artwork, optionally crops to the device's exact Portrait
+     * screen resolution when [cropToPortrait] is true, applies any active [colorMatrixValues]
+     * (filter + brightness), and inserts the result into Android Gallery via scoped MediaStore
+     * (zero broad storage permissions required).
+     */
+    suspend fun downloadFilteredWallpaperToGallery(
+        imageUrl: String,
+        wallpaperId: String,
+        fallbackThumbnailUrl: String? = null,
+        colorMatrixValues: FloatArray? = null,
+        cropToPortrait: Boolean = false,
+        onProgress: (percent: Int, statusLabel: String) -> Unit = { _, _ -> },
+    ): Result<Uri> = withContext(Dispatchers.IO) {
+        try {
+            val fullResUrl = imageUrl.trim().ifEmpty { fallbackThumbnailUrl?.trim().orEmpty() }
+            if (fullResUrl.isEmpty()) {
+                return@withContext Result.failure(IOException("Missing full-resolution wallpaper URL."))
+            }
+
+            onProgress(6, "Downloading full-res artwork…")
+            val localFile = downloadFullResolutionWithRetry(
+                url = fullResUrl,
+                onDownloadPercent = { dlPercent ->
+                    val mapped = (6 + (dlPercent * 0.64f).roundToInt()).coerceIn(6, 70)
+                    onProgress(mapped, "Downloading artwork… $dlPercent%")
+                },
+            )
+
+            onProgress(78, "Decoding full native resolution…")
+            val decodedBitmap = decodeFullResolutionBitmapFromFile(localFile) ?: run {
+                runCatching { localFile.delete() }
+                return@withContext Result.failure(
+                    IllegalStateException("Could not decode downloaded wallpaper image."),
+                )
+            }
+
+            var outputBitmap: Bitmap = decodedBitmap
+            try {
+                val hasColorMatrix = colorMatrixValues != null && colorMatrixValues.size >= 20
+                if (cropToPortrait) {
+                    val (screenW, screenH) = getRealScreenSize()
+                    onProgress(85, "Cropping to Portrait (${screenW}x${screenH})…")
+                    outputBitmap = renderPortraitBitmap(
+                        source = decodedBitmap,
+                        targetWidth = screenW,
+                        targetHeight = screenH,
+                        matrixValues = if (hasColorMatrix) colorMatrixValues else null,
+                    )
+                } else if (hasColorMatrix) {
+                    onProgress(85, "Rendering filter & brightness…")
+                    outputBitmap = applyColorMatrixToBitmap(decodedBitmap, colorMatrixValues!!)
+                }
+
+                onProgress(92, "Saving wallpaper to Gallery…")
+                val safeId = wallpaperId
+                    .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    .trim('_')
+                    .take(64)
+                    .ifEmpty { "wallpaper" }
+                val modeSuffix = if (cropToPortrait) "portrait" else "original"
+                val fileName = "KuroWall_${safeId}_${modeSuffix}_${System.currentTimeMillis()}.jpg"
+                val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                } else {
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                }
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/KuroWall")
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                }
+
+                val resolver = context.contentResolver
+                val uri = resolver.insert(collection, values)
+                    ?: error("Could not create Gallery entry.")
+                try {
+                    resolver.openOutputStream(uri)?.use { outputStream ->
+                        val ok = outputBitmap.compress(Bitmap.CompressFormat.JPEG, 96, outputStream)
+                        if (!ok) error("Failed to encode wallpaper image.")
+                        outputStream.flush()
+                    } ?: error("Failed to open Gallery output stream.")
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        values.clear()
+                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                    }
+                    onProgress(100, "Saved to Gallery!")
+                    Result.success(uri)
+                } catch (e: CancellationException) {
+                    resolver.delete(uri, null, null)
+                    throw e
+                } catch (t: Throwable) {
+                    resolver.delete(uri, null, null)
+                    throw t
+                }
+            } finally {
+                if (outputBitmap !== decodedBitmap && !outputBitmap.isRecycled) {
+                    outputBitmap.recycle()
+                }
+                if (!decodedBitmap.isRecycled) {
+                    decodedBitmap.recycle()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun renderPortraitBitmap(
+        source: Bitmap,
+        targetWidth: Int,
+        targetHeight: Int,
+        matrixValues: FloatArray?,
+    ): Bitmap {
+        val cropRect = computeVisibleCropHint(
+            srcWidth = source.width,
+            srcHeight = source.height,
+            screenWidth = targetWidth,
+            screenHeight = targetHeight,
+        )
+        val outW = targetWidth.coerceIn(1, MAX_NATIVE_DECODE_EDGE_PX)
+        val outH = targetHeight.coerceIn(1, MAX_NATIVE_DECODE_EDGE_PX)
+        val output = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG).apply {
+            if (matrixValues != null && matrixValues.size >= 20) {
+                colorFilter = ColorMatrixColorFilter(ColorMatrix(matrixValues))
+            }
+        }
+        canvas.drawBitmap(source, cropRect, Rect(0, 0, outW, outH), paint)
+        return output
+    }
+
+    private fun applyColorMatrixToBitmap(source: Bitmap, matrixValues: FloatArray): Bitmap {
+        val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(ColorMatrix(matrixValues))
+        }
+        canvas.drawBitmap(source, 0f, 0f, paint)
+        return output
     }
 
     private fun applyDecodedBitmap(
@@ -297,9 +592,22 @@ class BitmapCropper(
 
     /**
      * Decodes a downloaded image file at 1:1 full native resolution (up to 4096px edge / 16.7 MP),
-     * preserving complete 2K/4K detail without premature downsampling to screen size.
+     * prioritizing [ImageDecoder] on Android 9+ (API 28+) to automatically honor EXIF orientation,
+     * and falling back to [BitmapFactory] on lower Android versions.
      */
     private fun decodeFullResolutionBitmapFromFile(file: File): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val decodedByImageDecoder = runCatching {
+                val source = ImageDecoder.createSource(file)
+                try {
+                    decodeSourceWithEdgeCeiling(source, MAX_NATIVE_DECODE_EDGE_PX)
+                } catch (_: OutOfMemoryError) {
+                    decodeSourceWithEdgeCeiling(source, MAX_NATIVE_DECODE_EDGE_PX / 2)
+                }
+            }.getOrNull()
+            if (decodedByImageDecoder != null) return decodedByImageDecoder
+        }
+
         val boundsOpts = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
         }
@@ -315,86 +623,35 @@ class BitmapCropper(
                     inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
                 }
             }
-            val decoded = try {
+            return try {
                 BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
             } catch (_: OutOfMemoryError) {
                 decodeOpts.inSampleSize = (decodeOpts.inSampleSize * 2).coerceAtLeast(2)
                 BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
             }
-            if (decoded != null) return decoded
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            return runCatching {
-                val source = android.graphics.ImageDecoder.createSource(file)
-                android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
-                    decoder.isMutableRequired = false
-                    val srcW = info.size.width
-                    val srcH = info.size.height
-                    val longest = max(srcW, srcH)
-                    if (longest > MAX_NATIVE_DECODE_EDGE_PX && srcW > 0 && srcH > 0) {
-                        val scale = MAX_NATIVE_DECODE_EDGE_PX.toFloat() / longest.toFloat()
-                        decoder.setTargetSize(
-                            (srcW * scale).roundToInt().coerceAtLeast(1),
-                            (srcH * scale).roundToInt().coerceAtLeast(1),
-                        )
-                    }
-                }
-            }.getOrNull()
         }
         return null
     }
 
-    private fun decodeFullResolutionBitmapFromUri(uri: Uri): Bitmap? {
-        val boundsOpts = BitmapFactory.Options().apply {
-            inJustDecodeBounds = true
+    private fun decodeSourceWithEdgeCeiling(source: ImageDecoder.Source, maxEdgePx: Int): Bitmap {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            error("ImageDecoder requires Android P+")
         }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOpts)
-        } ?: return null
-        if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = calculateNativeCeilingSampleSize(boundsOpts.outWidth, boundsOpts.outHeight)
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-                inScaled = false
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
-                }
+        return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.isMutableRequired = false
+            decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+            val srcW = info.size.width
+            val srcH = info.size.height
+            val longest = max(srcW, srcH)
+            if (longest > maxEdgePx && srcW > 0 && srcH > 0) {
+                val scale = maxEdgePx.toFloat() / longest.toFloat()
+                decoder.setTargetSize(
+                    (srcW * scale).roundToInt().coerceAtLeast(1),
+                    (srcH * scale).roundToInt().coerceAtLeast(1),
+                )
             }
-            val decoded = try {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, decodeOpts)
-                }
-            } catch (_: OutOfMemoryError) {
-                decodeOpts.inSampleSize = (decodeOpts.inSampleSize * 2).coerceAtLeast(2)
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, decodeOpts)
-                }
-            }
-            if (decoded != null) return decoded
         }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            return runCatching {
-                val source = android.graphics.ImageDecoder.createSource(context.contentResolver, uri)
-                android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
-                    decoder.isMutableRequired = false
-                    val srcW = info.size.width
-                    val srcH = info.size.height
-                    val longest = max(srcW, srcH)
-                    if (longest > MAX_NATIVE_DECODE_EDGE_PX && srcW > 0 && srcH > 0) {
-                        val scale = MAX_NATIVE_DECODE_EDGE_PX.toFloat() / longest.toFloat()
-                        decoder.setTargetSize(
-                            (srcW * scale).roundToInt().coerceAtLeast(1),
-                            (srcH * scale).roundToInt().coerceAtLeast(1),
-                        )
-                    }
-                }
-            }.getOrNull()
-        }
-        return null
     }
 
     private fun applyBitmapToWallpaperManager(
@@ -505,8 +762,6 @@ class BitmapCropper(
         private const val MIN_VALID_IMAGE_BYTES = 1024L
         private const val MAX_NATIVE_DECODE_EDGE_PX = 4096
         private const val MAX_NATIVE_DECODE_PIXELS = 4096L * 4096L
-        private const val MAX_WALLPAPER_SHORT_EDGE_PX = 1440
-        private const val MAX_WALLPAPER_LONG_EDGE_PX = 3200
 
         /**
          * Preserves 1:1 full native resolution (`inSampleSize = 1`) for all images up to 4K
@@ -619,61 +874,6 @@ class BitmapCropper(
             }
             val fgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
             canvas.drawBitmap(source, fgMatrix, fgPaint)
-            return output
-        }
-
-        fun calculateInSampleSize(
-            srcWidth: Int,
-            srcHeight: Int,
-            reqWidth: Int,
-            reqHeight: Int,
-        ): Int {
-            var inSampleSize = 1
-            if (srcHeight > reqHeight || srcWidth > reqWidth) {
-                val halfHeight = srcHeight / 2
-                val halfWidth = srcWidth / 2
-                while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
-                    inSampleSize *= 2
-                }
-            }
-            return inSampleSize.coerceAtLeast(1)
-        }
-
-        fun centerCropToScreen(
-            source: Bitmap,
-            targetWidth: Int,
-            targetHeight: Int,
-        ): Bitmap {
-            val srcW = source.width
-            val srcH = source.height
-            if (srcW <= 0 || srcH <= 0 || targetWidth <= 0 || targetHeight <= 0) return source
-
-            val outW = targetWidth.coerceAtMost(MAX_WALLPAPER_SHORT_EDGE_PX)
-            val outH = targetHeight.coerceAtMost(MAX_WALLPAPER_LONG_EDGE_PX)
-            val targetAspect = outW.toFloat() / outH.toFloat()
-            val srcAspect = srcW.toFloat() / srcH.toFloat()
-
-            if (abs(srcAspect - targetAspect) < 0.01f && srcW == outW && srcH == outH) {
-                return source
-            }
-
-            val scale = max(
-                outW.toFloat() / srcW.toFloat(),
-                outH.toFloat() / srcH.toFloat(),
-            )
-            val scaledW = srcW * scale
-            val scaledH = srcH * scale
-            val dx = (outW - scaledW) / 2f
-            val dy = (outH - scaledH) / 2f
-
-            val output = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(output)
-            val matrix = Matrix().apply {
-                setScale(scale, scale)
-                postTranslate(dx, dy)
-            }
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
-            canvas.drawBitmap(source, matrix, paint)
             return output
         }
     }

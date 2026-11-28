@@ -10,9 +10,13 @@ import com.google.android.ump.ConsentInformation
 import com.google.android.ump.ConsentRequestParameters
 import com.google.android.ump.FormError
 import com.google.android.ump.UserMessagingPlatform
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -30,6 +34,7 @@ class GoogleMobileAdsConsentManager(
     private val consentInformation: ConsentInformation =
         UserMessagingPlatform.getConsentInformation(appContext)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val isMobileAdsInitializeStarted = AtomicBoolean(false)
 
     private val _canRequestAds = MutableStateFlow(false)
@@ -116,14 +121,16 @@ class GoogleMobileAdsConsentManager(
             return
         }
 
-        runCatching {
-            MobileAds.initialize(appContext) {
-                _canRequestAds.value = true
-                runOnMain(onAdsReady)
+        initScope.launch {
+            runCatching {
+                MobileAds.initialize(appContext) {
+                    _canRequestAds.value = true
+                    runOnMain(onAdsReady)
+                }
+            }.onFailure { error ->
+                isMobileAdsInitializeStarted.set(false)
+                logW("MobileAds initialization failed: ${error.message}")
             }
-        }.onFailure { error ->
-            isMobileAdsInitializeStarted.set(false)
-            logW("MobileAds initialization failed: ${error.message}")
         }
     }
 

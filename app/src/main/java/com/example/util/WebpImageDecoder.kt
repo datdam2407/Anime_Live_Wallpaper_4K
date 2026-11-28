@@ -62,8 +62,11 @@ class WebpImageDecoder(
         return runCatching {
             val imageSource = ImageDecoder.createSource(file)
             ImageDecoder.decodeBitmap(imageSource) { decoder, info, _ ->
-                // Software allocator avoids blank/failed hardware-bitmap WebP decodes on emulators & OEM GPUs.
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.allocator = if (options.config == Bitmap.Config.HARDWARE) {
+                    ImageDecoder.ALLOCATOR_HARDWARE
+                } else {
+                    ImageDecoder.ALLOCATOR_SOFTWARE
+                }
                 decoder.isMutableRequired = false
 
                 val srcW = info.size.width

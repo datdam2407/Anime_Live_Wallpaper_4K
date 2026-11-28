@@ -80,40 +80,6 @@ private val FALLBACK_LIVE_CATEGORIES = listOf(
     LiveTagChip(label = "Cars", query = "Cars", count = 0, type = FacetType.CATEGORY),
 )
 
-private val FALLBACK_LIVE_TAGS = listOf(
-    LiveTagChip(label = "#anime", query = "anime", count = 0, type = FacetType.TAG),
-    LiveTagChip(label = "#amoled", query = "amoled", count = 0, type = FacetType.TAG),
-    LiveTagChip(label = "#dark", query = "dark", count = 0, type = FacetType.TAG),
-    LiveTagChip(label = "#glowing", query = "glowing", count = 0, type = FacetType.TAG),
-    LiveTagChip(label = "#magic", query = "magic", count = 0, type = FacetType.TAG),
-    LiveTagChip(label = "#sword", query = "sword", count = 0, type = FacetType.TAG),
-    LiveTagChip(label = "#neon", query = "neon", count = 0, type = FacetType.TAG),
-    LiveTagChip(label = "#fantasy", query = "fantasy", count = 0, type = FacetType.TAG),
-    LiveTagChip(label = "#cyberpunk", query = "cyberpunk", count = 0, type = FacetType.TAG),
-    LiveTagChip(label = "#aesthetic", query = "aesthetic", count = 0, type = FacetType.TAG),
-)
-
-private val FALLBACK_LIVE_TAGS_BY_CATEGORY: Map<String, List<LiveTagChip>> = mapOf(
-    "anime" to listOf("sakura", "samurai", "magic", "sword", "dark", "glowing", "kawaii", "cyberpunk").map {
-        LiveTagChip(label = "#$it", query = it, count = 0, type = FacetType.TAG)
-    },
-    "games" to listOf("cyberpunk", "fantasy", "sword", "magic", "neon", "dark", "glowing", "warrior").map {
-        LiveTagChip(label = "#$it", query = it, count = 0, type = FacetType.TAG)
-    },
-    "city" to listOf("neon", "cyberpunk", "night", "rain", "tokyo", "street", "skyline", "glowing").map {
-        LiveTagChip(label = "#$it", query = it, count = 0, type = FacetType.TAG)
-    },
-    "nature" to listOf("forest", "mountain", "ocean", "sunset", "moonlight", "aurora", "rain", "snow").map {
-        LiveTagChip(label = "#$it", query = it, count = 0, type = FacetType.TAG)
-    },
-    "sci-fi" to listOf("cyberpunk", "space", "mecha", "neon", "futuristic", "planet", "galaxy", "dark").map {
-        LiveTagChip(label = "#$it", query = it, count = 0, type = FacetType.TAG)
-    },
-    "cars" to listOf("jdm", "drift", "supercar", "night", "neon", "rain", "racing", "dark").map {
-        LiveTagChip(label = "#$it", query = it, count = 0, type = FacetType.TAG)
-    },
-)
-
 val STATIC_TAG_POOL = listOf(
     LiveTagChip(label = "#Cyberpunk", query = "Cyberpunk", count = 0, type = FacetType.TAG),
     LiveTagChip(label = "#Dark", query = "Dark", count = 0, type = FacetType.TAG),
@@ -214,19 +180,6 @@ fun getStaticTagCandidatePool(selectedCategory: String? = null): List<LiveTagChi
     return STATIC_TAGS_BY_CATEGORY[categoryKey]
         ?.takeIf { it.isNotEmpty() }
         ?: STATIC_TAG_POOL
-}
-
-fun getRotatedStaticTags(
-    selectedCategory: String? = null,
-    rotationSeed: Int = 0,
-    windowSize: Int = 10,
-): List<LiveTagChip> {
-    val sourcePool = getStaticTagCandidatePool(selectedCategory)
-    return rotateVerifiedTagChips(
-        verifiedTags = sourcePool,
-        rotationSeed = rotationSeed,
-        windowSize = windowSize,
-    )
 }
 
 fun rotateVerifiedTagChips(

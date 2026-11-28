@@ -10,6 +10,7 @@ object AdMobConstants {
     const val TEST_ADAPTIVE_BANNER_UNIT_ID = "ca-app-pub-3940256099942544/9214589741"
     const val TEST_INTERSTITIAL_UNIT_ID = "ca-app-pub-3940256099942544/1033173712"
     const val TEST_NATIVE_ADVANCED_UNIT_ID = "ca-app-pub-3940256099942544/2247696110"
+    const val TEST_REWARDED_UNIT_ID = "ca-app-pub-3940256099942544/5224354917"
 
     // Strict Frequency Capping & Placement Policy Intervals
     const val INTERSTITIAL_COOLDOWN_MS = 200_000L // Strict 200 seconds between interstitials

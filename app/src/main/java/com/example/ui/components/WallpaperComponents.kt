@@ -275,8 +275,6 @@ fun WallpaperStaggeredCard(
                 .size(targetWidthPx, targetHeightPx)
                 .precision(Precision.INEXACT)
                 .scale(if (isWideStaticArtwork) Scale.FIT else Scale.FILL)
-                .bitmapConfig(android.graphics.Bitmap.Config.ARGB_8888)
-                .allowHardware(false)
                 .memoryCachePolicy(if (bypassDiskCache) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
                 .diskCachePolicy(if (bypassDiskCache) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
                 .crossfade(160)
@@ -351,51 +349,26 @@ fun WallpaperStaggeredCard(
             )
         }
 
-        // Clean card with clear quality/resolution badge + quick favorite button
-        val isUhd = wallpaper.resolutionLabel == "4K UHD"
-        val isQhd = wallpaper.resolutionLabel == "2K QHD"
-        Surface(
-            color = if (wallpaper.isLive) {
-                Color.Black.copy(alpha = 0.76f)
-            } else {
-                Color.Black.copy(alpha = 0.68f)
-            },
-            shape = RoundedCornerShape(50),
-            border = if (wallpaper.isLive) {
-                BorderStroke(1.dp, PremiumGoldBorderBrush)
-            } else {
-                BorderStroke(
-                    width = 1.dp,
-                    color = when {
-                        isUhd -> CyberCyan.copy(alpha = 0.70f)
-                        isQhd -> ElectricViolet.copy(alpha = 0.65f)
-                        else -> HairlineBorder
-                    },
-                )
-            },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(8.dp)
-                .testTag("card_resolution_badge_${wallpaper.id}"),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        // Clean artwork card: no resolution text badge; compact Play icon only for Live wallpapers
+        if (wallpaper.isLive) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.72f),
+                shape = CircleShape,
+                border = BorderStroke(1.dp, PremiumGoldBorderBrush),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .size(28.dp)
+                    .testTag("card_live_badge_${wallpaper.id}"),
             ) {
-                if (wallpaper.isLive) {
+                Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.PlayCircleFilled,
                         contentDescription = "Live video wallpaper",
                         tint = PremiumGoldLight,
-                        modifier = Modifier.size(13.dp),
+                        modifier = Modifier.size(18.dp),
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
                 }
-                Text(
-                    text = wallpaper.resolutionLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (isUhd && !wallpaper.isLive) CyberCyan else InkWhite,
-                )
             }
         }
 

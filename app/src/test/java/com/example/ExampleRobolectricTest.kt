@@ -8,7 +8,6 @@ import android.graphics.Bitmap
 import android.service.wallpaper.WallpaperService
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.SettingsDataStore
-import com.example.data.remote.WallhavenRateLimiter
 import com.example.domain.model.AnimeCatalog
 import com.example.service.AnimeLiveWallpaperService
 import com.example.service.DelogoEffect
@@ -51,22 +50,6 @@ class ExampleRobolectricTest {
         assertEquals(200, AnimeCatalog.allTwoHundred.size)
         assertEquals(200, AnimeCatalog.allTwoHundred.map { it.id }.distinct().size)
         assertEquals(200, AnimeCatalog.allTwoHundred.map { it.title }.distinct().size)
-    }
-
-    @Test
-    fun `bitmap cropper can crop same source bitmap repeatedly without recycling it`() {
-        val wide4k = Bitmap.createBitmap(3840, 2160, Bitmap.Config.ARGB_8888)
-
-        val firstCrop = BitmapCropper.centerCropToScreen(wide4k, 1080, 2400)
-        assertEquals(1080, firstCrop.width)
-        assertEquals(2400, firstCrop.height)
-        assertFalse(wide4k.isRecycled)
-
-        // Simulates second tap seconds later (e.g. Home & Lock Screen) on the same cached bitmap
-        val secondCrop = BitmapCropper.centerCropToScreen(wide4k, 1080, 2400)
-        assertEquals(1080, secondCrop.width)
-        assertEquals(2400, secondCrop.height)
-        assertFalse(wide4k.isRecycled)
     }
 
     @Test
@@ -215,27 +198,6 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `hasSelectedLiveWallpaper returns false until non-empty live mp4 exists`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-
-        assertFalse(LiveWallpaperHelper.hasSelectedLiveWallpaper(context, null))
-        assertFalse(LiveWallpaperHelper.hasSelectedLiveWallpaper(context, "   "))
-
-        val emptyFile = java.io.File(context.filesDir, "empty_live.mp4").apply {
-            writeBytes(ByteArray(0))
-        }
-        assertFalse(LiveWallpaperHelper.hasSelectedLiveWallpaper(context, emptyFile.absolutePath))
-
-        val missingPath = java.io.File(context.filesDir, "missing_live.mp4").absolutePath
-        assertFalse(LiveWallpaperHelper.hasSelectedLiveWallpaper(context, missingPath))
-
-        val validFile = java.io.File(context.filesDir, "valid_live.mp4").apply {
-            writeBytes(byteArrayOf(0x00, 0x01, 0x02, 0x03))
-        }
-        assertTrue(LiveWallpaperHelper.hasSelectedLiveWallpaper(context, validFile.absolutePath))
-    }
-
-    @Test
     fun `getNextLiveWallpaperComponent alternates between primary and secondary services`() {
         ReflectionHelpers.setStaticField(ShadowWallpaperManager::class.java, "wallpaperInfo", null)
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -378,78 +340,5 @@ class ExampleRobolectricTest {
         assertEquals("100", AnimeCatalog.findTrendingTopic("Nature")?.categories)
         assertEquals("101", AnimeCatalog.findTrendingTopic("TV & Movies")?.categories)
         assertEquals("110", AnimeCatalog.findTrendingTopic("Sci-Fi")?.categories)
-    }
-
-    @Test
-    fun `wallhaven rate limiter caps burst requests under 45 per minute and resets after window`() = runTest {
-        var fakeNow = 100_000L
-        val limiter = WallhavenRateLimiter(
-            maxRequestsPerWindow = 3,
-            windowMillis = 60_000L,
-            minSpacingMillis = 0L,
-            defaultCooldownMillis = 45_000L,
-            clock = { fakeNow },
-        )
-
-        assertTrue(limiter.tryAcquire() is WallhavenRateLimiter.AcquireResult.Allowed)
-        assertTrue(limiter.tryAcquire() is WallhavenRateLimiter.AcquireResult.Allowed)
-        assertTrue(limiter.tryAcquire() is WallhavenRateLimiter.AcquireResult.Allowed)
-
-        // 4th request inside same 60s window must be blocked cleanly instead of hitting Wallhaven 429
-        val blocked = limiter.tryAcquire()
-        assertTrue(blocked is WallhavenRateLimiter.AcquireResult.RateLimited)
-        assertEquals(0, limiter.remainingQuota())
-
-        // Advance past 60s sliding window -> quota refills
-        fakeNow += 60_001L
-        assertEquals(3, limiter.remainingQuota())
-        assertTrue(limiter.tryAcquire() is WallhavenRateLimiter.AcquireResult.Allowed)
-
-        // Server 429 response triggers cooldown
-        limiter.recordServerRateLimit(retryAfterSeconds = 30L)
-        val after429 = limiter.tryAcquire()
-        assertTrue(after429 is WallhavenRateLimiter.AcquireResult.RateLimited)
-        assertTrue((after429 as WallhavenRateLimiter.AcquireResult.RateLimited).fromServer429)
-
-        fakeNow += 30_001L
-        assertTrue(limiter.tryAcquire() is WallhavenRateLimiter.AcquireResult.Allowed)
-    }
-
-    @Test
-    fun `wallhaven rate limiter triggers breather distraction prompt on 40th request in 60s window`() = runTest {
-        var fakeNow = 500_000L
-        val limiter = WallhavenRateLimiter(
-            maxRequestsPerWindow = 43,
-            distractionThreshold = 40,
-            windowMillis = 60_000L,
-            minSpacingMillis = 0L,
-            clock = { fakeNow },
-        )
-
-        repeat(39) {
-            assertTrue(limiter.tryAcquire() is WallhavenRateLimiter.AcquireResult.Allowed)
-            assertEquals(null, limiter.distractionPrompt.value)
-        }
-
-        // Exact 40th request inside 60s window triggers distraction popup state
-        assertTrue(limiter.tryAcquire() is WallhavenRateLimiter.AcquireResult.Allowed)
-        val firstPrompt = limiter.distractionPrompt.value
-        assertTrue(firstPrompt != null)
-        assertEquals(40, firstPrompt?.requestCount)
-
-        // Dismissing clears UI state and 41st request in same window does not spam a second popup
-        limiter.dismissDistractionPrompt()
-        assertEquals(null, limiter.distractionPrompt.value)
-        assertTrue(limiter.tryAcquire() is WallhavenRateLimiter.AcquireResult.Allowed)
-        assertEquals(null, limiter.distractionPrompt.value)
-
-        // Once 60s window slides past, hitting 40 requests again triggers a fresh fun-fact prompt
-        fakeNow += 60_001L
-        repeat(40) {
-            assertTrue(limiter.tryAcquire() is WallhavenRateLimiter.AcquireResult.Allowed)
-        }
-        val secondPrompt = limiter.distractionPrompt.value
-        assertTrue(secondPrompt != null)
-        assertEquals(40, secondPrompt?.requestCount)
     }
 }

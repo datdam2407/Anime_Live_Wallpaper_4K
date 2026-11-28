@@ -31,5 +31,17 @@ data class DetailRoute(
         const val FEED_FAVORITES_STATIC = "FAVORITES_STATIC"
         const val FEED_FAVORITES_LIVE = "FAVORITES_LIVE"
         const val FEED_COLLECTION = "COLLECTION"
+        const val FEED_SERIES = "series"
     }
 }
+
+@Serializable
+data class SetupWallpaperRoute(
+    val wallpaperId: String,
+)
+
+@Serializable
+data class DoubleDetailRoute(
+    val doubleId: String,
+)
+
