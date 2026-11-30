@@ -21,9 +21,11 @@ import android.provider.MediaStore
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
+import com.example.core.util.UserFacingErrorMapper
 import com.example.data.remote.NetworkModule
 import com.example.domain.model.WallpaperScaleMode
 import com.example.domain.model.WallpaperTarget
+import com.kuroanimelivewallpapers.app.BuildConfig
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -496,8 +498,10 @@ class BitmapCropper(
                 return downloadToCache(url = url, onDownloadPercent = onDownloadPercent)
             } catch (err: Exception) {
                 lastError = err
-                runCatching {
-                    Log.w(TAG, "Full-res download attempt ${attempt + 1} failed ($url): ${err.message}", err)
+                if (BuildConfig.DEBUG) {
+                    runCatching {
+                        Log.w(TAG, "Full-res download attempt ${attempt + 1} failed ($url): ${err.message}", err)
+                    }
                 }
                 if (attempt == 0) {
                     delay(300L)
@@ -505,7 +509,7 @@ class BitmapCropper(
             }
         }
         throw IOException(
-            "Unable to download full-resolution wallpaper (${lastError?.localizedMessage ?: "network timeout"}). Please try again.",
+            UserFacingErrorMapper.mapThrowable(lastError, TAG, "downloadFullResolution"),
             lastError,
         )
     }
@@ -661,70 +665,87 @@ class BitmapCropper(
         screenHeight: Int,
         visibleCropHint: Rect?,
     ) {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+            error("Decoded wallpaper image is empty or invalid.")
+        }
         val wallpaperManager = WallpaperManager.getInstance(context)
         if (!wallpaperManager.isSetWallpaperAllowed) {
             error("Setting wallpaper is currently restricted by device policy.")
         }
 
-        // Prevent Android launchers from enforcing a wide 2x multi-page parallax surface that
-        // aggressively zooms/crops portrait wallpapers on Home Screen.
-        if (target == WallpaperTarget.HOME || target == WallpaperTarget.BOTH) {
-            runCatching {
-                wallpaperManager.suggestDesiredDimensions(screenWidth, screenHeight)
-            }.onFailure { err ->
-                runCatching { Log.w(TAG, "suggestDesiredDimensions($screenWidth x $screenHeight) ignored: ${err.message}") }
-            }
+        val isHardwareConfig = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            bitmap.config == Bitmap.Config.HARDWARE
+        val safeBitmap = if (isHardwareConfig || bitmap.config == null) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: bitmap
+        } else {
+            bitmap
         }
 
-        val validCropHint = visibleCropHint?.takeIf { rect ->
-            rect.left >= 0 &&
-                rect.top >= 0 &&
-                rect.right <= bitmap.width &&
-                rect.bottom <= bitmap.height &&
-                rect.width() > 0 &&
-                rect.height() > 0
-        }
-
-        fun applyForFlag(flag: Int) {
-            try {
-                wallpaperManager.setBitmap(bitmap, validCropHint, true, flag)
-            } catch (cropErr: Exception) {
-                if (validCropHint == null) throw cropErr
-                // Fallback for OEM ROMs that reject explicit visibleCropHint: slice at FULL native
-                // cropped pixel resolution (zero downscaling!) and apply cleanly.
+        try {
+            // Prevent Android launchers from enforcing a wide 2x multi-page parallax surface that
+            // aggressively zooms/crops portrait wallpapers on Home Screen.
+            if (target == WallpaperTarget.HOME || target == WallpaperTarget.BOTH) {
                 runCatching {
-                    Log.w(TAG, "setBitmap with visibleCropHint failed for flag=$flag, retrying native slice", cropErr)
+                    wallpaperManager.suggestDesiredDimensions(screenWidth, screenHeight)
+                }.onFailure { err ->
+                    runCatching { Log.w(TAG, "suggestDesiredDimensions($screenWidth x $screenHeight) ignored: ${err.message}") }
                 }
-                val nativeSlice = Bitmap.createBitmap(
-                    bitmap,
-                    validCropHint.left,
-                    validCropHint.top,
-                    validCropHint.width(),
-                    validCropHint.height(),
-                )
+            }
+
+            val validCropHint = visibleCropHint?.takeIf { rect ->
+                rect.left >= 0 &&
+                    rect.top >= 0 &&
+                    rect.right <= safeBitmap.width &&
+                    rect.bottom <= safeBitmap.height &&
+                    rect.width() > 0 &&
+                    rect.height() > 0
+            }
+
+            fun applyForFlag(flag: Int) {
                 try {
-                    wallpaperManager.setBitmap(nativeSlice, null, true, flag)
-                } finally {
-                    if (nativeSlice !== bitmap && !nativeSlice.isRecycled) {
-                        nativeSlice.recycle()
+                    wallpaperManager.setBitmap(safeBitmap, validCropHint, true, flag)
+                } catch (cropErr: Exception) {
+                    if (validCropHint == null) throw cropErr
+                    // Fallback for OEM ROMs that reject explicit visibleCropHint: slice at FULL native
+                    // cropped pixel resolution (zero downscaling!) and apply cleanly.
+                    runCatching {
+                        Log.w(TAG, "setBitmap with visibleCropHint failed for flag=$flag, retrying native slice", cropErr)
+                    }
+                    val nativeSlice = Bitmap.createBitmap(
+                        safeBitmap,
+                        validCropHint.left,
+                        validCropHint.top,
+                        validCropHint.width(),
+                        validCropHint.height(),
+                    )
+                    try {
+                        wallpaperManager.setBitmap(nativeSlice, null, true, flag)
+                    } finally {
+                        if (nativeSlice !== safeBitmap && !nativeSlice.isRecycled) {
+                            nativeSlice.recycle()
+                        }
                     }
                 }
             }
-        }
 
-        when (target) {
-            WallpaperTarget.HOME -> applyForFlag(WallpaperManager.FLAG_SYSTEM)
-            WallpaperTarget.LOCK -> applyForFlag(WallpaperManager.FLAG_LOCK)
-            WallpaperTarget.BOTH -> {
-                try {
-                    applyForFlag(WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK)
-                } catch (combinedErr: Exception) {
-                    // Some OEM ROMs (including certain MIUI/HyperOS builds) reject combined flags;
-                    // apply Home and Lock sequentially as a safe fallback.
-                    runCatching { Log.w(TAG, "Combined setBitmap failed, falling back to sequential flags", combinedErr) }
-                    applyForFlag(WallpaperManager.FLAG_SYSTEM)
-                    runCatching { applyForFlag(WallpaperManager.FLAG_LOCK) }
+            when (target) {
+                WallpaperTarget.HOME -> applyForFlag(WallpaperManager.FLAG_SYSTEM)
+                WallpaperTarget.LOCK -> applyForFlag(WallpaperManager.FLAG_LOCK)
+                WallpaperTarget.BOTH -> {
+                    try {
+                        applyForFlag(WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK)
+                    } catch (combinedErr: Exception) {
+                        // Some OEM ROMs (including certain MIUI/HyperOS builds) reject combined flags;
+                        // apply Home and Lock sequentially as a safe fallback.
+                        runCatching { Log.w(TAG, "Combined setBitmap failed, falling back to sequential flags", combinedErr) }
+                        applyForFlag(WallpaperManager.FLAG_SYSTEM)
+                        runCatching { applyForFlag(WallpaperManager.FLAG_LOCK) }
+                    }
                 }
+            }
+        } finally {
+            if (safeBitmap !== bitmap && !safeBitmap.isRecycled) {
+                safeBitmap.recycle()
             }
         }
     }

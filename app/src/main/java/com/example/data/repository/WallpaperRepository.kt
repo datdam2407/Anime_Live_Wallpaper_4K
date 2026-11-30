@@ -1,7 +1,9 @@
 package com.example.data.repository
 
 import android.util.Log
+import com.example.core.util.UserFacingErrorMapper
 import com.example.data.local.CacheExpiryPolicy
+import com.kuroanimelivewallpapers.app.BuildConfig
 import com.example.data.local.dao.WallpaperDao
 import com.example.data.local.entity.CachedWallpaperEntity
 import com.example.data.local.entity.FavoriteWallpaperEntity
@@ -611,15 +613,17 @@ class WallpaperRepository(
                     )
                 }
                 if (isEffectiveHome) {
-                    runCatching { Log.w("LIVE_DEBUG", "R2 Live catalog returned 0 items for $query (page=$page)") }
+                    if (BuildConfig.DEBUG) {
+                        runCatching { Log.w("LIVE_DEBUG", "R2 Live catalog returned 0 items for $query (page=$page)") }
+                    }
                     return@coroutineScope WallpaperFetchResult(
                         wallpapers = staleCache.map { it.toDomain() },
                         isFromCache = staleCache.isNotEmpty(),
                         hasMore = false,
                         warningMessage = if (staleCache.isNotEmpty()) {
-                            "Live catalog returned empty — showing cached live wallpapers."
+                            "Showing cached live wallpapers."
                         } else {
-                            "Live catalog returned 0 wallpapers. Verify live_wallpapers_v1.json on jsDelivr/GitHub."
+                            "Unable to load live wallpapers right now. Please try again."
                         },
                         totalCount = staleCache.size,
                     )
@@ -632,8 +636,10 @@ class WallpaperRepository(
                     totalCount = 0,
                 )
             }.onFailure { err ->
-                runCatching {
-                    Log.e("LIVE_DEBUG", "R2 Live catalog fetch failed (query=$query, page=$page): ${err.message}", err)
+                if (BuildConfig.DEBUG) {
+                    runCatching {
+                        Log.e("LIVE_DEBUG", "R2 Live catalog fetch failed (query=$query, page=$page): ${err.message}", err)
+                    }
                 }
                 if (staleCache.isNotEmpty()) {
                     return@coroutineScope WallpaperFetchResult(
@@ -647,7 +653,7 @@ class WallpaperRepository(
                     wallpapers = emptyList(),
                     isFromCache = false,
                     hasMore = false,
-                    warningMessage = "Failed to load Live catalog (${err.javaClass.simpleName}: ${err.localizedMessage ?: "network error"}). Check Logcat LIVE_DEBUG.",
+                    warningMessage = UserFacingErrorMapper.mapThrowable(err, "WallpaperRepository", "fetchLiveWallpapers"),
                 )
             }
         }

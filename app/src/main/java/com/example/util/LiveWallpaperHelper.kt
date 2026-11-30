@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Build
 import com.example.service.AnimeLiveWallpaperAlternateService
 import com.example.service.AnimeLiveWallpaperService
+import com.example.service.SpatialLiveWallpaperService
 
 object LiveWallpaperHelper {
 
@@ -89,6 +90,14 @@ object LiveWallpaperHelper {
         return Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER)
     }
 
+    fun getSpatialLiveWallpaperComponent(context: Context): ComponentName {
+        return ComponentName(context, SpatialLiveWallpaperService::class.java)
+    }
+
+    fun createSpatialLiveWallpaperIntent(context: Context): Intent {
+        return createChangeLiveWallpaperIntent(getSpatialLiveWallpaperComponent(context))
+    }
+
     fun isComponentCurrentlyActive(
         context: Context,
         component: ComponentName,
@@ -134,6 +143,11 @@ object LiveWallpaperHelper {
         infoService,
         expectedPackage,
         AnimeLiveWallpaperAlternateService::class.java.name,
+    ) || matchesComponent(
+        infoPackage,
+        infoService,
+        expectedPackage,
+        SpatialLiveWallpaperService::class.java.name,
     )
 
     internal fun matchesComponent(

@@ -1,7 +1,10 @@
 package com.example.ui.state
 
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -14,8 +17,11 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Scale
 import com.example.KuroWallApplication
+import com.example.core.util.UserFacingErrorMapper
 import com.example.data.local.UserSettings
+import com.example.data.remote.NetworkModule
 import com.example.data.repository.WallpaperRepository
+import com.kuroanimelivewallpapers.app.BuildConfig
 import com.example.domain.model.AnimeCatalog
 import com.example.domain.model.AnimeCategory
 import com.example.domain.model.AnimeSeriesPreview
@@ -30,9 +36,13 @@ import com.example.domain.model.LiveCatalogFacets
 import com.example.domain.model.LiveFilterState
 import com.example.domain.model.LiveSearchSuggestion
 import com.example.domain.model.LiveTagChip
+import com.example.domain.model.MatchingFilterTab
+import com.example.domain.model.MatchingWallpaperItem
 import com.example.domain.model.ResolutionTier
 import com.example.domain.model.SearchSuggestionType
+import com.example.domain.model.SeriesCollectionItem
 import com.example.domain.model.SeriesDetailState
+import com.example.domain.model.SpatialWallpaperItem
 import com.example.domain.model.StaticCatalogFacets
 import com.example.domain.model.StaticFilterState
 import com.example.domain.model.WallpaperColorFilter
@@ -40,8 +50,14 @@ import com.example.domain.model.WallpaperFilter
 import com.example.domain.model.WallpaperTarget
 import com.example.domain.model.buildWallpaperColorMatrix
 import com.example.domain.model.isIdentityWallpaperColorTransform
+import com.example.spatial.SpatialWallpaperStorage
 import com.example.ui.components.CURATED_STATIC_TAGS
+import com.example.ui.components.SidebarCategoryItem
+import com.example.ui.components.SidebarCategoryOrder
 import com.example.util.MediaDownloadManager
+import okhttp3.Request
+import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,13 +95,27 @@ sealed interface FeedStatus {
     data class Error(val message: String) : FeedStatus
 }
 
+data class CollectionChipItem(
+    val label: String,
+    val query: String,
+    val isTag: Boolean,
+)
+
 data class HomeUiState(
     val activeQuery: String = WallpaperRepository.HOME_TRENDING_KEY,
     val searchInput: String = "",
     val selectedTab: HomeTab = HomeTab.DISCOVER,
     val isLiveTab: Boolean = false,
+    val discoverItems: List<AppWallpaper> = emptyList(),
+    val artworksItems: List<AppWallpaper> = emptyList(),
+    val liveItems: List<AppWallpaper> = emptyList(),
+    val aiArtItems: List<AppWallpaper> = emptyList(),
+    val ratingItems: List<AppWallpaper> = emptyList(),
     val doubleFilterMode: DoubleFilterMode = DoubleFilterMode.POPULAR,
     val doubleWallpapers: List<DoubleWallpaperItem> = emptyList(),
+    val matchingFilterTab: MatchingFilterTab = MatchingFilterTab.HOT,
+    val matchingWallpapers: List<MatchingWallpaperItem> = emptyList(),
+    val spatialWallpapers: List<SpatialWallpaperItem> = emptyList(),
     val selectedPopularSeriesKey: String? = null,
     val liveHighlightCoverUrl: String? = null,
     val liveFilter: LiveFilterState = LiveFilterState(),
@@ -111,7 +141,29 @@ data class HomeUiState(
     val staticTagRotationVersion: Int = 0,
     val searchSuggestions: List<LiveSearchSuggestion> = emptyList(),
     val scrollToTopSignal: Int = 0,
-)
+) {
+    val spatialItems: List<SpatialWallpaperItem> get() = spatialWallpapers
+    val doubleItems: List<DoubleWallpaperItem> get() = doubleWallpapers
+    val matchingItems: List<MatchingWallpaperItem> get() = matchingWallpapers
+
+    fun itemsForGridTab(tab: HomeTab): List<AppWallpaper> = when (tab) {
+        HomeTab.DISCOVER -> discoverItems
+        HomeTab.ARTWORKS -> artworksItems
+        HomeTab.LIVE -> liveItems
+        HomeTab.AI_ART -> aiArtItems
+        HomeTab.RATING -> ratingItems
+        else -> emptyList()
+    }
+
+    fun withTabItems(tab: HomeTab, items: List<AppWallpaper>): HomeUiState = when (tab) {
+        HomeTab.DISCOVER -> copy(discoverItems = items)
+        HomeTab.ARTWORKS -> copy(artworksItems = items)
+        HomeTab.LIVE -> copy(liveItems = items)
+        HomeTab.AI_ART -> copy(aiArtItems = items)
+        HomeTab.RATING -> copy(ratingItems = items)
+        else -> this
+    }
+}
 
 data class DetailActionState(
     val isProcessingAction: Boolean = false,
@@ -133,12 +185,22 @@ data class CollectionDetailState(
 sealed interface UiEvent {
     data class ShowMessage(val text: String) : UiEvent
     data class LaunchLiveWallpaperChooser(val target: WallpaperTarget = WallpaperTarget.BOTH) : UiEvent
+    data object LaunchSpatialLiveWallpaperChooser : UiEvent
     data class LaunchWallpaperRequestEmail(
         val targetEmail: String,
         val userEmail: String,
         val content: String,
     ) : UiEvent
     data object WallpaperApplied : UiEvent
+    data class ShareImageFile(
+        val file: File,
+        val title: String,
+        val partLabel: String,
+    ) : UiEvent
+    data class LaunchSystemWallpaperAttach(
+        val file: File,
+        val title: String,
+    ) : UiEvent
 }
 
 @OptIn(FlowPreview::class)
@@ -147,6 +209,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = container.wallpaperRepository
     private val liveWallpaperRepository = container.liveWallpaperRepository
     private val doubleWallpaperRepository = container.doubleWallpaperRepository
+    private val matchingWallpaperRepository = container.matchingWallpaperRepository
+    private val spatialWallpaperRepository = container.spatialWallpaperRepository
+    private val ratingWallpaperRepository = container.ratingWallpaperRepository
+    private val mediaDownloadManager = container.mediaDownloadManager
     private val settingsStore = container.settingsDataStore
     private val bitmapCropper = container.bitmapCropper
 
@@ -169,6 +235,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var collectionDetailJob: Job? = null
     private var collectionLoadMoreJob: Job? = null
     private var lastManualRefreshTriggeredAtMs = 0L
+    private var lastSearchReshuffleAtMs = 0L
     private val categoryStaticPools = ConcurrentHashMap<String, List<String>>()
     private val _searchCategoryCovers = MutableStateFlow<Map<String, CategoryCoverCandidate>>(emptyMap())
     val searchCategoryCovers: StateFlow<Map<String, CategoryCoverCandidate>> = _searchCategoryCovers.asStateFlow()
@@ -225,6 +292,95 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         container.staticCatalogRepository.catalogFacets
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StaticCatalogFacets())
 
+    val sidebarCategories: StateFlow<List<SidebarCategoryItem>> =
+        combine(
+            container.staticCatalogRepository.catalogFacets,
+            liveWallpaperRepository.catalogFacets,
+        ) { staticFacets, liveFacets ->
+            val staticCounts = staticFacets.dynamicCategories.associate { it.name to it.count }
+            val liveCounts = liveFacets.categories.associate { it.label to it.count }
+            SidebarCategoryOrder.buildOrderedCategories(
+                staticCategories = staticCounts,
+                liveCategories = liveCounts,
+            )
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            SidebarCategoryOrder.buildOrderedCategories(emptyMap(), emptyMap()),
+        )
+
+    val collectionLiveWallpapers: StateFlow<List<AppWallpaper>> =
+        liveWallpaperRepository.catalogFacets
+            .map {
+                withContext(Dispatchers.Default) {
+                    liveWallpaperRepository
+                        .getCachedCatalogSnapshot(LiveFilterState(), page = 1, pageSize = 12)
+                        ?.items
+                        .orEmpty()
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val collectionMoreWallpapers: StateFlow<List<AppWallpaper>> =
+        container.staticCatalogRepository.catalogUpdates
+            .map {
+                withContext(Dispatchers.Default) {
+                    container.staticCatalogRepository
+                        .getCachedPageSnapshot(filter = WallpaperFilter(), page = 1)
+                        .items
+                        .take(24)
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val collectionTopAnimeSeries: StateFlow<List<SeriesCollectionItem>> =
+        container.staticCatalogRepository.catalogFacets
+            .map { facets ->
+                withContext(Dispatchers.Default) {
+                    facets.allSeriesCollections
+                        .filterNot { it.normalizedKey == com.example.data.repository.StaticCatalogRepository.OTHER_SERIES_KEY }
+                        .sortedByDescending { it.totalCount }
+                        .take(4)
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val collectionPopularChips: StateFlow<List<CollectionChipItem>> =
+        container.staticCatalogRepository.catalogFacets
+            .map { facets ->
+                withContext(Dispatchers.Default) {
+                    val seen = HashSet<String>()
+                    val combined = ArrayList<CollectionChipItem>(18)
+                    facets.popularSeries.take(8).forEach { series ->
+                        val key = series.displayName.trim().lowercase()
+                        if (key.isNotEmpty() && seen.add(key)) {
+                            combined.add(
+                                CollectionChipItem(
+                                    label = series.displayName,
+                                    query = series.displayName,
+                                    isTag = false,
+                                ),
+                            )
+                        }
+                    }
+                    facets.popularTags.take(10).forEach { tag ->
+                        val clean = tag.tag.trim().removePrefix("#").trim()
+                        val key = clean.lowercase()
+                        if (key.isNotEmpty() && seen.add(key)) {
+                            combined.add(
+                                CollectionChipItem(
+                                    label = "#$clean",
+                                    query = clean,
+                                    isTag = true,
+                                ),
+                            )
+                        }
+                    }
+                    combined
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _seriesDetailState = MutableStateFlow(SeriesDetailState())
     val seriesDetailState: StateFlow<SeriesDetailState> = _seriesDetailState.asStateFlow()
 
@@ -241,6 +397,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _selectedDoubleWallpaper = MutableStateFlow<DoubleWallpaperItem?>(null)
     val selectedDoubleWallpaper: StateFlow<DoubleWallpaperItem?> = _selectedDoubleWallpaper.asStateFlow()
+
+    val matchingWallpapers: StateFlow<List<MatchingWallpaperItem>> = _rawState
+        .map { it.matchingWallpapers }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val isMatchingWallpapersLoading: StateFlow<Boolean> =
+        matchingWallpaperRepository.isLoading
+
+    private val _selectedMatchingWallpaper = MutableStateFlow<MatchingWallpaperItem?>(null)
+    val selectedMatchingWallpaper: StateFlow<MatchingWallpaperItem?> = _selectedMatchingWallpaper.asStateFlow()
+
+    val spatialWallpapers: StateFlow<List<SpatialWallpaperItem>> = _rawState
+        .map { it.spatialWallpapers }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val isSpatialWallpapersLoading: StateFlow<Boolean> =
+        spatialWallpaperRepository.isLoading
+
+    val isRatingWallpapersLoading: StateFlow<Boolean> =
+        ratingWallpaperRepository.isLoading
+
+    val ratingErrorMessage: StateFlow<String?> =
+        ratingWallpaperRepository.errorMessage
+
+    private val _selectedSpatialWallpaper = MutableStateFlow<SpatialWallpaperItem?>(null)
+    val selectedSpatialWallpaper: StateFlow<SpatialWallpaperItem?> = _selectedSpatialWallpaper.asStateFlow()
 
     private val _rankedSearchResults = MutableStateFlow<List<AppWallpaper>>(emptyList())
     val rankedSearchResults: StateFlow<List<AppWallpaper>> = _rankedSearchResults.asStateFlow()
@@ -263,12 +447,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             liveWallpaperRepository.catalogFacets.collect { facets ->
-                val liveCoverUrl = withContext(Dispatchers.Default) {
-                    liveWallpaperRepository
-                        .getCachedCatalogSnapshot(LiveFilterState(), page = 1, pageSize = 1)
+                val (liveCoverUrl, initialLivePage) = withContext(Dispatchers.Default) {
+                    val snapshot = liveWallpaperRepository
+                        .getCachedCatalogSnapshot(
+                            LiveFilterState(),
+                            page = 1,
+                            pageSize = com.example.data.repository.LiveWallpaperRepository.DEFAULT_PAGE_SIZE,
+                        )
                         ?.items
-                        ?.firstOrNull()
-                        ?.let { it.thumbnailUrl.ifBlank { it.imageUrl } }
+                        .orEmpty()
+                    pickBrightestLiveCoverUrl(snapshot) to snapshot
                 }
                 _rawState.update { state ->
                     val refreshedSuggestions = if (state.selectedTab == HomeTab.LIVE && state.searchInput.isNotBlank()) {
@@ -276,12 +464,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         state.searchSuggestions
                     }
+                    val updatedLiveItems = if (state.liveItems.isEmpty() ||
+                        (state.liveFilter.isHome && state.selectedTab != HomeTab.LIVE)
+                    ) {
+                        initialLivePage.ifEmpty { state.liveItems }
+                    } else {
+                        state.liveItems
+                    }
                     state.copy(
                         liveCatalogFacets = facets,
                         liveHighlightCoverUrl = liveCoverUrl ?: state.liveHighlightCoverUrl,
+                        liveItems = updatedLiveItems,
                         searchSuggestions = refreshedSuggestions,
                     )
                 }
+                refreshDefaultDiscoverFeedMix()
                 launch(Dispatchers.Default) {
                     fillMissingSearchCategoryCovers()
                 }
@@ -309,25 +506,107 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            matchingWallpaperRepository.allItems.collect {
+                _rawState.update { state ->
+                    val resolved = if (state.selectedTab == HomeTab.MATCHING && state.searchInput.isNotBlank()) {
+                        matchingWallpaperRepository.searchMatchingWallpapers(
+                            rawQuery = state.searchInput,
+                            filterTab = state.matchingFilterTab,
+                        )
+                    } else {
+                        matchingWallpaperRepository.getItemsForFilter(state.matchingFilterTab)
+                    }
+                    state.copy(matchingWallpapers = resolved)
+                }
+            }
+        }
+        viewModelScope.launch {
+            spatialWallpaperRepository.items.collect { items ->
+                _rawState.update { state ->
+                    val resolved = if (state.selectedTab == HomeTab.SPATIAL_3D && state.searchInput.isNotBlank()) {
+                        spatialWallpaperRepository.searchSpatialWallpapers(state.searchInput)
+                    } else {
+                        items
+                    }
+                    state.copy(spatialWallpapers = resolved)
+                }
+                if (items.isNotEmpty()) {
+                    refreshDefaultDiscoverFeedMix()
+                }
+            }
+        }
+        viewModelScope.launch {
+            ratingWallpaperRepository.items.collect { items ->
+                _rawState.update { state ->
+                    val resolved = if (state.selectedTab == HomeTab.RATING && state.searchInput.isNotBlank()) {
+                        ratingWallpaperRepository.searchRatingWallpapers(state.searchInput)
+                    } else {
+                        items
+                    }
+                    val refreshedSuggestions = if (state.selectedTab == HomeTab.RATING && state.searchInput.isNotBlank()) {
+                        ratingWallpaperRepository.getSearchSuggestions(state.searchInput, limit = 8)
+                    } else {
+                        state.searchSuggestions
+                    }
+                    state.copy(
+                        ratingItems = resolved,
+                        searchSuggestions = refreshedSuggestions,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
             container.staticCatalogRepository.catalogUpdates.collect { updatedItems ->
                 if (updatedItems.isEmpty()) return@collect
                 launch(Dispatchers.IO) {
                     warmSearchCategoryCoverPools(forceReprobe = false)
                 }
                 val snapshotState = _rawState.value
-                val isDefaultHome = (snapshotState.selectedTab == HomeTab.DISCOVER ||
-                    (snapshotState.selectedTab == HomeTab.ARTWORKS && snapshotState.selectedPopularSeriesKey == null)) &&
-                    !snapshotState.isLiveTab &&
-                    !snapshotState.staticFilter.isChipFilterActive &&
-                    snapshotState.activeQuery == WallpaperRepository.HOME_TRENDING_KEY &&
-                    snapshotState.currentPage == 1
-                if (!isDefaultHome) return@collect
                 val activeFilter = snapshotState.filter
-                val firstPage = container.staticCatalogRepository
-                    .getCachedPageSnapshot(filter = activeFilter, page = 1)
-                    .items
-                if (firstPage.isEmpty()) return@collect
+                val (discoverPage, artworksPage, aiArtPage) = withContext(Dispatchers.Default) {
+                    val baseArtworks = container.staticCatalogRepository
+                        .getCachedPageSnapshot(filter = activeFilter, page = 1)
+                        .items
+                    val mixedDiscover = if (baseArtworks.isNotEmpty()) {
+                        mixDiscoverFeedIfApplicable(
+                            tab = HomeTab.DISCOVER,
+                            baseItems = baseArtworks,
+                            page = 1,
+                            activeQuery = WallpaperRepository.HOME_TRENDING_KEY,
+                            staticFilter = StaticFilterState(),
+                            filter = activeFilter,
+                        )
+                    } else {
+                        emptyList()
+                    }
+                    val aiItems = container.staticCatalogRepository
+                        .getInstantTabPageSnapshot(tab = HomeTab.AI_ART, filter = activeFilter)
+                        ?.items
+                        .orEmpty()
+                    Triple(mixedDiscover, baseArtworks, aiItems)
+                }
+                if (artworksPage.isEmpty()) return@collect
                 _rawState.update { state ->
+                    val nextDiscover = if (state.discoverItems.isEmpty() ||
+                        (state.activeQuery == WallpaperRepository.HOME_TRENDING_KEY && !state.staticFilter.isChipFilterActive)
+                    ) {
+                        discoverPage.ifEmpty { state.discoverItems }
+                    } else {
+                        state.discoverItems
+                    }
+                    val nextArtworks = if (state.artworksItems.isEmpty() ||
+                        (state.selectedPopularSeriesKey == null && state.activeQuery == WallpaperRepository.HOME_TRENDING_KEY && !state.staticFilter.isChipFilterActive)
+                    ) {
+                        artworksPage
+                    } else {
+                        state.artworksItems
+                    }
+                    val nextAiArt = if (state.aiArtItems.isEmpty() || state.selectedTab != HomeTab.AI_ART) {
+                        aiArtPage.ifEmpty { state.aiArtItems }
+                    } else {
+                        state.aiArtItems
+                    }
+
                     val stillDefaultStaticHome = (state.selectedTab == HomeTab.DISCOVER ||
                         (state.selectedTab == HomeTab.ARTWORKS && state.selectedPopularSeriesKey == null)) &&
                         !state.isLiveTab &&
@@ -335,14 +614,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         state.activeQuery == WallpaperRepository.HOME_TRENDING_KEY &&
                         state.currentPage == 1 &&
                         state.filter == activeFilter
-                    if (!stillDefaultStaticHome) return@update state
+
+                    val baseUpdated = state.copy(
+                        discoverItems = nextDiscover,
+                        artworksItems = nextArtworks,
+                        aiArtItems = nextAiArt,
+                        trendingBanners = if (state.trendingBanners.isEmpty()) {
+                            pickDistinctSeriesBanners(artworksPage, limit = 10)
+                        } else {
+                            state.trendingBanners
+                        },
+                    )
+
+                    if (!stillDefaultStaticHome) return@update baseUpdated
+                    val displayItems = if (state.selectedTab == HomeTab.DISCOVER) nextDiscover else nextArtworks
                     val currentItems = (state.feedStatus as? FeedStatus.Success)?.items.orEmpty()
-                    if (currentItems.map { it.id } == firstPage.map { it.id }) {
-                        return@update state
+                    if (currentItems.map { it.id } == displayItems.map { it.id }) {
+                        return@update baseUpdated
                     }
-                    state.copy(
-                        feedStatus = FeedStatus.Success(firstPage),
-                        trendingBanners = pickDistinctSeriesBanners(firstPage, limit = 10),
+                    baseUpdated.copy(
+                        feedStatus = FeedStatus.Success(displayItems),
+                        trendingBanners = pickDistinctSeriesBanners(artworksPage, limit = 10),
                         hasMore = true,
                         bannerMessage = null,
                     )
@@ -488,6 +780,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _seriesDetailState.value.items.firstOrNull { it.id == wallpaperId }?.let { return it }
         (_rawState.value.feedStatus as? FeedStatus.Success)?.items?.firstOrNull { it.id == wallpaperId }?.let { return it }
         favorites.value.firstOrNull { it.id == wallpaperId }?.let { return it }
+        if (wallpaperId.startsWith("matching_")) {
+            val suffix = wallpaperId.removePrefix("matching_")
+            val partMarker = suffix.lastIndexOf("_p")
+            if (partMarker > 0) {
+                val matchingId = suffix.substring(0, partMarker)
+                val partIndex = (suffix.substring(partMarker + 2).toIntOrNull() ?: 1) - 1
+                matchingWallpaperRepository.findById(matchingId)?.let { matching ->
+                    return matching.toAppWallpaper(partIndex)
+                }
+            }
+        }
+        if (wallpaperId.startsWith("spatial_")) {
+            val spatialId = wallpaperId.removePrefix("spatial_")
+            spatialWallpaperRepository.findById(spatialId)?.let { spatial ->
+                return spatial.toAppWallpaper()
+            }
+        }
         return container.staticCatalogRepository.findWallpaperById(wallpaperId)
     }
 
@@ -511,6 +820,118 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _rawState.update { it.copy(selectedTab = HomeTab.ARTWORKS, isLiveTab = false) }
             }
             toggleStaticCategory(cleanCat)
+        }
+    }
+
+    /**
+     * Triggered when the user selects any category inside KuroSideDrawer.
+     * Routes directly to Artworks or Live filtered by that category (or unified search fallback).
+     */
+    fun selectSidebarCategory(categoryName: String) {
+        searchDebounceJob?.cancel()
+        searchSuggestionJob?.cancel()
+        val clean = categoryName.trim()
+        if (clean.isEmpty() || clean.equals("All", ignoreCase = true)) {
+            _rawState.update {
+                it.copy(
+                    selectedTab = HomeTab.ARTWORKS,
+                    isLiveTab = false,
+                    selectedPopularSeriesKey = null,
+                )
+            }
+            clearStaticFilters()
+            return
+        }
+
+        val hasStaticMatches = staticCatalogFacets.value.dynamicCategories.any {
+            it.name.equals(clean, ignoreCase = true) && it.count > 0
+        }
+        val hasLiveMatches = liveWallpaperRepository.catalogFacets.value.categories.any {
+            it.label.equals(clean, ignoreCase = true) && it.count > 0
+        }
+
+        when {
+            hasStaticMatches -> {
+                _rawState.update { state ->
+                    val nextStatic = StaticFilterState(selectedCategory = clean)
+                    val scopeKey = buildStaticTagScopeKey(nextStatic.selectedCategory, state.filter)
+                    val cachedVerified = verifiedStaticTagsByScope[scopeKey]?.values?.toList().orEmpty()
+                    state.copy(
+                        selectedTab = HomeTab.ARTWORKS,
+                        isLiveTab = false,
+                        selectedPopularSeriesKey = null,
+                        staticFilter = nextStatic,
+                        liveFilter = LiveFilterState(),
+                        isActiveColorSearch = false,
+                        verifiedStaticTags = cachedVerified,
+                        activeQuery = nextStatic.toQueryKey(WallpaperRepository.HOME_TRENDING_KEY),
+                        searchInput = "",
+                        searchSuggestions = emptyList(),
+                        scrollToTopSignal = state.scrollToTopSignal + 1,
+                    )
+                }
+                loadFeed(forceRefresh = false)
+            }
+
+            hasLiveMatches -> {
+                _rawState.update { state ->
+                    val nextLive = LiveFilterState(selectedCategory = clean)
+                    state.copy(
+                        selectedTab = HomeTab.LIVE,
+                        isLiveTab = true,
+                        selectedPopularSeriesKey = null,
+                        liveFilter = nextLive,
+                        staticFilter = StaticFilterState(),
+                        isActiveColorSearch = false,
+                        activeQuery = clean,
+                        searchInput = "",
+                        searchSuggestions = emptyList(),
+                        scrollToTopSignal = state.scrollToTopSignal + 1,
+                    )
+                }
+                loadFeed(forceRefresh = false)
+            }
+
+            else -> {
+                searchFromSearchScreen(
+                    query = clean,
+                    isColorSearch = false,
+                    preferLive = false,
+                    facetType = FacetType.CATEGORY,
+                )
+            }
+        }
+    }
+
+    /**
+     * Triggered when the user taps a chip in CollectionScreen ("Popular tags & series").
+     */
+    fun searchFromCollectionChip(query: String, isTag: Boolean) {
+        val clean = query.trim().removePrefix("#").trim()
+        if (clean.isEmpty()) return
+        searchFromSearchScreen(
+            query = if (isTag) "#$clean" else clean,
+            isColorSearch = false,
+            preferLive = false,
+            facetType = if (isTag) FacetType.TAG else FacetType.SERIES,
+        )
+    }
+
+    /**
+     * Ensures CollectionScreen sections (Live, Matching, Static) have cached data ready.
+     * Fast-returns synchronously when data is already in memory to keep tab switches instant.
+     */
+    fun ensureCollectionDataLoaded() {
+        val needsMatching = !matchingWallpaperRepository.hasItemsInMemory
+        val needsLive = collectionLiveWallpapers.value.isEmpty() && !liveWallpaperRepository.hasCatalogInMemory
+        if (!needsMatching && !needsLive) return
+        viewModelScope.launch {
+            if (needsMatching) {
+                matchingWallpaperRepository.loadMatchingWallpapers(forceRefresh = false)
+            }
+            if (needsLive) {
+                repository.warmupLiveCatalog()
+            }
         }
     }
 
@@ -654,7 +1075,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
-            HomeTab.DISCOVER, HomeTab.ARTWORKS, HomeTab.RATING -> {
+            HomeTab.RATING -> {
+                searchDebounceJob = viewModelScope.launch {
+                    delay(120L)
+                    val snapshot = _rawState.value
+                    if (snapshot.selectedTab != HomeTab.RATING) return@launch
+                    val filtered = withContext(Dispatchers.Default) {
+                        ratingWallpaperRepository.searchRatingWallpapers(cleaned)
+                    }
+                    _rawState.update { state ->
+                        if (state.selectedTab != HomeTab.RATING) return@update state
+                        state.copy(
+                            ratingItems = filtered,
+                            scrollToTopSignal = state.scrollToTopSignal + 1,
+                        )
+                    }
+                }
+                return
+            }
+
+            HomeTab.DISCOVER, HomeTab.ARTWORKS -> {
                 if (targetQuery != WallpaperRepository.HOME_TRENDING_KEY && cleaned.length < 2) {
                     return
                 }
@@ -673,7 +1113,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
-            HomeTab.PARALLAX, HomeTab.MATCHING -> return
+            HomeTab.MATCHING -> {
+                searchDebounceJob = viewModelScope.launch {
+                    delay(120L)
+                    val snapshot = _rawState.value
+                    if (snapshot.selectedTab != HomeTab.MATCHING) return@launch
+                    val filtered = withContext(Dispatchers.Default) {
+                        matchingWallpaperRepository.searchMatchingWallpapers(
+                            rawQuery = cleaned,
+                            filterTab = snapshot.matchingFilterTab,
+                        )
+                    }
+                    _rawState.update { state ->
+                        if (state.selectedTab != HomeTab.MATCHING) return@update state
+                        state.copy(
+                            matchingWallpapers = filtered,
+                            scrollToTopSignal = state.scrollToTopSignal + 1,
+                        )
+                    }
+                }
+                return
+            }
+
+            HomeTab.SPATIAL_3D -> {
+                searchDebounceJob = viewModelScope.launch {
+                    delay(120L)
+                    val snapshot = _rawState.value
+                    if (snapshot.selectedTab != HomeTab.SPATIAL_3D) return@launch
+                    val filtered = withContext(Dispatchers.Default) {
+                        spatialWallpaperRepository.searchSpatialWallpapers(cleaned)
+                    }
+                    _rawState.update { state ->
+                        if (state.selectedTab != HomeTab.SPATIAL_3D) return@update state
+                        state.copy(
+                            spatialWallpapers = filtered,
+                            scrollToTopSignal = state.scrollToTopSignal + 1,
+                        )
+                    }
+                }
+                return
+            }
         }
     }
 
@@ -735,7 +1214,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
-            HomeTab.DISCOVER, HomeTab.ARTWORKS, HomeTab.RATING -> {
+            HomeTab.RATING -> {
+                val updatedInput = when {
+                    cleaned.isEmpty() -> ""
+                    queryOverride != null -> raw
+                    else -> currentState.searchInput
+                }
+                _rawState.update { state ->
+                    state.copy(
+                        searchInput = updatedInput,
+                        searchSuggestions = emptyList(),
+                    )
+                }
+                viewModelScope.launch {
+                    val filtered = withContext(Dispatchers.Default) {
+                        ratingWallpaperRepository.searchRatingWallpapers(cleaned)
+                    }
+                    _rawState.update { state ->
+                        if (state.selectedTab != HomeTab.RATING) return@update state
+                        state.copy(
+                            ratingItems = filtered,
+                            scrollToTopSignal = state.scrollToTopSignal + 1,
+                        )
+                    }
+                }
+                return
+            }
+
+            HomeTab.DISCOVER, HomeTab.ARTWORKS -> {
                 val updatedInput = when {
                     cleaned.isEmpty() -> ""
                     queryOverride != null -> raw
@@ -784,8 +1290,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
-            HomeTab.PARALLAX, HomeTab.MATCHING -> {
-                _rawState.update { it.copy(searchSuggestions = emptyList()) }
+            HomeTab.MATCHING -> {
+                val updatedInput = when {
+                    cleaned.isEmpty() -> ""
+                    queryOverride != null -> raw
+                    else -> currentState.searchInput
+                }
+                _rawState.update { state ->
+                    state.copy(
+                        searchInput = updatedInput,
+                        searchSuggestions = emptyList(),
+                    )
+                }
+                viewModelScope.launch {
+                    val filtered = withContext(Dispatchers.Default) {
+                        matchingWallpaperRepository.searchMatchingWallpapers(
+                            rawQuery = cleaned,
+                            filterTab = _rawState.value.matchingFilterTab,
+                        )
+                    }
+                    _rawState.update { state ->
+                        if (state.selectedTab != HomeTab.MATCHING) return@update state
+                        state.copy(
+                            matchingWallpapers = filtered,
+                            scrollToTopSignal = state.scrollToTopSignal + 1,
+                        )
+                    }
+                }
+                return
+            }
+
+            HomeTab.SPATIAL_3D -> {
+                val updatedInput = when {
+                    cleaned.isEmpty() -> ""
+                    queryOverride != null -> raw
+                    else -> currentState.searchInput
+                }
+                _rawState.update { state ->
+                    state.copy(
+                        searchInput = updatedInput,
+                        searchSuggestions = emptyList(),
+                    )
+                }
+                viewModelScope.launch {
+                    val filtered = withContext(Dispatchers.Default) {
+                        spatialWallpaperRepository.searchSpatialWallpapers(cleaned)
+                    }
+                    _rawState.update { state ->
+                        if (state.selectedTab != HomeTab.SPATIAL_3D) return@update state
+                        state.copy(
+                            spatialWallpapers = filtered,
+                            scrollToTopSignal = state.scrollToTopSignal + 1,
+                        )
+                    }
+                }
                 return
             }
         }
@@ -835,7 +1393,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
-            HomeTab.DISCOVER, HomeTab.ARTWORKS, HomeTab.RATING -> {
+            HomeTab.RATING -> {
+                _rawState.update { state ->
+                    state.copy(
+                        searchInput = suggestion.label,
+                        searchSuggestions = emptyList(),
+                    )
+                }
+                viewModelScope.launch {
+                    val filtered = withContext(Dispatchers.Default) {
+                        ratingWallpaperRepository.searchRatingWallpapers(suggestion.query)
+                    }
+                    _rawState.update { state ->
+                        if (state.selectedTab != HomeTab.RATING) return@update state
+                        state.copy(
+                            ratingItems = filtered,
+                            scrollToTopSignal = state.scrollToTopSignal + 1,
+                        )
+                    }
+                }
+                return
+            }
+
+            HomeTab.DISCOVER, HomeTab.ARTWORKS -> {
                 _rawState.update { state ->
                     state.copy(
                         searchInput = suggestion.label,
@@ -886,8 +1466,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
-            HomeTab.PARALLAX, HomeTab.MATCHING -> {
-                _rawState.update { it.copy(searchSuggestions = emptyList()) }
+            HomeTab.MATCHING -> {
+                _rawState.update { state ->
+                    state.copy(
+                        searchInput = suggestion.label,
+                        searchSuggestions = emptyList(),
+                    )
+                }
+                viewModelScope.launch {
+                    val filtered = withContext(Dispatchers.Default) {
+                        matchingWallpaperRepository.searchMatchingWallpapers(
+                            rawQuery = suggestion.query,
+                            filterTab = _rawState.value.matchingFilterTab,
+                        )
+                    }
+                    _rawState.update { state ->
+                        if (state.selectedTab != HomeTab.MATCHING) return@update state
+                        state.copy(
+                            matchingWallpapers = filtered,
+                            scrollToTopSignal = state.scrollToTopSignal + 1,
+                        )
+                    }
+                }
+                return
+            }
+
+            HomeTab.SPATIAL_3D -> {
+                _rawState.update { state ->
+                    state.copy(
+                        searchInput = suggestion.label,
+                        searchSuggestions = emptyList(),
+                    )
+                }
+                viewModelScope.launch {
+                    val filtered = withContext(Dispatchers.Default) {
+                        spatialWallpaperRepository.searchSpatialWallpapers(suggestion.query)
+                    }
+                    _rawState.update { state ->
+                        if (state.selectedTab != HomeTab.SPATIAL_3D) return@update state
+                        state.copy(
+                            spatialWallpapers = filtered,
+                            scrollToTopSignal = state.scrollToTopSignal + 1,
+                        )
+                    }
+                }
                 return
             }
         }
@@ -919,6 +1541,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (state.selectedTab != HomeTab.AI_ART) return@update state
             state.copy(
                 activeQuery = cleaned,
+                aiArtItems = results,
                 feedStatus = if (results.isNotEmpty()) {
                     FeedStatus.Success(results)
                 } else {
@@ -971,7 +1594,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _rankedSearchResults.value = results
         _rawState.update { state ->
             if (state.selectedTab != expectedTab) return@update state
-            state.copy(
+            state.withTabItems(expectedTab, results).copy(
                 staticFilter = synced.staticFilter,
                 isActiveColorSearch = false,
                 activeQuery = synced.activeQueryForStatic,
@@ -1274,6 +1897,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     activeQuery = WallpaperRepository.HOME_TRENDING_KEY,
                     searchInput = "",
                     searchSuggestions = emptyList(),
+                    artworksItems = instantPage.items,
                     feedStatus = FeedStatus.Success(instantPage.items),
                     currentPage = 1,
                     hasMore = 1 < instantPage.pageCount,
@@ -1333,7 +1957,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isLoadingMore = false,
                     hasMore = false,
                     bannerMessage = null,
-                    scrollToTopSignal = state.scrollToTopSignal + 1,
                 )
             }
             if (!doubleWallpaperRepository.hasItemsInMemory) {
@@ -1344,7 +1967,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        // Coming-soon placeholder tabs (Parallax, Matching): instant switch, no feed fetch.
+        // Matching Wallpapers tab: dedicated showcase feed managed by MatchingWallpaperRepository.
+        if (tab == HomeTab.MATCHING) {
+            feedJob?.cancel()
+            loadMoreJob?.cancel()
+            _rawState.update { state ->
+                val activeMatchingItems = matchingWallpaperRepository.getItemsForFilter(state.matchingFilterTab)
+                state.copy(
+                    selectedTab = tab,
+                    isLiveTab = false,
+                    matchingWallpapers = activeMatchingItems,
+                    searchInput = "",
+                    searchSuggestions = emptyList(),
+                    activeQuery = WallpaperRepository.HOME_TRENDING_KEY,
+                    staticFilter = StaticFilterState(),
+                    liveFilter = LiveFilterState(),
+                    isActiveColorSearch = false,
+                    isRefreshing = false,
+                    isLoadingMore = false,
+                    hasMore = false,
+                    bannerMessage = null,
+                )
+            }
+            if (!matchingWallpaperRepository.hasItemsInMemory) {
+                viewModelScope.launch {
+                    matchingWallpaperRepository.loadMatchingWallpapers(forceRefresh = false)
+                }
+            }
+            return
+        }
+
+        // 3D Spatial Wallpapers tab: dedicated 3D grid managed by SpatialWallpaperRepository.
+        if (tab == HomeTab.SPATIAL_3D) {
+            feedJob?.cancel()
+            loadMoreJob?.cancel()
+            _rawState.update { state ->
+                val activeSpatialItems = spatialWallpaperRepository.items.value
+                state.copy(
+                    selectedTab = tab,
+                    isLiveTab = false,
+                    spatialWallpapers = activeSpatialItems,
+                    searchInput = "",
+                    searchSuggestions = emptyList(),
+                    activeQuery = WallpaperRepository.HOME_TRENDING_KEY,
+                    staticFilter = StaticFilterState(),
+                    liveFilter = LiveFilterState(),
+                    isActiveColorSearch = false,
+                    isRefreshing = false,
+                    isLoadingMore = false,
+                    hasMore = false,
+                    bannerMessage = null,
+                )
+            }
+            if (!spatialWallpaperRepository.hasItemsInMemory) {
+                viewModelScope.launch {
+                    spatialWallpaperRepository.loadSpatialWallpapers(forceRefresh = false)
+                }
+            }
+            return
+        }
+
+        // Coming-soon placeholder tab (if any): instant switch, no feed fetch.
         if (tab.isComingSoonPlaceholder) {
             feedJob?.cancel()
             loadMoreJob?.cancel()
@@ -1362,14 +2045,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isLoadingMore = false,
                     hasMore = false,
                     bannerMessage = null,
-                    scrollToTopSignal = state.scrollToTopSignal + 1,
                 )
             }
             return
         }
 
-        // Instant 0ms RAM switch for AI Art and Rating tabs (precomputed in StaticCatalogRepository).
-        if (tab == HomeTab.AI_ART || tab == HomeTab.RATING) {
+        // Rating Wallpapers tab: dedicated Hot/Rating CDN feed managed by RatingWallpaperRepository.
+        if (tab == HomeTab.RATING) {
+            feedJob?.cancel()
+            loadMoreJob?.cancel()
+            _rawState.update { state ->
+                val activeRatingItems = ratingWallpaperRepository.getCachedWallpapers()
+                    .ifEmpty { state.ratingItems }
+                state.copy(
+                    selectedTab = tab,
+                    isLiveTab = false,
+                    ratingItems = activeRatingItems,
+                    searchInput = "",
+                    searchSuggestions = emptyList(),
+                    activeQuery = WallpaperRepository.HOME_TRENDING_KEY,
+                    staticFilter = StaticFilterState(),
+                    liveFilter = LiveFilterState(),
+                    isActiveColorSearch = false,
+                    isRefreshing = false,
+                    isLoadingMore = false,
+                    hasMore = false,
+                    bannerMessage = null,
+                )
+            }
+            if (!ratingWallpaperRepository.hasItemsInMemory) {
+                viewModelScope.launch {
+                    ratingWallpaperRepository.getRatingWallpapers(forceRefresh = false)
+                }
+            }
+            return
+        }
+
+        // Instant 0ms RAM switch for AI Art tab (precomputed in StaticCatalogRepository).
+        if (tab == HomeTab.AI_ART) {
             val instantPage = if (container.staticCatalogRepository.hasCatalogInMemory) {
                 container.staticCatalogRepository.getInstantTabPageSnapshot(
                     tab = tab,
@@ -1382,7 +2095,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 feedJob?.cancel()
                 loadMoreJob?.cancel()
                 _rawState.update { state ->
-                    state.copy(
+                    val existing = state.itemsForGridTab(tab)
+                    val preservedItems = if (existing.size >= instantPage.items.size && existing.isNotEmpty()) {
+                        existing
+                    } else {
+                        instantPage.items
+                    }
+                    val pageSize = instantPage.items.size.coerceAtLeast(1)
+                    val restoredPage = ((preservedItems.size + pageSize - 1) / pageSize).coerceAtLeast(1)
+                    state.withTabItems(tab, preservedItems).copy(
                         selectedTab = tab,
                         isLiveTab = false,
                         searchInput = "",
@@ -1391,13 +2112,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         staticFilter = StaticFilterState(),
                         liveFilter = LiveFilterState(),
                         isActiveColorSearch = false,
-                        feedStatus = FeedStatus.Success(instantPage.items),
-                        currentPage = 1,
-                        hasMore = 1 < instantPage.pageCount,
+                        feedStatus = FeedStatus.Success(preservedItems),
+                        currentPage = restoredPage,
+                        hasMore = restoredPage < instantPage.pageCount,
                         isRefreshing = false,
                         isLoadingMore = false,
                         bannerMessage = null,
-                        scrollToTopSignal = state.scrollToTopSignal + 1,
                     )
                 }
                 return
@@ -1413,7 +2133,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     liveFilter = LiveFilterState(),
                     isActiveColorSearch = false,
                     bannerMessage = null,
-                    scrollToTopSignal = state.scrollToTopSignal + 1,
                 )
             }
             loadFeed(forceRefresh = false)
@@ -1437,6 +2156,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 if (liveSnapshot != null) {
                     handledInstantlyFromRam = true
+                    val existingLive = state.liveItems
+                    val preservedLive = if (existingLive.size >= liveSnapshot.items.size && existingLive.isNotEmpty()) {
+                        existingLive
+                    } else {
+                        liveSnapshot.items
+                    }
+                    val pageSize = com.example.data.repository.LiveWallpaperRepository.DEFAULT_PAGE_SIZE.coerceAtLeast(1)
+                    val restoredPage = ((preservedLive.size + pageSize - 1) / pageSize).coerceAtLeast(1)
                     return@update state.copy(
                         selectedTab = tab,
                         isLiveTab = true,
@@ -1446,14 +2173,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         activeQuery = WallpaperRepository.HOME_TRENDING_KEY,
                         searchInput = "",
                         searchSuggestions = emptyList(),
-                        feedStatus = FeedStatus.Success(liveSnapshot.items),
+                        liveItems = preservedLive,
+                        feedStatus = FeedStatus.Success(preservedLive),
                         liveTotalCount = liveSnapshot.totalCount,
-                        currentPage = 1,
-                        hasMore = liveSnapshot.hasMore,
+                        currentPage = restoredPage,
+                        hasMore = preservedLive.size < liveSnapshot.totalCount || liveSnapshot.hasMore,
                         isRefreshing = false,
                         isLoadingMore = false,
                         bannerMessage = null,
-                        scrollToTopSignal = state.scrollToTopSignal + 1,
                     )
                 }
             }
@@ -1467,7 +2194,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 if (instantStaticPage != null) {
                     handledInstantlyFromRam = true
-                    return@update state.copy(
+                    val displayItems = mixDiscoverFeedIfApplicable(
+                        tab = tab,
+                        baseItems = instantStaticPage.items,
+                        page = 1,
+                        activeQuery = WallpaperRepository.HOME_TRENDING_KEY,
+                        staticFilter = cleanStaticFilter,
+                        filter = state.filter,
+                    )
+                    val existing = state.itemsForGridTab(tab)
+                    val preservedItems = if (existing.size >= displayItems.size && existing.isNotEmpty()) {
+                        existing
+                    } else {
+                        displayItems
+                    }
+                    val pageSize = displayItems.size.coerceAtLeast(1)
+                    val restoredPage = ((preservedItems.size + pageSize - 1) / pageSize).coerceAtLeast(1)
+                    return@update state.withTabItems(tab, preservedItems).copy(
                         selectedTab = tab,
                         isLiveTab = false,
                         liveFilter = cleanLiveFilter,
@@ -1477,13 +2220,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         activeQuery = WallpaperRepository.HOME_TRENDING_KEY,
                         searchInput = "",
                         searchSuggestions = emptyList(),
-                        feedStatus = FeedStatus.Success(instantStaticPage.items),
-                        currentPage = 1,
-                        hasMore = 1 < instantStaticPage.pageCount,
+                        feedStatus = FeedStatus.Success(preservedItems),
+                        currentPage = restoredPage,
+                        hasMore = restoredPage < instantStaticPage.pageCount,
                         isRefreshing = false,
                         isLoadingMore = false,
                         bannerMessage = null,
-                        scrollToTopSignal = state.scrollToTopSignal + 1,
                     )
                 }
             }
@@ -1499,7 +2241,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 searchInput = "",
                 searchSuggestions = emptyList(),
                 bannerMessage = null,
-                scrollToTopSignal = state.scrollToTopSignal + 1,
             )
         }
         if (handledInstantlyFromRam) {
@@ -1518,11 +2259,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (cleaned.isEmpty()) return emptyList()
         return when (selectedTab) {
             HomeTab.DOUBLE -> doubleWallpaperRepository.getSearchSuggestions(rawInput, limit = 8)
+            HomeTab.MATCHING -> matchingWallpaperRepository.getSearchSuggestions(rawInput, limit = 8)
             HomeTab.LIVE -> liveWallpaperRepository.getSearchSuggestions(rawInput, limit = 8)
             HomeTab.AI_ART -> container.staticCatalogRepository.getAiArtSearchSuggestions(rawInput, limit = 8)
-            HomeTab.DISCOVER, HomeTab.ARTWORKS, HomeTab.RATING ->
+            HomeTab.RATING -> ratingWallpaperRepository.getSearchSuggestions(rawInput, limit = 8)
+            HomeTab.DISCOVER, HomeTab.ARTWORKS ->
                 container.staticCatalogRepository.getSearchSuggestions(rawInput, limit = 8)
-            HomeTab.PARALLAX, HomeTab.MATCHING -> emptyList()
+            HomeTab.SPATIAL_3D -> spatialWallpaperRepository.getSearchSuggestions(rawInput, limit = 8)
         }
     }
 
@@ -1568,6 +2311,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
+        if (current.selectedTab == HomeTab.MATCHING) {
+            viewModelScope.launch {
+                matchingWallpaperRepository.loadMatchingWallpapers(forceRefresh = true)
+            }
+            return
+        }
+        if (current.selectedTab == HomeTab.SPATIAL_3D) {
+            viewModelScope.launch {
+                spatialWallpaperRepository.loadSpatialWallpapers(forceRefresh = true)
+            }
+            return
+        }
+        if (current.selectedTab == HomeTab.RATING) {
+            _rawState.update { it.copy(isRefreshing = true, bannerMessage = null) }
+            viewModelScope.launch {
+                try {
+                    val refreshed = ratingWallpaperRepository.getRatingWallpapers(forceRefresh = true)
+                    val repoErr = ratingWallpaperRepository.errorMessage.value
+                    _rawState.update { state ->
+                        val activeItems = if (state.selectedTab == HomeTab.RATING && state.searchInput.isNotBlank()) {
+                            ratingWallpaperRepository.searchRatingWallpapers(state.searchInput)
+                        } else {
+                            refreshed
+                        }
+                        state.copy(
+                            ratingItems = activeItems,
+                            isRefreshing = false,
+                        )
+                    }
+                    if (!repoErr.isNullOrBlank() && refreshed.isNotEmpty()) {
+                        _events.emit(UiEvent.ShowMessage(UserFacingErrorMapper.sanitizeMessage(repoErr)))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _rawState.update { it.copy(isRefreshing = false) }
+                    _events.emit(
+                        UiEvent.ShowMessage(
+                            UserFacingErrorMapper.mapThrowable(e, "MainViewModel", "refreshRatingFeed"),
+                        ),
+                    )
+                }
+            }
+            return
+        }
         val isLive = current.isLiveTab
         if (isLive) {
             liveWallpaperRepository.rotateContentAndTags()
@@ -1586,7 +2374,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadMore() {
         val current = _rawState.value
-        if (current.selectedTab == HomeTab.DOUBLE || current.selectedTab.isComingSoonPlaceholder) return
+        if (current.selectedTab == HomeTab.DOUBLE ||
+            current.selectedTab == HomeTab.MATCHING ||
+            current.selectedTab == HomeTab.SPATIAL_3D ||
+            current.selectedTab == HomeTab.RATING ||
+            current.selectedTab.isComingSoonPlaceholder
+        ) return
         if (current.isLoadingMore || !current.hasMore || current.feedStatus !is FeedStatus.Success) return
         val nextPage = current.currentPage + 1
         val expectedTab = current.selectedTab
@@ -1622,6 +2415,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val merged = (existing + pageResult.items).distinctBy { it.id }
                         val addedNewItems = merged.size > existing.size
                         state.copy(
+                            artworksItems = if (merged.isNotEmpty()) merged else state.artworksItems,
                             feedStatus = if (merged.isNotEmpty()) FeedStatus.Success(merged) else state.feedStatus,
                             currentPage = if (addedNewItems) nextPage else state.currentPage,
                             hasMore = (nextPage < pageResult.pageCount) && addedNewItems,
@@ -1631,20 +2425,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
-                if (expectedTab == HomeTab.AI_ART || expectedTab == HomeTab.RATING) {
-                    val pageResult = if (expectedTab == HomeTab.AI_ART) {
-                        container.staticCatalogRepository.getAiArtPage(
-                            filter = expectedFilter,
-                            page = nextPage,
-                            forceRefresh = false,
-                        )
-                    } else {
-                        container.staticCatalogRepository.getRatingPage(
-                            filter = expectedFilter,
-                            page = nextPage,
-                            forceRefresh = false,
-                        )
-                    }
+                if (expectedTab == HomeTab.AI_ART) {
+                    val pageResult = container.staticCatalogRepository.getAiArtPage(
+                        filter = expectedFilter,
+                        page = nextPage,
+                        forceRefresh = false,
+                    )
                     _rawState.update { state ->
                         if (state.selectedTab != expectedTab || state.filter != expectedFilter) {
                             return@update state.copy(isLoadingMore = false)
@@ -1652,7 +2438,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val existing = (state.feedStatus as? FeedStatus.Success)?.items.orEmpty()
                         val merged = (existing + pageResult.items).distinctBy { it.id }
                         val addedNewItems = merged.size > existing.size
-                        state.copy(
+                        state.withTabItems(expectedTab, if (merged.isNotEmpty()) merged else state.itemsForGridTab(expectedTab)).copy(
                             feedStatus = if (merged.isNotEmpty()) FeedStatus.Success(merged) else state.feedStatus,
                             currentPage = if (addedNewItems) nextPage else state.currentPage,
                             hasMore = (nextPage < pageResult.pageCount) && addedNewItems,
@@ -1685,7 +2471,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         return@update state.copy(isLoadingMore = false)
                     }
                     val existing = (state.feedStatus as? FeedStatus.Success)?.items.orEmpty()
-                    val merged = (existing + result.wallpapers).distinctBy { it.id }
+                    val nextBatch = mixDiscoverFeedIfApplicable(
+                        tab = expectedTab,
+                        baseItems = result.wallpapers,
+                        page = nextPage,
+                        activeQuery = expectedQuery,
+                        staticFilter = expectedStaticFilter,
+                        filter = expectedFilter,
+                    )
+                    val merged = (existing + nextBatch).distinctBy { it.id }
                     val addedNewItems = merged.size > existing.size
                     val updatedBanners = if (!expectedIsLive &&
                         expectedQuery == WallpaperRepository.HOME_TRENDING_KEY &&
@@ -1695,13 +2489,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         state.trendingBanners
                     }
-                    state.copy(
+                    state.withTabItems(expectedTab, if (merged.isNotEmpty()) merged else state.itemsForGridTab(expectedTab)).copy(
                         feedStatus = if (merged.isNotEmpty()) FeedStatus.Success(merged) else state.feedStatus,
                         trendingBanners = updatedBanners,
                         currentPage = if (addedNewItems) nextPage else state.currentPage,
                         hasMore = result.hasMore && addedNewItems,
                         isLoadingMore = false,
-                        bannerMessage = result.warningMessage ?: if (addedNewItems) null else state.bannerMessage,
+                        bannerMessage = result.warningMessage?.let(UserFacingErrorMapper::sanitizeMessage)
+                            ?: if (addedNewItems) null else state.bannerMessage,
                     )
                 }
             } catch (e: CancellationException) {
@@ -1710,7 +2505,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _rawState.update {
                     it.copy(
                         isLoadingMore = false,
-                        bannerMessage = e.message ?: "Unable to load more wallpapers.",
+                        bannerMessage = UserFacingErrorMapper.mapThrowable(e, "MainViewModel", "loadMore"),
                     )
                 }
             } finally {
@@ -1979,11 +2774,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * any uncached category pools are hydrated immediately from Room + bounded parallel fetches.
      */
     fun onSearchScreenEntered() {
-        searchReshuffleJob?.cancel()
-        searchReshuffleJob = viewModelScope.launch(Dispatchers.Default) {
-            reshuffleSearchCategoryCovers()
+        val nowMs = System.currentTimeMillis()
+        val hasAllCovers = _searchCategoryCovers.value.size >= AnimeCatalog.exploreCategories.size
+        // Avoid redundant cover reshuffling during rapid bottom-bar tab switches (<15s)
+        if (!hasAllCovers || (nowMs - lastSearchReshuffleAtMs) > 15_000L) {
+            lastSearchReshuffleAtMs = nowMs
+            searchReshuffleJob?.cancel()
+            searchReshuffleJob = viewModelScope.launch(Dispatchers.Default) {
+                reshuffleSearchCategoryCovers()
+            }
         }
-        warmSearchCategoryCoverPools()
+        if (!hasAllCovers) {
+            warmSearchCategoryCoverPools()
+        }
     }
 
     private fun buildCandidatesForCategory(title: String): Pair<List<CategoryCoverCandidate>, List<CategoryCoverCandidate>> {
@@ -2108,7 +2911,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         loadMoreJob?.cancel()
         feedJob?.cancel()
         feedJob = viewModelScope.launch {
-            // Dedicated upcoming collection tabs (Double, Parallax, Matching):
+            // Dedicated upcoming placeholder tabs (if any):
             // Render cleanly without touching static/live feeds so JSON sources can be attached later.
             if (activeTab.isComingSoonPlaceholder) {
                 _rawState.update { state ->
@@ -2154,7 +2957,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             return@update state
                         }
                         state.copy(
-                            feedStatus = FeedStatus.Error(e.message ?: "Unable to load series wallpapers."),
+                            feedStatus = FeedStatus.Error(
+                                UserFacingErrorMapper.mapThrowable(e, "MainViewModel", "getSeriesPage"),
+                            ),
                             isRefreshing = false,
                             isLoadingMore = false,
                             hasMore = false,
@@ -2167,6 +2972,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         return@update state
                     }
                     state.copy(
+                        artworksItems = pageResult.items,
                         feedStatus = FeedStatus.Success(pageResult.items),
                         bannerMessage = null,
                         isRefreshing = false,
@@ -2178,8 +2984,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            // Dedicated AI Art & Rating static catalog tabs:
-            if (activeTab == HomeTab.AI_ART || activeTab == HomeTab.RATING) {
+            // Dedicated Rating/Hot CDN catalog tab:
+            if (activeTab == HomeTab.RATING) {
+                try {
+                    val items = ratingWallpaperRepository.getRatingWallpapers(forceRefresh = forceRefresh)
+                    _rawState.update { state ->
+                        if (state.selectedTab != HomeTab.RATING) return@update state
+                        val resolved = if (state.searchInput.isNotBlank()) {
+                            ratingWallpaperRepository.searchRatingWallpapers(state.searchInput)
+                        } else {
+                            items
+                        }
+                        state.copy(
+                            ratingItems = resolved,
+                            isRefreshing = false,
+                            isLoadingMore = false,
+                            hasMore = false,
+                            bannerMessage = null,
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _rawState.update { state ->
+                        if (state.selectedTab != HomeTab.RATING) return@update state
+                        state.copy(
+                            isRefreshing = false,
+                            isLoadingMore = false,
+                            hasMore = false,
+                        )
+                    }
+                    _events.emit(
+                        UiEvent.ShowMessage(
+                            UserFacingErrorMapper.mapThrowable(e, "MainViewModel", "loadRatingFeed"),
+                        ),
+                    )
+                }
+                return@launch
+            }
+
+            // Dedicated AI Art static catalog tab:
+            if (activeTab == HomeTab.AI_ART) {
                 if (!container.staticCatalogRepository.hasCatalogInMemory && !forceRefresh) {
                     _rawState.update {
                         it.copy(
@@ -2192,26 +3037,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 val pageResult = try {
-                    if (activeTab == HomeTab.AI_ART) {
-                        container.staticCatalogRepository.getAiArtPage(
-                            filter = current.filter,
-                            page = 1,
-                            forceRefresh = forceRefresh,
-                        )
-                    } else {
-                        container.staticCatalogRepository.getRatingPage(
-                            filter = current.filter,
-                            page = 1,
-                            forceRefresh = forceRefresh,
-                        )
-                    }
+                    container.staticCatalogRepository.getAiArtPage(
+                        filter = current.filter,
+                        page = 1,
+                        forceRefresh = forceRefresh,
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     _rawState.update { state ->
                         if (state.selectedTab != activeTab) return@update state
                         state.copy(
-                            feedStatus = FeedStatus.Error(e.message ?: "Unable to load ${activeTab.label} wallpapers."),
+                            feedStatus = FeedStatus.Error(
+                                UserFacingErrorMapper.mapThrowable(e, "MainViewModel", activeTab.name),
+                            ),
                             isRefreshing = false,
                             isLoadingMore = false,
                             hasMore = false,
@@ -2221,7 +3060,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _rawState.update { state ->
                     if (state.selectedTab != activeTab) return@update state
-                    state.copy(
+                    state.withTabItems(activeTab, pageResult.items).copy(
                         feedStatus = FeedStatus.Success(pageResult.items),
                         bannerMessage = null,
                         isRefreshing = false,
@@ -2248,6 +3087,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (fastSnapshot.items.isNotEmpty()) {
                         _rawState.update { state ->
                             state.copy(
+                                liveItems = fastSnapshot.items,
                                 feedStatus = FeedStatus.Success(fastSnapshot.items),
                                 liveTotalCount = fastSnapshot.totalCount,
                                 bannerMessage = null,
@@ -2274,6 +3114,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 state.copy(
                                     liveFilter = relaxedFilter,
                                     activeQuery = relaxedFilter.displayInputText().ifEmpty { WallpaperRepository.HOME_TRENDING_KEY },
+                                    liveItems = relaxedSnapshot.items,
                                     feedStatus = FeedStatus.Success(relaxedSnapshot.items),
                                     liveTotalCount = relaxedSnapshot.totalCount,
                                     bannerMessage = null,
@@ -2329,8 +3170,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             state.trendingBanners
                         }
-                        state.copy(
-                            feedStatus = FeedStatus.Success(localSnapshot),
+                        val displaySnapshot = mixDiscoverFeedIfApplicable(
+                            tab = current.selectedTab,
+                            baseItems = localSnapshot,
+                            page = 1,
+                            activeQuery = current.activeQuery,
+                            staticFilter = current.staticFilter,
+                            filter = current.filter,
+                        )
+                        state.withTabItems(current.selectedTab, displaySnapshot).copy(
+                            feedStatus = FeedStatus.Success(displaySnapshot),
                             liveTotalCount = cachedLiveTotal ?: state.liveTotalCount,
                             trendingBanners = banners,
                             bannerMessage = null,
@@ -2378,18 +3227,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                runCatching {
-                    Log.e(
-                        "LIVE_DEBUG",
-                        "loadFeed unexpected error (isLive=${current.isLiveTab}, query=${current.activeQuery}): ${e.message}",
-                        e,
-                    )
+                if (BuildConfig.DEBUG) {
+                    runCatching {
+                        Log.e(
+                            "LIVE_DEBUG",
+                            "loadFeed unexpected error (isLive=${current.isLiveTab}, query=${current.activeQuery}): ${e.message}",
+                            e,
+                        )
+                    }
                 }
                 com.example.data.repository.WallpaperFetchResult(
                     wallpapers = emptyList(),
                     isFromCache = false,
                     hasMore = false,
-                    warningMessage = "Unexpected error loading feed (${e.javaClass.simpleName}: ${e.localizedMessage ?: "unknown"}).",
+                    warningMessage = UserFacingErrorMapper.mapThrowable(e, "MainViewModel", "loadFeed"),
                 )
             }
             val resolvedItems = result.wallpapers.ifEmpty { localSnapshot }
@@ -2419,6 +3270,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             state.copy(
                                 liveFilter = relaxedFilter,
                                 activeQuery = relaxedFilter.displayInputText().ifEmpty { WallpaperRepository.HOME_TRENDING_KEY },
+                                liveItems = relaxedSnapshot.items,
                                 feedStatus = FeedStatus.Success(relaxedSnapshot.items),
                                 liveTotalCount = relaxedSnapshot.totalCount,
                                 bannerMessage = null,
@@ -2498,9 +3350,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
+            val displayResolvedItems = mixDiscoverFeedIfApplicable(
+                tab = current.selectedTab,
+                baseItems = resolvedItems,
+                page = 1,
+                activeQuery = current.activeQuery,
+                staticFilter = current.staticFilter,
+                filter = current.filter,
+            )
+
             _rawState.update { state ->
-                val status = if (resolvedItems.isNotEmpty()) {
-                    FeedStatus.Success(resolvedItems)
+                val status = if (displayResolvedItems.isNotEmpty()) {
+                    FeedStatus.Success(displayResolvedItems)
                 } else {
                     val label = if (current.isLiveTab) {
                         current.liveFilter.summaryLabel().ifBlank { "Live Wallpapers" }
@@ -2520,7 +3381,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         "No ${current.filter.resolution.label} wallpapers found for \"$label\"."
                     }
-                    FeedStatus.Error(result.warningMessage ?: emptyReason)
+                    FeedStatus.Error(
+                        result.warningMessage?.let(UserFacingErrorMapper::sanitizeMessage) ?: emptyReason,
+                    )
                 }
                 val banners = if (!current.isLiveTab && resolvedItems.isNotEmpty() &&
                     (state.trendingBanners.isEmpty() || current.activeQuery == WallpaperRepository.HOME_TRENDING_KEY)
@@ -2529,11 +3392,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     state.trendingBanners
                 }
-                state.copy(
+                state.withTabItems(current.selectedTab, displayResolvedItems).copy(
                     feedStatus = status,
                     liveTotalCount = if (current.isLiveTab) (result.totalCount ?: resolvedItems.size) else null,
                     trendingBanners = banners,
-                    bannerMessage = if (resolvedItems.isNotEmpty()) result.warningMessage else null,
+                    bannerMessage = if (resolvedItems.isNotEmpty()) {
+                        result.warningMessage?.let(UserFacingErrorMapper::sanitizeMessage)
+                    } else {
+                        null
+                    },
                     isRefreshing = false,
                     currentPage = 1,
                     hasMore = result.hasMore,
@@ -2592,6 +3459,107 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun pickBrightestLiveCoverUrl(items: List<AppWallpaper>): String? {
+        if (items.isEmpty()) return null
+        val brightHints = setOf(
+            "neon", "bright", "light", "colorful", "fire", "sakura", "sky", "sun",
+            "gold", "cyan", "pink", "glow", "cyberpunk", "anime", "magic",
+        )
+        val darkHints = setOf("dark", "amoled", "black", "monochrome", "horror", "shadow")
+        val best = items
+            .filter { it.thumbnailUrl.isNotBlank() || it.imageUrl.isNotBlank() }
+            .maxByOrNull { item ->
+                var score = 0
+                val tokens = (item.tags + item.title.lowercase().split(' ')).map { it.trim().lowercase() }
+                if (tokens.any { t -> brightHints.any { h -> t.contains(h) } }) score += 3
+                if (tokens.any { t -> darkHints.any { h -> t.contains(h) } }) score -= 3
+                score
+            }
+        return best?.let { it.thumbnailUrl.ifBlank { it.imageUrl } }
+    }
+
+    private fun mixDiscoverFeedIfApplicable(
+        tab: HomeTab,
+        baseItems: List<AppWallpaper>,
+        page: Int,
+        activeQuery: String,
+        staticFilter: StaticFilterState,
+        filter: WallpaperFilter,
+    ): List<AppWallpaper> {
+        if (tab != HomeTab.DISCOVER ||
+            baseItems.isEmpty() ||
+            activeQuery != WallpaperRepository.HOME_TRENDING_KEY ||
+            staticFilter.isChipFilterActive
+        ) {
+            return baseItems
+        }
+        val livePool = liveWallpaperRepository
+            .getCachedCatalogSnapshot(LiveFilterState(), page = 1, pageSize = 40)
+            ?.items
+            .orEmpty()
+        val spatialPool = spatialWallpaperRepository.items.value.map { it.toAppWallpaper() }
+        val aiArtPool = container.staticCatalogRepository
+            .getInstantTabPageSnapshot(tab = HomeTab.AI_ART, filter = filter)
+            ?.items
+            .orEmpty()
+        return interleaveDiscoverFeed(
+            artworks = baseItems,
+            liveItems = livePool,
+            spatialItems = spatialPool,
+            aiArtItems = aiArtPool,
+            interval = 5,
+            pageOffset = (page - 1).coerceAtLeast(0),
+        )
+    }
+
+    private suspend fun refreshDefaultDiscoverFeedMix() {
+        val state = _rawState.value
+        if (!container.staticCatalogRepository.hasCatalogInMemory) {
+            return
+        }
+        val firstPage = withContext(Dispatchers.Default) {
+            container.staticCatalogRepository
+                .getCachedPageSnapshot(filter = state.filter, page = 1)
+                .items
+        }
+        if (firstPage.isEmpty()) return
+        val mixed = withContext(Dispatchers.Default) {
+            mixDiscoverFeedIfApplicable(
+                tab = HomeTab.DISCOVER,
+                baseItems = firstPage,
+                page = 1,
+                activeQuery = WallpaperRepository.HOME_TRENDING_KEY,
+                staticFilter = StaticFilterState(),
+                filter = state.filter,
+            )
+        }
+        _rawState.update { current ->
+            val isDefaultDiscoverActive = current.selectedTab == HomeTab.DISCOVER &&
+                !current.isLiveTab &&
+                !current.staticFilter.isChipFilterActive &&
+                current.activeQuery == WallpaperRepository.HOME_TRENDING_KEY &&
+                current.currentPage == 1
+            val updatedDiscover = if (current.discoverItems.isEmpty() ||
+                (current.activeQuery == WallpaperRepository.HOME_TRENDING_KEY && !current.staticFilter.isChipFilterActive)
+            ) {
+                mixed
+            } else {
+                current.discoverItems
+            }
+            if (!isDefaultDiscoverActive) {
+                return@update current.copy(discoverItems = updatedDiscover)
+            }
+            val existingIds = (current.feedStatus as? FeedStatus.Success)?.items?.map { it.id }
+            if (existingIds == mixed.map { it.id } && current.discoverItems.map { it.id } == updatedDiscover.map { it.id }) {
+                return@update current
+            }
+            current.copy(
+                discoverItems = updatedDiscover,
+                feedStatus = FeedStatus.Success(mixed),
+            )
+        }
+    }
+
     fun toggleFavorite(wallpaper: AppWallpaper) {
         viewModelScope.launch {
             val nowFav = repository.toggleFavorite(wallpaper)
@@ -2603,6 +3571,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun isWifiConnected(): Boolean {
+        val cm = getApplication<Application>()
+            .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val activeNetwork = cm.activeNetwork ?: return false
+        val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
+        return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
+    private fun isBlockedByWifiOnly(): Boolean {
+        if (!settings.value.wifiOnlyDownloads) return false
+        if (isWifiConnected()) return false
+        viewModelScope.launch {
+            _events.emit(
+                UiEvent.ShowMessage(
+                    "Wi-Fi only downloads enabled. Connect to Wi-Fi or turn this off in Settings.",
+                ),
+            )
+        }
+        return true
+    }
+
     fun setStaticWallpaper(
         wallpaper: AppWallpaper,
         target: WallpaperTarget,
@@ -2611,6 +3601,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         brightness: Float = 1.0f,
     ) {
         if (_rawState.value.isProcessingAction) return
+        if (isBlockedByWifiOnly()) return
+
+        if (!settings.value.useKuroDirectInstaller) {
+            val imageUrl = wallpaper.imageUrl.ifBlank { wallpaper.thumbnailUrl }
+            if (imageUrl.isBlank()) return
+            viewModelScope.launch {
+                _rawState.update {
+                    it.copy(
+                        isProcessingAction = true,
+                        liveDownloadProgress = null,
+                        processingLabel = "Preparing system wallpaper chooser…",
+                        appliedSuccessTarget = null,
+                    )
+                }
+                val fileResult = mediaDownloadManager.downloadImageToShareCache(
+                    imageUrl = imageUrl,
+                    filePrefix = "attach_${wallpaper.id}",
+                )
+                _rawState.update {
+                    it.copy(
+                        isProcessingAction = false,
+                        liveDownloadProgress = null,
+                        processingLabel = null,
+                    )
+                }
+                fileResult.fold(
+                    onSuccess = { file ->
+                        _events.emit(
+                            UiEvent.LaunchSystemWallpaperAttach(
+                                file = file,
+                                title = wallpaper.title,
+                            ),
+                        )
+                    },
+                    onFailure = { err ->
+                        _events.emit(
+                            UiEvent.ShowMessage(
+                                UserFacingErrorMapper.mapThrowable(err, "MainViewModel", "systemInstaller"),
+                            ),
+                        )
+                    },
+                )
+            }
+            return
+        }
+
         val matrixValues = if (isIdentityWallpaperColorTransform(filter, brightness)) {
             null
         } else {
@@ -2654,7 +3690,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 onFailure = { err ->
                     _events.emit(
-                        UiEvent.ShowMessage(err.message ?: "Could not apply wallpaper. Please try again."),
+                        UiEvent.ShowMessage(
+                            UserFacingErrorMapper.mapThrowable(err, "MainViewModel", "setStaticWallpaper"),
+                        ),
                     )
                 },
             )
@@ -2668,6 +3706,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         cropToPortrait: Boolean = false,
     ) {
         if (_rawState.value.isProcessingAction) return
+        if (isBlockedByWifiOnly()) return
         val matrixValues = if (isIdentityWallpaperColorTransform(filter, brightness)) {
             null
         } else {
@@ -2715,7 +3754,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 onFailure = { err ->
                     _events.emit(
-                        UiEvent.ShowMessage(err.message ?: "Could not save wallpaper to Gallery."),
+                        UiEvent.ShowMessage(
+                            UserFacingErrorMapper.mapThrowable(err, "MainViewModel", "downloadFilteredWallpaper"),
+                        ),
                     )
                 },
             )
@@ -2765,6 +3806,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun applyDoubleWallpaper(item: DoubleWallpaperItem) {
         if (_rawState.value.isProcessingAction) return
+        if (isBlockedByWifiOnly()) return
         _rawState.update {
             it.copy(
                 isProcessingAction = true,
@@ -2808,7 +3850,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     _events.emit(
-                        UiEvent.ShowMessage(err.localizedMessage ?: "Failed to apply double wallpaper."),
+                        UiEvent.ShowMessage(
+                            UserFacingErrorMapper.mapThrowable(err, "MainViewModel", "applyDoubleWallpaper"),
+                        ),
                     )
                 },
             )
@@ -2817,6 +3861,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun downloadDoubleWallpaperPair(item: DoubleWallpaperItem) {
         if (_rawState.value.isProcessingAction) return
+        if (isBlockedByWifiOnly()) return
         _rawState.update {
             it.copy(
                 isProcessingAction = true,
@@ -2862,10 +3907,284 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     _events.emit(
-                        UiEvent.ShowMessage(err.localizedMessage ?: "Failed to save double wallpaper pair."),
+                        UiEvent.ShowMessage(
+                            UserFacingErrorMapper.mapThrowable(err, "MainViewModel", "downloadDoubleWallpaperPair"),
+                        ),
                     )
                 },
             )
+        }
+    }
+
+    fun selectMatchingFilterTab(tab: MatchingFilterTab) {
+        val currentQuery = _rawState.value.searchInput
+        val activeItems = if (currentQuery.isNotBlank() && _rawState.value.selectedTab == HomeTab.MATCHING) {
+            matchingWallpaperRepository.searchMatchingWallpapers(
+                rawQuery = currentQuery,
+                filterTab = tab,
+            )
+        } else {
+            matchingWallpaperRepository.getItemsForFilter(tab)
+        }
+        _rawState.update { state ->
+            state.copy(
+                matchingFilterTab = tab,
+                matchingWallpapers = activeItems,
+                scrollToTopSignal = state.scrollToTopSignal + 1,
+            )
+        }
+        if (!matchingWallpaperRepository.hasItemsInMemory) {
+            viewModelScope.launch {
+                matchingWallpaperRepository.loadMatchingWallpapers(forceRefresh = false)
+            }
+        }
+    }
+
+    fun selectMatchingWallpaper(item: MatchingWallpaperItem) {
+        _selectedMatchingWallpaper.value = item
+    }
+
+    fun resolveMatchingWallpaper(matchingId: String): MatchingWallpaperItem? {
+        return _selectedMatchingWallpaper.value?.takeIf { it.id == matchingId }
+            ?: matchingWallpaperRepository.findById(matchingId)
+    }
+
+    fun downloadMatchingPartToGallery(item: MatchingWallpaperItem, partIndex: Int) {
+        if (_rawState.value.isProcessingAction) return
+        if (isBlockedByWifiOnly()) return
+        val safeIndex = partIndex.coerceIn(0, (item.parts.size - 1).coerceAtLeast(0))
+        val part = item.parts.getOrNull(safeIndex) ?: return
+        _rawState.update {
+            it.copy(
+                isProcessingAction = true,
+                liveDownloadProgress = null,
+                processingLabel = "Saving ${part.label} to Gallery…",
+                appliedSuccessTarget = null,
+            )
+        }
+        viewModelScope.launch {
+            val result = mediaDownloadManager.saveToGallery(item.toAppWallpaper(safeIndex))
+            result.fold(
+                onSuccess = {
+                    _rawState.update {
+                        it.copy(
+                            isProcessingAction = false,
+                            liveDownloadProgress = null,
+                            processingLabel = null,
+                        )
+                    }
+                    _events.emit(
+                        UiEvent.ShowMessage("Saved ${part.label} to Gallery (Pictures/KuroWall)!"),
+                    )
+                },
+                onFailure = { err ->
+                    _rawState.update {
+                        it.copy(
+                            isProcessingAction = false,
+                            liveDownloadProgress = null,
+                            processingLabel = null,
+                        )
+                    }
+                    _events.emit(
+                        UiEvent.ShowMessage(
+                            UserFacingErrorMapper.mapThrowable(err, "MainViewModel", "downloadMatchingPartToGallery"),
+                        ),
+                    )
+                },
+            )
+        }
+    }
+
+    fun shareMatchingPartToFriend(item: MatchingWallpaperItem, partIndex: Int) {
+        if (_rawState.value.isProcessingAction) return
+        if (isBlockedByWifiOnly()) return
+        val safeIndex = partIndex.coerceIn(0, (item.parts.size - 1).coerceAtLeast(0))
+        val part = item.parts.getOrNull(safeIndex) ?: return
+        val imageUrl = part.fullUrl.ifBlank { part.thumbUrl }
+        if (imageUrl.isBlank()) return
+
+        _rawState.update {
+            it.copy(
+                isProcessingAction = true,
+                liveDownloadProgress = null,
+                processingLabel = "Preparing ${part.label} to share…",
+                appliedSuccessTarget = null,
+            )
+        }
+        viewModelScope.launch {
+            val result = mediaDownloadManager.downloadImageToShareCache(
+                imageUrl = imageUrl,
+                filePrefix = "${item.id}_p${safeIndex + 1}",
+            )
+            result.fold(
+                onSuccess = { file ->
+                    _rawState.update {
+                        it.copy(
+                            isProcessingAction = false,
+                            liveDownloadProgress = null,
+                            processingLabel = null,
+                        )
+                    }
+                    _events.emit(
+                        UiEvent.ShareImageFile(
+                            file = file,
+                            title = item.title,
+                            partLabel = part.label,
+                        ),
+                    )
+                },
+                onFailure = { err ->
+                    _rawState.update {
+                        it.copy(
+                            isProcessingAction = false,
+                            liveDownloadProgress = null,
+                            processingLabel = null,
+                        )
+                    }
+                    _events.emit(
+                        UiEvent.ShowMessage(
+                            UserFacingErrorMapper.mapThrowable(err, "MainViewModel", "shareMatchingPartToFriend"),
+                        ),
+                    )
+                },
+            )
+        }
+    }
+
+    fun selectSpatialWallpaper(item: SpatialWallpaperItem) {
+        _selectedSpatialWallpaper.value = item
+    }
+
+    fun resolveSpatialWallpaper(spatialId: String): SpatialWallpaperItem? {
+        return _selectedSpatialWallpaper.value?.takeIf { it.id == spatialId }
+            ?: spatialWallpaperRepository.findById(spatialId)
+    }
+
+    fun applySpatial3DWallpaper(item: SpatialWallpaperItem) {
+        if (_rawState.value.isProcessingAction) return
+        if (isBlockedByWifiOnly()) return
+        val imageUrl = item.fullUrl.ifBlank { item.thumbUrl }
+        if (imageUrl.isBlank()) return
+
+        _rawState.update {
+            it.copy(
+                isProcessingAction = true,
+                liveDownloadProgress = null,
+                processingLabel = "Preparing 3D Spatial textures…",
+                appliedSuccessTarget = null,
+            )
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val app = getApplication<Application>()
+                    val targetImageFile = SpatialWallpaperStorage.getActiveImageFile(app)
+                    downloadUrlToFile(imageUrl, targetImageFile)
+
+                    val depthUrl = item.depthMapUrl?.takeIf { it.isNotBlank() }
+                    if (depthUrl != null) {
+                        val targetDepthFile = SpatialWallpaperStorage.getActiveDepthFile(app)
+                        runCatching { downloadUrlToFile(depthUrl, targetDepthFile) }
+                            .onFailure { SpatialWallpaperStorage.clearActiveDepthFile(app) }
+                    } else {
+                        SpatialWallpaperStorage.clearActiveDepthFile(app)
+                    }
+                }
+            }
+            result.fold(
+                onSuccess = {
+                    _rawState.update {
+                        it.copy(
+                            isProcessingAction = false,
+                            liveDownloadProgress = null,
+                            processingLabel = null,
+                        )
+                    }
+                    _events.emit(UiEvent.LaunchSpatialLiveWallpaperChooser)
+                },
+                onFailure = { err ->
+                    _rawState.update {
+                        it.copy(
+                            isProcessingAction = false,
+                            liveDownloadProgress = null,
+                            processingLabel = null,
+                        )
+                    }
+                    _events.emit(
+                        UiEvent.ShowMessage(
+                            UserFacingErrorMapper.mapThrowable(err, "MainViewModel", "applySpatial3DWallpaper"),
+                        ),
+                    )
+                },
+            )
+        }
+    }
+
+    fun downloadSpatialWallpaperToGallery(item: SpatialWallpaperItem) {
+        if (_rawState.value.isProcessingAction) return
+        if (isBlockedByWifiOnly()) return
+        _rawState.update {
+            it.copy(
+                isProcessingAction = true,
+                liveDownloadProgress = null,
+                processingLabel = "Saving 3D Spatial wallpaper to Gallery…",
+                appliedSuccessTarget = null,
+            )
+        }
+        viewModelScope.launch {
+            val result = mediaDownloadManager.saveToGallery(item.toAppWallpaper())
+            result.fold(
+                onSuccess = {
+                    _rawState.update {
+                        it.copy(
+                            isProcessingAction = false,
+                            liveDownloadProgress = null,
+                            processingLabel = null,
+                        )
+                    }
+                    _events.emit(
+                        UiEvent.ShowMessage("Saved ${item.title} to Gallery (Pictures/KuroWall)!"),
+                    )
+                },
+                onFailure = { err ->
+                    _rawState.update {
+                        it.copy(
+                            isProcessingAction = false,
+                            liveDownloadProgress = null,
+                            processingLabel = null,
+                        )
+                    }
+                    _events.emit(
+                        UiEvent.ShowMessage(
+                            UserFacingErrorMapper.mapThrowable(err, "MainViewModel", "downloadSpatialWallpaperToGallery"),
+                        ),
+                    )
+                },
+            )
+        }
+    }
+
+    private fun downloadUrlToFile(url: String, destination: File) {
+        destination.parentFile?.mkdirs()
+        val tempFile = File(destination.parentFile, "${destination.name}.tmp")
+        val request = Request.Builder().url(url).get().build()
+        NetworkModule.mediaOkHttpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("HTTP ${response.code} downloading spatial texture")
+            }
+            val body = response.body ?: throw IOException("Empty spatial texture response")
+            body.byteStream().use { input ->
+                tempFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+        }
+        if (destination.exists()) {
+            destination.delete()
+        }
+        if (!tempFile.renameTo(destination)) {
+            tempFile.copyTo(destination, overwrite = true)
+            tempFile.delete()
         }
     }
 
@@ -2877,6 +4196,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_rawState.value.isProcessingAction) return
 
         val alreadyDownloaded = liveWallpaperRepository.isDownloaded(wallpaper.id)
+        if (!alreadyDownloaded && isBlockedByWifiOnly()) return
         _rawState.update {
             it.copy(
                 isProcessingAction = true,
@@ -2931,7 +4251,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     _events.emit(
-                        UiEvent.ShowMessage(err.localizedMessage ?: "Failed to download live wallpaper."),
+                        UiEvent.ShowMessage(
+                            UserFacingErrorMapper.mapThrowable(err, "MainViewModel", "applyLiveWallpaper"),
+                        ),
                     )
                 },
             )
@@ -2965,6 +4287,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setMuteLiveWallpaper(muted: Boolean) {
         viewModelScope.launch {
             settingsStore.setMuteLiveWallpaper(muted)
+        }
+    }
+
+    fun setWifiOnlyDownloads(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setWifiOnlyDownloads(enabled)
+        }
+    }
+
+    fun setUseKuroDirectInstaller(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setUseKuroDirectInstaller(enabled)
+        }
+    }
+
+    fun setPushNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setPushNotificationsEnabled(enabled)
+        }
+    }
+
+    fun notifyNotificationPermissionDenied() {
+        viewModelScope.launch {
+            settingsStore.setPushNotificationsEnabled(false)
+            _events.emit(
+                UiEvent.ShowMessage("Notification permission denied. You can enable it in Android Settings."),
+            )
+        }
+    }
+
+    fun clearAllAppCache() {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val activePath = settings.value.activeLiveWallpaperPath
+                ?: MediaDownloadManager.getActiveLiveVideoFile(app).absolutePath
+            withContext(Dispatchers.IO) {
+                runCatching { app.imageLoader.memoryCache?.clear() }
+                runCatching { app.imageLoader.diskCache?.clear() }
+                runCatching { repository.clearCache() }
+                runCatching { liveWallpaperRepository.clearDownloadedVideos(keepFilePath = activePath) }
+            }
+            _events.emit(UiEvent.ShowMessage("App cache cleared successfully."))
         }
     }
 
@@ -3045,4 +4409,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+}
+
+private data class Quad<A, B, C, D>(
+    val first: A,
+    val second: B,
+    val third: C,
+    val fourth: D,
+)
+
+/**
+ * Interleaves 1 Live, 1 3D Spatial, and 1 AI Art wallpaper into the Discover feed
+ * after every [interval] Artworks items while preventing duplicate IDs.
+ */
+internal fun interleaveDiscoverFeed(
+    artworks: List<AppWallpaper>,
+    liveItems: List<AppWallpaper>,
+    spatialItems: List<AppWallpaper>,
+    aiArtItems: List<AppWallpaper>,
+    interval: Int = 5,
+    pageOffset: Int = 0,
+): List<AppWallpaper> {
+    if (artworks.isEmpty()) return artworks
+    val safeInterval = interval.coerceAtLeast(1)
+    val slotsPerPage = (artworks.size / safeInterval).coerceAtLeast(1)
+    var liveIdx = pageOffset * slotsPerPage
+    var spatialIdx = pageOffset * slotsPerPage
+    var aiArtIdx = pageOffset * slotsPerPage
+
+    val seenIds = HashSet<String>(artworks.size + slotsPerPage * 3)
+    val result = ArrayList<AppWallpaper>(artworks.size + slotsPerPage * 3)
+
+    fun nextDistinct(pool: List<AppWallpaper>, startIndex: Int): Pair<AppWallpaper?, Int> {
+        if (pool.isEmpty()) return null to startIndex
+        var cursor = startIndex
+        var attempts = 0
+        while (attempts < pool.size) {
+            val candidate = pool[cursor % pool.size]
+            cursor += 1
+            attempts += 1
+            if (seenIds.add(candidate.id)) {
+                return candidate to cursor
+            }
+        }
+        return null to cursor
+    }
+
+    var artworksInChunk = 0
+    for (artwork in artworks) {
+        if (seenIds.add(artwork.id)) {
+            result.add(artwork)
+            artworksInChunk += 1
+        }
+        if (artworksInChunk >= safeInterval) {
+            artworksInChunk = 0
+            val (livePick, nextLive) = nextDistinct(liveItems, liveIdx)
+            liveIdx = nextLive
+            if (livePick != null) result.add(livePick)
+
+            val (spatialPick, nextSpatial) = nextDistinct(spatialItems, spatialIdx)
+            spatialIdx = nextSpatial
+            if (spatialPick != null) result.add(spatialPick)
+
+            val (aiPick, nextAi) = nextDistinct(aiArtItems, aiArtIdx)
+            aiArtIdx = nextAi
+            if (aiPick != null) result.add(aiPick)
+        }
+    }
+    return result
 }

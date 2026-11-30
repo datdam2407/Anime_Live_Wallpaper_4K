@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -284,22 +285,25 @@ fun SetupWallpaperScreen(
                     }
                 }
             } else {
-                Column(
+                // 1. Flexible Dual Phone Mockup Preview Area (weight(1f)) — scales cleanly on short 16:9 screens
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    // Dual Phone Mockup Preview Area (Lockscreen + Homescreen)
+                    val spacing = 14.dp
+                    val maxRowWidth = minOf(maxWidth, 520.dp)
+                    val widthLimitedPhoneWidth = ((maxRowWidth - spacing) / 2f).coerceAtLeast(72.dp)
+                    val heightLimitedPhoneWidth = (maxHeight * (9f / 19f)).coerceAtLeast(72.dp)
+                    val phoneWidth = minOf(widthLimitedPhoneWidth, heightLimitedPhoneWidth)
+
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 520.dp)
-                            .padding(vertical = 4.dp)
+                            .widthIn(max = maxRowWidth)
                             .testTag("setup_dual_preview_row"),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(spacing, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         PhonePreviewFrame(
@@ -307,7 +311,7 @@ fun SetupWallpaperScreen(
                             colorFilter = activeColorFilter,
                             label = stringResource(id = R.string.setup_wallpaper_lockscreen),
                             modifier = Modifier
-                                .weight(1f)
+                                .width(phoneWidth)
                                 .testTag("setup_lockscreen_preview"),
                         ) {
                             LockscreenOverlayContent()
@@ -318,15 +322,22 @@ fun SetupWallpaperScreen(
                             colorFilter = activeColorFilter,
                             label = stringResource(id = R.string.setup_wallpaper_homescreen),
                             modifier = Modifier
-                                .weight(1f)
+                                .width(phoneWidth)
                                 .testTag("setup_homescreen_preview"),
                         ) {
                             HomescreenOverlayContent()
                         }
                     }
+                }
 
-                    Spacer(modifier = Modifier.height(18.dp))
-
+                // 2. Bottom Controls Panel — always visible on screen without clipping Apply / Download buttons
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                     // Brightness / Intensity Slider
                     val brightnessCd = stringResource(id = R.string.setup_wallpaper_brightness_cd)
                     Row(
@@ -376,7 +387,7 @@ fun SetupWallpaperScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     // "Add filter" Header + Horizontal Scrollable Strip of 8 ColorMatrix Filters
                     Column(
@@ -391,7 +402,7 @@ fun SetupWallpaperScreen(
                                 letterSpacing = 0.3.sp,
                             ),
                             color = InkMuted,
-                            modifier = Modifier.padding(bottom = 10.dp, start = 2.dp),
+                            modifier = Modifier.padding(bottom = 8.dp, start = 2.dp),
                         )
 
                         LazyRow(
@@ -416,7 +427,7 @@ fun SetupWallpaperScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(22.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
                     // "Set up to" Section: Lockscreen | Homescreen | Both screen
                     Column(

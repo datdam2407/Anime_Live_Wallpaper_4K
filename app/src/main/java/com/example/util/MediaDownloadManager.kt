@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.example.core.util.UserFacingErrorMapper
 import com.example.domain.model.AppWallpaper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -253,6 +254,66 @@ class MediaDownloadManager(
     }
 
     /**
+     * Downloads a single wallpaper image into `cacheDir/shared_matching/` for sharing via
+     * `FileProvider` and `Intent.ACTION_SEND`, keeping the share cache directory tidy.
+     */
+    suspend fun downloadImageToShareCache(
+        imageUrl: String,
+        filePrefix: String,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        try {
+            val safeUrl = validateHttpsUrl(imageUrl)
+            val cleanUrlPath = safeUrl.substringBefore("?")
+            val extension = when {
+                cleanUrlPath.endsWith(".png", ignoreCase = true) -> "png"
+                cleanUrlPath.endsWith(".webp", ignoreCase = true) -> "webp"
+                else -> "jpg"
+            }
+            val shareDir = File(context.cacheDir, "shared_matching").apply { mkdirs() }
+            // Prune cached share files older than 24h so cache stays lean
+            val cutoffMs = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(24)
+            shareDir.listFiles()?.forEach { existing ->
+                if (existing.isFile && existing.lastModified() < cutoffMs) {
+                    existing.delete()
+                }
+            }
+
+            val safePrefix = sanitizeFileId(filePrefix)
+            val targetFile = File(shareDir, "KuroWall_${safePrefix}_${System.currentTimeMillis()}.$extension")
+            val tempFile = File(shareDir, "${targetFile.name}.tmp")
+            try {
+                val request = Request.Builder().url(safeUrl).build()
+                videoDownloadClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        error("Download failed with HTTP ${response.code}")
+                    }
+                    val body = response.body ?: error("Empty response body")
+                    FileOutputStream(tempFile).use { out ->
+                        body.byteStream().copyTo(out)
+                        out.flush()
+                    }
+                }
+                if (!tempFile.exists() || tempFile.length() <= 0L) {
+                    error("Downloaded share image is empty.")
+                }
+                if (targetFile.exists()) targetFile.delete()
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    tempFile.delete()
+                }
+                Result.success(targetFile)
+            } catch (e: Throwable) {
+                if (tempFile.exists()) tempFile.delete()
+                throw e
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
      * Streams an MP4 video into an isolated temp file inside [downloadMutex], then atomically swaps
      * alternating local slots (wallpaper_a.mp4 <-> wallpaper_b.mp4) and signals WallpaperService.
      */
@@ -352,7 +413,11 @@ class MediaDownloadManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                emit(LiveDownloadState.Error(e.localizedMessage ?: "Network error while downloading video"))
+                emit(
+                    LiveDownloadState.Error(
+                        UserFacingErrorMapper.mapThrowable(e, "MediaDownloadManager", "downloadLiveWallpaper"),
+                    ),
+                )
             } finally {
                 tempFile?.let { file ->
                     if (file.exists()) file.delete()

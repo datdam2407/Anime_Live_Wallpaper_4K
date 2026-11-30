@@ -205,13 +205,14 @@ fun DetailPreviewScreen(
     }
 
 
-    val pagerEntries = remember(wallpapers) {
+    val safeWallpapers = remember(wallpapers) { wallpapers.distinctBy { it.id } }
+    val pagerEntries = remember(safeWallpapers) {
         buildDetailPagerEntries(
-            wallpapers = wallpapers,
+            wallpapers = safeWallpapers,
             interval = AdMobConstants.DETAIL_PAGER_NATIVE_AD_INTERVAL,
         )
     }
-    val clampedInitialIndex = initialIndex.coerceIn(0, (wallpapers.size - 1).coerceAtLeast(0))
+    val clampedInitialIndex = initialIndex.coerceIn(0, (safeWallpapers.size - 1).coerceAtLeast(0))
     val initialPagerIndex = remember(pagerEntries, clampedInitialIndex) {
         mapWallpaperIndexToPagerPosition(pagerEntries, clampedInitialIndex)
     }
@@ -221,9 +222,10 @@ fun DetailPreviewScreen(
     )
     var lastHandledSessionId by rememberSaveable { mutableLongStateOf(-1L) }
     LaunchedEffect(seriesSessionId, initialPagerIndex, pagerEntries.size) {
-        if (seriesSessionId != lastHandledSessionId && pagerEntries.isNotEmpty() && initialPagerIndex in pagerEntries.indices) {
-            if (pagerState.currentPage != initialPagerIndex) {
-                pagerState.scrollToPage(initialPagerIndex)
+        if (seriesSessionId != lastHandledSessionId && pagerState.pageCount > 0 && initialPagerIndex in pagerEntries.indices) {
+            val safeTarget = initialPagerIndex.coerceIn(0, pagerState.pageCount - 1)
+            if (pagerState.currentPage != safeTarget) {
+                pagerState.scrollToPage(safeTarget)
             }
             lastHandledSessionId = seriesSessionId
         }
@@ -530,9 +532,10 @@ fun DetailPreviewScreen(
                 HorizontalPager(
                     state = pagerState,
                     key = { page ->
-                        when (val entry = pagerEntries[page]) {
+                        when (val entry = pagerEntries.getOrNull(page)) {
                             is DetailPagerEntry.WallpaperPage -> entry.wallpaper.id
                             is DetailPagerEntry.NativeAdPage -> entry.slotKey
+                            null -> "detail_fallback_$page"
                         }
                     },
                     contentPadding = PaddingValues(horizontal = 42.dp),
@@ -544,7 +547,7 @@ fun DetailPreviewScreen(
                         .heightIn(min = 240.dp)
                         .testTag("detail_carousel_pager"),
                 ) { page ->
-                    val entry = pagerEntries[page]
+                    val entry = pagerEntries.getOrNull(page) ?: return@HorizontalPager
                     val isCurrentPage by remember(pagerState, page) {
                         derivedStateOf { pagerState.currentPage == page }
                     }
@@ -586,7 +589,9 @@ fun DetailPreviewScreen(
                                         isFullScreen = true
                                     } else {
                                         coroutineScope.launch {
-                                            pagerState.animateScrollToPage(page)
+                                            if (pagerState.pageCount > 0) {
+                                                pagerState.animateScrollToPage(page.coerceIn(0, pagerState.pageCount - 1))
+                                            }
                                         }
                                     }
                                 },

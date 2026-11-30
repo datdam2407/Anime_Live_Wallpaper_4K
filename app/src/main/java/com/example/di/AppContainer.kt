@@ -7,8 +7,11 @@ import coil.ImageLoader
 import coil.decode.VideoFrameDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import coil.request.CachePolicy
 import coil.request.ErrorResult
 import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
 import com.example.ads.GoogleMobileAdsConsentManager
 import com.example.ads.InterstitialAdManager
 import com.example.ads.NativeAdManager
@@ -23,6 +26,9 @@ import com.example.data.remote.NetworkClient
 import com.example.data.remote.NetworkModule
 import com.example.data.repository.DoubleWallpaperRepository
 import com.example.data.repository.LiveWallpaperRepository
+import com.example.data.repository.MatchingWallpaperRepository
+import com.example.data.repository.RatingWallpaperRepository
+import com.example.data.repository.SpatialWallpaperRepository
 import com.example.data.repository.StaticCatalogRepository
 import com.example.data.repository.WallpaperRepository
 import com.example.util.BitmapCropper
@@ -31,11 +37,15 @@ import com.example.util.WebpImageDecoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
     private val startupIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val discoverThumbnailsPrefetched = AtomicBoolean(false)
 
     val database: KuroWallDatabase by lazy {
         KuroWallDatabase.build(appContext)
@@ -77,23 +87,75 @@ class AppContainer(context: Context) {
     val staticCatalogRepository: StaticCatalogRepository by lazy {
         StaticCatalogRepository(
             localCache = wallpaperLocalCache,
+            okHttpClient = NetworkClient.sharedCatalogOkHttpClient,
         )
     }
 
     val doubleWallpaperRepository: DoubleWallpaperRepository by lazy {
         DoubleWallpaperRepository(
             cacheFile = File(appContext.filesDir, DoubleWallpaperRepository.DEFAULT_DISK_CACHE_FILE_NAME),
+            okHttpClient = NetworkClient.sharedCatalogOkHttpClient,
+        )
+    }
+
+    val matchingWallpaperRepository: MatchingWallpaperRepository by lazy {
+        MatchingWallpaperRepository(
+            cacheFile = File(appContext.filesDir, MatchingWallpaperRepository.DEFAULT_DISK_CACHE_FILE_NAME),
+            okHttpClient = NetworkClient.sharedCatalogOkHttpClient,
+        )
+    }
+
+    val spatialWallpaperRepository: SpatialWallpaperRepository by lazy {
+        SpatialWallpaperRepository(
+            cacheFile = File(appContext.filesDir, SpatialWallpaperRepository.DEFAULT_DISK_CACHE_FILE_NAME),
+            okHttpClient = NetworkClient.sharedCatalogOkHttpClient,
+        )
+    }
+
+    val ratingWallpaperRepository: RatingWallpaperRepository by lazy {
+        RatingWallpaperRepository(
+            cacheFile = File(appContext.filesDir, RatingWallpaperRepository.DEFAULT_DISK_CACHE_FILE_NAME),
+            okHttpClient = NetworkClient.sharedCatalogOkHttpClient,
         )
     }
 
     /**
-     * Hydrates static, live, and double catalogs from persistent disk cache
-     * and kicks off non-blocking background fetches on Dispatchers.IO.
+     * Immediate startup CDN prefetch triggered in Application.onCreate():
+     * - Prioritizes StaticCatalogRepository first so Discover hydrates immediately during Splash.
+     * - Simultaneously prefetches Live, 3D Spatial, Double, Matching, and Rating/Hot catalogs without delay.
+     * - Enqueues Coil preloads for the first 12 Discover thumbnails while SplashScreen is visible.
      */
     fun prefetchCatalogsOnStartup() {
         staticCatalogRepository.prefetchCatalog(startupIoScope)
         liveWallpaperRepository.prefetchCatalog(startupIoScope)
+        spatialWallpaperRepository.prefetchCatalog(startupIoScope)
         doubleWallpaperRepository.prefetchCatalog(startupIoScope)
+        matchingWallpaperRepository.prefetchCatalog(startupIoScope)
+        ratingWallpaperRepository.prefetchCatalog(startupIoScope)
+
+        startupIoScope.launch {
+            runCatching {
+                val firstBatch = staticCatalogRepository.catalogUpdates.first { it.isNotEmpty() }
+                if (discoverThumbnailsPrefetched.compareAndSet(false, true)) {
+                    firstBatch.take(12).forEach { wallpaper ->
+                        val url = wallpaper.thumbnailUrl.ifBlank { wallpaper.imageUrl }.trim()
+                        if (url.isNotEmpty()) {
+                            imageLoader.enqueue(
+                                ImageRequest.Builder(appContext)
+                                    .data(url)
+                                    .size(360, 640)
+                                    .precision(Precision.INEXACT)
+                                    .scale(Scale.FILL)
+                                    .memoryCachePolicy(CachePolicy.ENABLED)
+                                    .diskCachePolicy(CachePolicy.ENABLED)
+                                    .crossfade(false)
+                                    .build(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     val imageLoader: ImageLoader by lazy {

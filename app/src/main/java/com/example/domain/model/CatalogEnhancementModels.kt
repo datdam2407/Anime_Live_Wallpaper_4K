@@ -124,15 +124,15 @@ data class SeriesDetailState(
 enum class HomeTab(val label: String) {
     DISCOVER("Discover"),
     ARTWORKS("Artworks"),
+    SPATIAL_3D("3D Spatial"),
     LIVE("Live"),
     DOUBLE("Double"),
-    PARALLAX("Parallax"),
     MATCHING("Matching"),
     AI_ART("AI Art"),
     RATING("Rating");
 
     val isComingSoonPlaceholder: Boolean
-        get() = this == PARALLAX || this == MATCHING
+        get() = false
 }
 
 enum class WallpaperColorFilter(val label: String) {

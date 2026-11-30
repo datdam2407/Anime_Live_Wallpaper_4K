@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -51,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,8 +101,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private const val DOUBLE_TRANSITION_DURATION_MS = 650
-private const val DOUBLE_CYCLE_INTERVAL_MS = 2_200L
+private const val DOUBLE_TRANSITION_DURATION_MS = 450
+private const val DOUBLE_CYCLE_INTERVAL_MS = 1_600L
 private val DOUBLE_CARD_DARK_BACKDROP = Color(0xFF0E0D15)
 
 private data class MockAppIconSpec(
@@ -131,83 +134,12 @@ fun DoubleWallpapersFeed(
     onRetry: () -> Unit,
     scrollToTopSignal: Int = 0,
     scrollToTopTick: Int = 0,
+    isActivePage: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { items.size })
-    var lastHandledFeedSignal by rememberSaveable { mutableIntStateOf(scrollToTopSignal) }
-    var lastHandledNavTick by rememberSaveable { mutableIntStateOf(scrollToTopTick) }
-    var lastHandledModeName by rememberSaveable { mutableStateOf(selectedMode.name) }
-
-    LaunchedEffect(selectedMode) {
-        if (selectedMode.name != lastHandledModeName) {
-            lastHandledModeName = selectedMode.name
-            if (items.isNotEmpty() && pagerState.currentPage != 0) {
-                pagerState.scrollToPage(0)
-            }
-        }
-    }
-
-    LaunchedEffect(scrollToTopSignal) {
-        if (scrollToTopSignal != lastHandledFeedSignal) {
-            lastHandledFeedSignal = scrollToTopSignal
-            if (items.isNotEmpty() && pagerState.currentPage != 0) {
-                pagerState.scrollToPage(0)
-            }
-        }
-    }
-
-    LaunchedEffect(scrollToTopTick) {
-        if (scrollToTopTick != lastHandledNavTick) {
-            lastHandledNavTick = scrollToTopTick
-            if (items.isNotEmpty() && pagerState.currentPage != 0) {
-                if (pagerState.currentPage <= 6) {
-                    pagerState.animateScrollToPage(0)
-                } else {
-                    pagerState.scrollToPage(0)
-                }
-            }
-        }
-    }
-
-    // Prefetch Lockscreen & Homescreen thumbnails for the next 3 cards ahead of the settled page
-    // so swiping downward shows crisp images immediately without dark loading flashes.
-    LaunchedEffect(pagerState.settledPage, items) {
-        if (items.isEmpty()) return@LaunchedEffect
-        val imageLoader = context.imageLoader
-        val startIdx = pagerState.settledPage + 1
-        val endIdx = minOf(pagerState.settledPage + 3, items.lastIndex)
-        for (idx in startIdx..endIdx) {
-            val nextItem = items[idx]
-            val nextLock = nextItem.lockThumbUrl.ifBlank { nextItem.lockFullUrl }
-            val nextHome = nextItem.homeThumbUrl.ifBlank { nextItem.homeFullUrl }
-            if (nextLock.isNotBlank()) {
-                imageLoader.enqueue(
-                    ImageRequest.Builder(context)
-                        .data(nextLock)
-                        .size(480, 960)
-                        .scale(Scale.FILL)
-                        .precision(Precision.INEXACT)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .crossfade(false)
-                        .build(),
-                )
-            }
-            if (nextHome.isNotBlank()) {
-                imageLoader.enqueue(
-                    ImageRequest.Builder(context)
-                        .data(nextHome)
-                        .size(480, 960)
-                        .scale(Scale.FILL)
-                        .precision(Precision.INEXACT)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .crossfade(false)
-                        .build(),
-                )
-            }
-        }
+    val safeItems = remember(items) {
+        items.distinctBy { it.id }
     }
 
     // Keep local clock fresh for Lockscreen mockup overlays without excessive recomposition.
@@ -226,7 +158,7 @@ fun DoubleWallpapersFeed(
         )
 
         when {
-            isLoading && items.isEmpty() -> {
+            isLoading && safeItems.isEmpty() -> {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier
@@ -240,7 +172,7 @@ fun DoubleWallpapersFeed(
                 }
             }
 
-            items.isEmpty() -> {
+            safeItems.isEmpty() -> {
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -252,31 +184,107 @@ fun DoubleWallpapersFeed(
             }
 
             else -> {
-                VerticalPager(
-                    state = pagerState,
-                    pageSize = PageSize.Fixed(430.dp),
-                    pageSpacing = 2.dp,
-                    beyondViewportPageCount = 1,
-                    contentPadding = PaddingValues(top = 2.dp, bottom = 24.dp),
-                    flingBehavior = PagerDefaults.flingBehavior(
-                        state = pagerState,
-                        pagerSnapDistance = PagerSnapDistance.atMost(1),
-                    ),
-                    key = { page -> items[page].id },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .testTag("double_wallpapers_list"),
-                ) { page ->
-                    val item = items[page]
-                    val isCentered = pagerState.settledPage == page
-                    DoubleWallpaperShowcaseCard(
-                        item = item,
-                        isCentered = isCentered,
-                        clockTime = clockSnapshot.first,
-                        clockDate = clockSnapshot.second,
-                        onClick = { onItemClick(item) },
+                key(selectedMode) {
+                    val pagerState = rememberPagerState(
+                        initialPage = 0,
+                        pageCount = { safeItems.size },
                     )
+                    var lastHandledFeedSignal by rememberSaveable(selectedMode.name) {
+                        mutableIntStateOf(scrollToTopSignal)
+                    }
+                    var lastHandledNavTick by rememberSaveable(selectedMode.name) {
+                        mutableIntStateOf(scrollToTopTick)
+                    }
+
+                    LaunchedEffect(scrollToTopSignal, isActivePage) {
+                        if (scrollToTopSignal != lastHandledFeedSignal) {
+                            lastHandledFeedSignal = scrollToTopSignal
+                            if (isActivePage && pagerState.pageCount > 0 && pagerState.currentPage != 0) {
+                                pagerState.scrollToPage(0.coerceIn(0, pagerState.pageCount - 1))
+                            }
+                        }
+                    }
+
+                    LaunchedEffect(scrollToTopTick, isActivePage) {
+                        if (scrollToTopTick != lastHandledNavTick) {
+                            lastHandledNavTick = scrollToTopTick
+                            if (isActivePage && pagerState.pageCount > 0 && pagerState.currentPage != 0) {
+                                val target = 0.coerceIn(0, pagerState.pageCount - 1)
+                                if (pagerState.currentPage <= 6) {
+                                    pagerState.animateScrollToPage(target)
+                                } else {
+                                    pagerState.scrollToPage(target)
+                                }
+                            }
+                        }
+                    }
+
+                    // Prefetch Lockscreen & Homescreen thumbnails for the next 3 cards ahead of the settled page
+                    // so swiping downward shows crisp images immediately without dark loading flashes.
+                    LaunchedEffect(pagerState.settledPage, safeItems) {
+                        if (safeItems.isEmpty()) return@LaunchedEffect
+                        val imageLoader = context.imageLoader
+                        val startIdx = (pagerState.settledPage + 1).coerceAtLeast(0)
+                        val endIdx = minOf(pagerState.settledPage + 3, safeItems.lastIndex)
+                        for (idx in startIdx..endIdx) {
+                            val nextItem = safeItems.getOrNull(idx) ?: continue
+                            val nextLock = nextItem.lockThumbUrl.ifBlank { nextItem.lockFullUrl }
+                            val nextHome = nextItem.homeThumbUrl.ifBlank { nextItem.homeFullUrl }
+                            if (nextLock.isNotBlank()) {
+                                imageLoader.enqueue(
+                                    ImageRequest.Builder(context)
+                                        .data(nextLock)
+                                        .size(480, 960)
+                                        .scale(Scale.FILL)
+                                        .precision(Precision.INEXACT)
+                                        .memoryCachePolicy(CachePolicy.ENABLED)
+                                        .diskCachePolicy(CachePolicy.ENABLED)
+                                        .crossfade(false)
+                                        .build(),
+                                )
+                            }
+                            if (nextHome.isNotBlank()) {
+                                imageLoader.enqueue(
+                                    ImageRequest.Builder(context)
+                                        .data(nextHome)
+                                        .size(480, 960)
+                                        .scale(Scale.FILL)
+                                        .precision(Precision.INEXACT)
+                                        .memoryCachePolicy(CachePolicy.ENABLED)
+                                        .diskCachePolicy(CachePolicy.ENABLED)
+                                        .crossfade(false)
+                                        .build(),
+                                )
+                            }
+                        }
+                    }
+
+                    VerticalPager(
+                        state = pagerState,
+                        pageSize = PageSize.Fixed(430.dp),
+                        pageSpacing = 2.dp,
+                        beyondViewportPageCount = 1,
+                        contentPadding = PaddingValues(top = 2.dp, bottom = 24.dp),
+                        flingBehavior = PagerDefaults.flingBehavior(
+                            state = pagerState,
+                            pagerSnapDistance = PagerSnapDistance.atMost(1),
+                        ),
+                        key = { index -> safeItems.getOrNull(index)?.id ?: "double_fallback_$index" },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .testTag("double_wallpapers_list"),
+                    ) { page ->
+                        val item = safeItems.getOrNull(page) ?: return@VerticalPager
+                        val isCentered = pagerState.settledPage == page
+                        DoubleWallpaperShowcaseCard(
+                            item = item,
+                            isCentered = isCentered,
+                            clockTime = clockSnapshot.first,
+                            clockDate = clockSnapshot.second,
+                            onClick = { onItemClick(item) },
+                        )
+                    }
                 }
             }
         }
@@ -309,25 +317,18 @@ private fun DoubleFilterBar(
             }
             val pillShape = RoundedCornerShape(50)
             Surface(
-                onClick = { onSelectMode(mode) },
                 shape = pillShape,
                 color = if (isSelected) CrimsonBlade else ObsidianSurfaceElevated,
+                border = if (isSelected) null else BorderStroke(1.dp, HairlineBorder),
                 modifier = Modifier
-                    .border(
-                        width = 1.dp,
-                        color = if (isSelected) {
-                            Color.White.copy(alpha = 0.28f)
-                        } else {
-                            HairlineBorder
-                        },
-                        shape = pillShape,
-                    )
+                    .clip(pillShape)
+                    .clickable { onSelectMode(mode) }
                     .testTag("double_filter_chip_${mode.name.lowercase()}"),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                 ) {
                     Icon(
                         imageVector = icon,

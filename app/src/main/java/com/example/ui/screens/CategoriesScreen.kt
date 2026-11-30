@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
@@ -120,6 +121,7 @@ fun CategoriesScreen(
     onFilterChange: (String) -> Unit,
     onOpenSeriesWallpaper: (AppWallpaper) -> Unit,
     onOpenOtherSeriesWallpaper: (AppWallpaper) -> Unit = onOpenSeriesWallpaper,
+    onBack: (() -> Unit)? = null,
     scrollToTopTick: Int = 0,
     modifier: Modifier = Modifier,
     nativeAdManager: NativeAdManager? = null,
@@ -183,7 +185,7 @@ fun CategoriesScreen(
 
     val gridEntries = remember(filteredSeries, canRequestAds) {
         buildSeriesEntriesWithProgressiveAds(
-            seriesList = filteredSeries,
+            seriesList = filteredSeries.distinctBy { it.normalizedKey },
             includeAds = canRequestAds,
         )
     }
@@ -207,11 +209,33 @@ fun CategoriesScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = stringResource(id = R.string.categories_screen_title),
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = InkWhite,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (onBack != null) {
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("all_anime_series_back_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = stringResource(id = R.string.setup_wallpaper_back_cd),
+                                    tint = InkWhite,
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        Text(
+                            text = stringResource(id = R.string.categories_screen_title),
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = InkWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Surface(
                         color = CrimsonBlade.copy(alpha = 0.18f),
                         shape = RoundedCornerShape(50),

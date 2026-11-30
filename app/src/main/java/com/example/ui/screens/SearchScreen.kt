@@ -514,6 +514,10 @@ fun SearchScreen(
                 },
             )
 
+            val safeCategoryCards = remember(categoryCards) {
+                categoryCards.distinctBy { it.id }
+            }
+
             // Scrollable body: Trending color -> Inline Ad Banner -> Popular #Tags -> Trending Categories (3-col grid)
             LazyVerticalGrid(
                 state = gridState,
@@ -596,6 +600,9 @@ fun SearchScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.height(10.dp))
+                            val safePopularTags = remember(popularTags) {
+                                popularTags.distinctBy { it.query.lowercase() }
+                            }
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier
@@ -603,7 +610,7 @@ fun SearchScreen(
                                     .testTag("search_popular_tags_row"),
                             ) {
                                 items(
-                                    items = popularTags,
+                                    items = safePopularTags,
                                     key = { "search_tag_${it.query.lowercase()}" },
                                 ) { tag ->
                                     SearchTagChip(
@@ -650,6 +657,9 @@ fun SearchScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.height(10.dp))
+                            val safePopularSeries = remember(popularSeries) {
+                                popularSeries.distinctBy { it.query.lowercase() }
+                            }
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier
@@ -657,7 +667,7 @@ fun SearchScreen(
                                     .testTag("search_popular_series_row"),
                             ) {
                                 items(
-                                    items = popularSeries,
+                                    items = safePopularSeries,
                                     key = { "search_series_${it.query.lowercase()}" },
                                 ) { seriesChip ->
                                     SearchSeriesChip(
@@ -688,7 +698,7 @@ fun SearchScreen(
 
                 // 3-Column Portrait Visual Category Cards (12 Explore Domains with rotating static + live covers)
                 items(
-                    items = categoryCards,
+                    items = safeCategoryCards,
                     key = { "cat_card_${it.id}" },
                 ) { card ->
                     TrendingCategoryCard(
@@ -808,12 +818,15 @@ private fun SearchZeroStatePanel(
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                 color = InkWhite,
             )
+            val safeZeroSeries = remember(popularSeries) {
+                popularSeries.distinctBy { it.normalizedKey }
+            }
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 items(
-                    items = popularSeries,
+                    items = safeZeroSeries,
                     key = { "zero_series_${it.normalizedKey}" },
                 ) { series ->
                     Surface(

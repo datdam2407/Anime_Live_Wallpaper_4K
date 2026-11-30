@@ -20,6 +20,9 @@ data class UserSettings(
     val activeLiveWallpaperPath: String? = null,
     val activeLiveWallpaperTitle: String? = null,
     val activeLiveUpdatedAt: Long = 0L,
+    val wifiOnlyDownloads: Boolean = false,
+    val useKuroDirectInstaller: Boolean = true,
+    val pushNotificationsEnabled: Boolean = true,
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -30,6 +33,9 @@ class SettingsDataStore(private val context: Context) {
         val ACTIVE_LIVE_PATH = stringPreferencesKey("active_live_path")
         val ACTIVE_LIVE_TITLE = stringPreferencesKey("active_live_title")
         val ACTIVE_LIVE_UPDATED_AT = longPreferencesKey("active_live_updated_at")
+        val WIFI_ONLY_DOWNLOADS = booleanPreferencesKey("wifi_only_downloads")
+        val USE_KURO_DIRECT_INSTALLER = booleanPreferencesKey("use_kuro_direct_installer")
+        val PUSH_NOTIFICATIONS_ENABLED = booleanPreferencesKey("push_notifications_enabled")
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -42,6 +48,9 @@ class SettingsDataStore(private val context: Context) {
             activeLiveWallpaperPath = prefs[Keys.ACTIVE_LIVE_PATH],
             activeLiveWallpaperTitle = prefs[Keys.ACTIVE_LIVE_TITLE],
             activeLiveUpdatedAt = prefs[Keys.ACTIVE_LIVE_UPDATED_AT] ?: 0L,
+            wifiOnlyDownloads = prefs[Keys.WIFI_ONLY_DOWNLOADS] ?: false,
+            useKuroDirectInstaller = prefs[Keys.USE_KURO_DIRECT_INSTALLER] ?: true,
+            pushNotificationsEnabled = prefs[Keys.PUSH_NOTIFICATIONS_ENABLED] ?: true,
         )
     }
 
@@ -51,6 +60,18 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setMuteLiveWallpaper(muted: Boolean) {
         context.dataStore.edit { it[Keys.MUTE_LIVE_WALLPAPER] = muted }
+    }
+
+    suspend fun setWifiOnlyDownloads(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.WIFI_ONLY_DOWNLOADS] = enabled }
+    }
+
+    suspend fun setUseKuroDirectInstaller(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.USE_KURO_DIRECT_INSTALLER] = enabled }
+    }
+
+    suspend fun setPushNotificationsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.PUSH_NOTIFICATIONS_ENABLED] = enabled }
     }
 
     suspend fun setActiveLiveWallpaper(localPath: String, title: String) {

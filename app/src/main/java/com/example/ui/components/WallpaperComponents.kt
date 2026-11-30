@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PlayCircleFilled
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
@@ -73,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kuroanimelivewallpapers.app.BuildConfig
 import com.kuroanimelivewallpapers.app.R
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
@@ -199,21 +201,22 @@ internal fun resolveCardImageCandidates(wallpaper: AppWallpaper): List<Pair<Stri
 }
 
 /**
- * Staggered Grid card that decodes crisp artwork to exact native card pixel dimensions
- * (ARGB_8888, Precision.EXACT for static 4K artworks) to eliminate Home Screen blur while
- * bounding bitmap memory and keeping scrolling fluid.
+ * Uniform 9:16 portrait grid card used across Discover, Artworks, Live, AI Art, Rating,
+ * Collection, and Favorites. Supports [compactMode] for dense 3-column Discover grids
+ * (decodes thumbnails at 360x640 with Precision.INEXACT and compact overlays).
  */
 @Composable
 fun WallpaperStaggeredCard(
     wallpaper: AppWallpaper,
-    staggeredRatio: Float,
+    staggeredRatio: Float = 9f / 16f,
     isFavorite: Boolean = wallpaper.isFavorite,
+    compactMode: Boolean = false,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(14.dp)
 
     val density = LocalDensity.current
     var isLoading by remember(wallpaper.id, wallpaper.imageUrl, wallpaper.thumbnailUrl) { mutableStateOf(true) }
@@ -233,48 +236,45 @@ fun WallpaperStaggeredCard(
     val currentCandidate = loadCandidates.getOrNull(fallbackStage)
     val activeUrl = currentCandidate?.first.orEmpty()
     val bypassDiskCache = currentCandidate?.second == true
-
-    // Wide landscape 4K artworks (e.g. 16:9 / 3840x2160) would get zoomed 3x if center-cropped into
-    // a portrait card. Render them with an ambient blurred-feel backdrop + ContentScale.Fit foreground
-    // so the user clearly sees the full scene & subject from the Home grid while keeping uniform card sizes.
-    val isWideStaticArtwork = remember(wallpaper.isLive, wallpaper.width, wallpaper.height) {
-        !wallpaper.isLive &&
-            wallpaper.width > 0 &&
-            wallpaper.height > 0 &&
-            (wallpaper.width.toFloat() / wallpaper.height.toFloat()) > 1.2f
-    }
     val portraitFramingAlignment = remember { BiasAlignment(0f, -0.25f) }
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(staggeredRatio)
+            .aspectRatio(9f / 16f)
             .clip(shape)
             .background(ObsidianSurfaceElevated)
             .then(
                 if (wallpaper.isLive) {
-                    Modifier.border(1.3.dp, PremiumGoldBorderBrush, shape)
+                    Modifier.border(if (compactMode) 1.dp else 1.3.dp, PremiumGoldBorderBrush, shape)
                 } else {
-                    Modifier.border(1.2.dp, SilverBorderBrush, shape)
+                    Modifier.border(if (compactMode) 0.8.dp else 1.2.dp, SilverBorderBrush, shape)
                 },
             )
             .clickable(onClick = onClick)
             .testTag("wallpaper_card_${wallpaper.id}"),
     ) {
-        val targetWidthPx = with(density) { maxWidth.roundToPx().coerceIn(480, 960) }
-        val targetHeightPx = with(density) { maxHeight.roundToPx().coerceIn(640, 1440) }
+        val targetWidthPx = if (compactMode) {
+            360
+        } else {
+            with(density) { maxWidth.roundToPx().coerceIn(480, 960) }
+        }
+        val targetHeightPx = if (compactMode) {
+            640
+        } else {
+            with(density) { maxHeight.roundToPx().coerceIn(640, 1440) }
+        }
         val imageRequest = remember(
             activeUrl,
             bypassDiskCache,
             targetWidthPx,
             targetHeightPx,
-            isWideStaticArtwork,
         ) {
             ImageRequest.Builder(context)
                 .data(activeUrl)
                 .size(targetWidthPx, targetHeightPx)
                 .precision(Precision.INEXACT)
-                .scale(if (isWideStaticArtwork) Scale.FIT else Scale.FILL)
+                .scale(Scale.FILL)
                 .memoryCachePolicy(if (bypassDiskCache) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
                 .diskCachePolicy(if (bypassDiskCache) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
                 .crossfade(160)
@@ -290,18 +290,18 @@ fun WallpaperStaggeredCard(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(ObsidianSurfaceHighest)
-                    .padding(12.dp),
+                    .padding(if (compactMode) 8.dp else 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Image,
                         contentDescription = null,
                         tint = InkMuted,
-                        modifier = Modifier.size(30.dp),
+                        modifier = Modifier.size(if (compactMode) 22.dp else 30.dp),
                     )
                     Text(
                         text = wallpaper.title.ifBlank { wallpaper.animeSeries },
@@ -313,30 +313,22 @@ fun WallpaperStaggeredCard(
                 }
             }
         } else {
-            if (isWideStaticArtwork) {
-                AsyncImage(
-                    model = imageRequest,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .alpha(0.34f),
-                )
-            }
             AsyncImage(
                 model = imageRequest,
                 contentDescription = "${wallpaper.title} wallpaper thumbnail",
-                contentScale = if (isWideStaticArtwork) ContentScale.Fit else ContentScale.Crop,
-                alignment = if (isWideStaticArtwork) Alignment.Center else portraitFramingAlignment,
-                filterQuality = FilterQuality.High,
+                contentScale = ContentScale.Crop,
+                alignment = portraitFramingAlignment,
+                filterQuality = if (compactMode) FilterQuality.Medium else FilterQuality.High,
                 onSuccess = { isLoading = false },
                 onError = { errorState ->
-                    runCatching {
-                        Log.e(
-                            "COIL_IMAGE_ERROR",
-                            "Grid image load failed stage=$fallbackStage id=${wallpaper.id} live=${wallpaper.isLive} bypassCache=$bypassDiskCache url=$activeUrl",
-                            errorState.result.throwable,
-                        )
+                    if (BuildConfig.DEBUG) {
+                        runCatching {
+                            Log.e(
+                                "COIL_IMAGE_ERROR",
+                                "Grid image load failed stage=$fallbackStage id=${wallpaper.id} live=${wallpaper.isLive} bypassCache=$bypassDiskCache",
+                                errorState.result.throwable,
+                            )
+                        }
                     }
                     if (fallbackStage + 1 < loadCandidates.size) {
                         fallbackStage += 1
@@ -349,53 +341,173 @@ fun WallpaperStaggeredCard(
             )
         }
 
-        // Clean artwork card: no resolution text badge; compact Play icon only for Live wallpapers
+        // Compact red-dot "Live" pill badge at top-left for Live wallpapers
         if (wallpaper.isLive) {
             Surface(
-                color = Color.Black.copy(alpha = 0.72f),
-                shape = CircleShape,
-                border = BorderStroke(1.dp, PremiumGoldBorderBrush),
+                color = Color.Black.copy(alpha = 0.68f),
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.22f)),
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp)
-                    .size(28.dp)
+                    .align(Alignment.TopStart)
+                    .padding(if (compactMode) 5.dp else 8.dp)
                     .testTag("card_live_badge_${wallpaper.id}"),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayCircleFilled,
-                        contentDescription = "Live video wallpaper",
-                        tint = PremiumGoldLight,
-                        modifier = Modifier.size(18.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (compactMode) 3.dp else 4.dp),
+                    modifier = Modifier.padding(
+                        horizontal = if (compactMode) 5.dp else 8.dp,
+                        vertical = if (compactMode) 2.dp else 3.dp,
+                    ),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(if (compactMode) 5.dp else 6.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFFF3B30)),
+                    )
+                    Text(
+                        text = "Live",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = if (compactMode) 8.5.sp else 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.2.sp,
+                        ),
+                        color = InkWhite,
+                        maxLines = 1,
                     )
                 }
             }
         }
 
-        IconButton(
-            onClick = onToggleFavorite,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(6.dp)
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.42f))
-                .testTag("card_favorite_${wallpaper.id}"),
-        ) {
-            Icon(
-                imageVector = if (isFavorite) {
-                    Icons.Rounded.Favorite
-                } else {
-                    Icons.Rounded.FavoriteBorder
-                },
-                contentDescription = if (isFavorite) {
-                    "Remove from favorites"
-                } else {
-                    "Save to favorites"
-                },
-                tint = if (isFavorite) CrimsonBlade else InkWhite.copy(alpha = 0.92f),
-                modifier = Modifier.size(20.dp),
+        // Compact "3D", "Double", or "Matching" pill badge at top-right when applicable
+        val isSpatialCard = wallpaper.id.startsWith("spatial_")
+        val isMatchingCard = !wallpaper.isLive && !isSpatialCard && wallpaper.id.startsWith("matching_")
+        val isDoubleCard = !wallpaper.isLive && !isSpatialCard && !isMatchingCard && (
+            wallpaper.id.startsWith("double_") ||
+                wallpaper.id.startsWith("dbl_") ||
+                (wallpaper.tags.any { it.equals("lockscreen", ignoreCase = true) } &&
+                    wallpaper.tags.any { it.equals("homescreen", ignoreCase = true) }) ||
+                wallpaper.category.equals("Double", ignoreCase = true)
             )
+        if (isSpatialCard) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.68f),
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(0.8.dp, CyberCyan.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(if (compactMode) 5.dp else 8.dp)
+                    .testTag("card_spatial_badge_${wallpaper.id}"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (compactMode) 2.dp else 3.dp),
+                    modifier = Modifier.padding(
+                        horizontal = if (compactMode) 5.dp else 7.dp,
+                        vertical = if (compactMode) 2.dp else 3.dp,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Layers,
+                        contentDescription = "3D Spatial wallpaper",
+                        tint = CyberCyan,
+                        modifier = Modifier.size(if (compactMode) 9.dp else 11.dp),
+                    )
+                    Text(
+                        text = "3D",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = if (compactMode) 8.5.sp else 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.3.sp,
+                        ),
+                        color = InkWhite,
+                        maxLines = 1,
+                    )
+                }
+            }
+        } else if (isDoubleCard || isMatchingCard) {
+            val badgeLabel = if (isDoubleCard) "Double" else "Matching"
+            val badgeAccent = if (isDoubleCard) PremiumGold else CrimsonBlade
+            Surface(
+                color = Color.Black.copy(alpha = 0.68f),
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(0.8.dp, badgeAccent.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(if (compactMode) 5.dp else 8.dp)
+                    .testTag("card_type_badge_${wallpaper.id}"),
+            ) {
+                Text(
+                    text = badgeLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = if (compactMode) 8.sp else 9.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.2.sp,
+                    ),
+                    color = InkWhite,
+                    maxLines = 1,
+                    modifier = Modifier.padding(
+                        horizontal = if (compactMode) 5.5.dp else 7.5.dp,
+                        vertical = if (compactMode) 2.dp else 3.dp,
+                    ),
+                )
+            }
+        }
+
+        if (compactMode) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(5.dp)
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.46f))
+                    .clickable(onClick = onToggleFavorite)
+                    .testTag("card_favorite_${wallpaper.id}"),
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) {
+                        Icons.Rounded.Favorite
+                    } else {
+                        Icons.Rounded.FavoriteBorder
+                    },
+                    contentDescription = if (isFavorite) {
+                        "Remove from favorites"
+                    } else {
+                        "Save to favorites"
+                    },
+                    tint = if (isFavorite) CrimsonBlade else InkWhite.copy(alpha = 0.92f),
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        } else {
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.42f))
+                    .testTag("card_favorite_${wallpaper.id}"),
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) {
+                        Icons.Rounded.Favorite
+                    } else {
+                        Icons.Rounded.FavoriteBorder
+                    },
+                    contentDescription = if (isFavorite) {
+                        "Remove from favorites"
+                    } else {
+                        "Save to favorites"
+                    },
+                    tint = if (isFavorite) CrimsonBlade else InkWhite.copy(alpha = 0.92f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }

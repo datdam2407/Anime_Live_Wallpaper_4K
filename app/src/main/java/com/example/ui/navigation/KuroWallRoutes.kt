@@ -12,6 +12,9 @@ data object HomeRoute
 data object CategoriesRoute
 
 @Serializable
+data object AllAnimeSeriesRoute
+
+@Serializable
 data object SearchRoute
 
 @Serializable
@@ -32,6 +35,7 @@ data class DetailRoute(
         const val FEED_FAVORITES_LIVE = "FAVORITES_LIVE"
         const val FEED_COLLECTION = "COLLECTION"
         const val FEED_SERIES = "series"
+        const val FEED_RATING = "RATING"
     }
 }
 
@@ -44,4 +48,15 @@ data class SetupWallpaperRoute(
 data class DoubleDetailRoute(
     val doubleId: String,
 )
+
+@Serializable
+data class MatchingDetailRoute(
+    val matchingId: String,
+)
+
+@Serializable
+data class SpatialDetailRoute(
+    val spatialId: String,
+)
+
 

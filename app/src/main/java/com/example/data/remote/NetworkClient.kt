@@ -9,9 +9,11 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.Cache
 import okhttp3.CacheControl
+import okhttp3.ConnectionPool
 import okhttp3.ConnectionSpec
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
@@ -34,6 +36,32 @@ object NetworkClient {
     private val moshi: Moshi by lazy {
         Moshi.Builder()
             .addLast(KotlinJsonAdapterFactory())
+            .build()
+    }
+
+    /**
+     * Single shared HTTP/2 + ConnectionPool OkHttpClient reused across all 5 CDN catalog
+     * repositories (Static, Live, Double, Matching, 3D Spatial) to share TLS sessions and
+     * multiplexed HTTP/2 streams to cdn.jsdelivr.net & raw.githubusercontent.com.
+     */
+    val sharedCatalogOkHttpClient: OkHttpClient by lazy {
+        val headerInterceptor = Interceptor { chain ->
+            val request = chain.request().newBuilder()
+                .header("User-Agent", APP_USER_AGENT)
+                .header("Accept", "application/json, text/plain, */*")
+                .build()
+            chain.proceed(request)
+        }
+        OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .dns(NetworkModule.Ipv4PreferredDns)
+            .connectionSpecs(NetworkModule.tlsConnectionSpecs)
+            .retryOnConnectionFailure(true)
+            .connectTimeout(5L, TimeUnit.SECONDS)
+            .readTimeout(15L, TimeUnit.SECONDS)
+            .writeTimeout(10L, TimeUnit.SECONDS)
+            .addInterceptor(headerInterceptor)
             .build()
     }
 
@@ -139,11 +167,8 @@ object NetworkClient {
             }
         }
 
-        return OkHttpClient.Builder()
+        return sharedCatalogOkHttpClient.newBuilder()
             .cache(cache)
-            .dns(NetworkModule.Ipv4PreferredDns)
-            .connectionSpecs(NetworkModule.tlsConnectionSpecs)
-            .retryOnConnectionFailure(true)
             .addInterceptor(headerInterceptor)
             .addInterceptor(offlineInterceptor)
             .addNetworkInterceptor(onlineInterceptor)

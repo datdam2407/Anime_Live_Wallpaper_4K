@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -30,11 +33,14 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed as lazyRowItemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
-import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
-import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -46,11 +52,12 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PlayCircleFilled
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -71,6 +78,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,11 +90,19 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -102,6 +118,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -113,15 +130,17 @@ import com.example.ads.NativeAdCard
 import com.example.ads.NativeAdStyle
 import com.example.ads.WallpaperGridEntry
 import com.example.ads.buildFeedWithNativeAds
+import com.example.core.util.UserFacingErrorMapper
 import com.example.domain.model.AppWallpaper
 import com.example.domain.model.DoubleFilterMode
 import com.example.domain.model.DoubleWallpaperItem
 import com.example.domain.model.HomeTab
 import com.example.domain.model.LiveSearchSuggestion
+import com.example.domain.model.MatchingFilterTab
+import com.example.domain.model.MatchingWallpaperItem
 import com.example.domain.model.PopularSeriesItem
+import com.example.domain.model.SpatialWallpaperItem
 import com.example.domain.model.StaticCatalogFacets
-import com.example.domain.model.WallpaperFilter
-import com.example.ui.components.FilterBottomSheet
 import com.example.ui.components.LiveCatalogFilterSection
 import com.example.ui.components.SearchSuggestionStrip
 import com.example.ui.components.ShimmerBox
@@ -138,6 +157,7 @@ import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianSurfaceHighest
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.PremiumGold
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -160,7 +180,7 @@ fun HomeScreen(
     onSelectTab: (Boolean) -> Unit,
     onSelectHomeTab: (HomeTab) -> Unit = { tab -> onSelectTab(tab == HomeTab.LIVE) },
     onSelectPopularSeries: (String?) -> Unit = {},
-    onApplyFilter: (WallpaperFilter) -> Unit,
+    onOpenDrawer: () -> Unit = {},
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onOpenDetail: (Int) -> Unit,
@@ -170,18 +190,47 @@ fun HomeScreen(
     isDoubleLoading: Boolean = false,
     onSelectDoubleFilterMode: (DoubleFilterMode) -> Unit = {},
     onOpenDoubleDetail: (DoubleWallpaperItem) -> Unit = {},
+    matchingWallpapers: List<MatchingWallpaperItem> = emptyList(),
+    isMatchingLoading: Boolean = false,
+    onSelectMatchingFilterTab: (MatchingFilterTab) -> Unit = {},
+    onOpenMatchingDetail: (MatchingWallpaperItem) -> Unit = {},
+    spatialWallpapers: List<SpatialWallpaperItem> = emptyList(),
+    isSpatialLoading: Boolean = false,
+    onOpenSpatialDetail: (SpatialWallpaperItem) -> Unit = {},
+    isRatingLoading: Boolean = false,
+    ratingErrorMessage: String? = null,
+    onOpenRatingWallpaper: (Int, AppWallpaper) -> Unit = { _, wallpaper -> onOpenFeaturedWallpaper(wallpaper) },
     scrollToTopTick: Int = 0,
     modifier: Modifier = Modifier,
 ) {
-    var showFilterSheet by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
+    var headerHeightPx by remember { mutableFloatStateOf(0f) }
+    var headerOffsetPx by remember { mutableFloatStateOf(0f) }
+    val isSearchActiveState = rememberUpdatedState(uiState.searchInput.isNotEmpty())
 
-    if (showFilterSheet) {
-        FilterBottomSheet(
-            currentFilter = uiState.filter,
-            onDismiss = { showFilterSheet = false },
-            onApply = onApplyFilter,
-        )
+    // Preserve collapsing header state across horizontal tab swipes;
+    // only expand header automatically when search input becomes active.
+    LaunchedEffect(uiState.searchInput.isNotEmpty()) {
+        if (uiState.searchInput.isNotEmpty()) {
+            headerOffsetPx = 0f
+        }
+    }
+
+    val nestedScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (headerHeightPx <= 0f || isSearchActiveState.value) {
+                    if (headerOffsetPx != 0f) headerOffsetPx = 0f
+                    return Offset.Zero
+                }
+                val delta = available.y
+                if (delta == 0f) return Offset.Zero
+                val nextOffset = (headerOffsetPx + delta).coerceIn(-headerHeightPx, 0f)
+                val consumedY = nextOffset - headerOffsetPx
+                headerOffsetPx = nextOffset
+                return Offset(0f, consumedY)
+            }
+        }
     }
 
     BoxWithConstraints(
@@ -189,28 +238,106 @@ fun HomeScreen(
             .fillMaxSize()
             .background(ObsidianVoid),
     ) {
-        val columnCount = when {
+        val standardColumnCount = when {
             maxWidth >= 840.dp -> 4
             maxWidth >= 600.dp -> 3
             else -> 2
         }
+        val threeColumnCount = if (maxWidth >= 600.dp) 5 else 3
+
+        val allTabs = remember { HomeTab.entries }
+        val tabPagerState = rememberPagerState(
+            initialPage = uiState.selectedTab.ordinal,
+            pageCount = { allTabs.size },
+        )
+        val currentSelectedTab by rememberUpdatedState(uiState.selectedTab)
+
+        // Independent per-tab scroll states hoisted above HorizontalPager (rememberSaveable internally)
+        // so swiping across all 8 tabs and returning always preserves exact scroll positions.
+        val discoverGridState = rememberLazyGridState()
+        val artworksGridState = rememberLazyGridState()
+        val spatialGridState = rememberLazyGridState()
+        val liveGridState = rememberLazyGridState()
+        val aiArtGridState = rememberLazyGridState()
+        val ratingListState = rememberLazyListState()
+        val effectiveDoubleItemsAll = uiState.doubleItems.ifEmpty { doubleWallpapers }
+        val effectiveMatchingItemsAll = uiState.matchingItems.ifEmpty { matchingWallpapers }
+
+        // Two-way sync: HorizontalPager swipe -> ViewModel selectedTab
+        LaunchedEffect(tabPagerState.settledPage) {
+            val settledTab = allTabs.getOrNull(tabPagerState.settledPage) ?: return@LaunchedEffect
+            if (settledTab != currentSelectedTab) {
+                onSelectHomeTab(settledTab)
+            }
+        }
+
+        // Two-way sync: HomeTabBar tap / highlight card tap / drawer tap -> HorizontalPager page
+        LaunchedEffect(uiState.selectedTab) {
+            val targetPage = uiState.selectedTab.ordinal
+            if (!tabPagerState.isScrollInProgress &&
+                tabPagerState.pageCount > 0 &&
+                tabPagerState.currentPage != targetPage
+            ) {
+                tabPagerState.animateScrollToPage(targetPage.coerceIn(0, tabPagerState.pageCount - 1))
+            }
+        }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Header: Search Bar + Filter Icon
-            HomeSearchHeader(
-                query = uiState.searchInput,
-                isLiveTab = uiState.isLiveTab,
-                activeFilterLabel = uiState.filter.resolution.label,
-                onQueryChange = onSearchInputChange,
-                onSearch = {
-                    focusManager.clearFocus()
-                    onSubmitSearch()
-                },
-                onClear = {
-                    onSearchInputChange("")
-                },
-                onOpenFilter = { showFilterSheet = true },
-            )
+            // Collapsing Header: KURO Brand + Search Bar + Side Drawer Button
+            // Smoothly collapses layout height & alpha on downward scroll so the 8-tab bar pins to the top.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clipToBounds()
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        val fullHeight = placeable.height
+                        if (fullHeight > 0 && headerHeightPx != fullHeight.toFloat()) {
+                            headerHeightPx = fullHeight.toFloat()
+                        }
+                        val clampedOffset = headerOffsetPx.coerceIn(-fullHeight.toFloat(), 0f)
+                        val visibleHeight = (fullHeight + clampedOffset.roundToInt()).coerceIn(0, fullHeight)
+                        layout(placeable.width, visibleHeight) {
+                            placeable.placeRelative(0, clampedOffset.roundToInt())
+                        }
+                    },
+            ) {
+                val headerAlpha = if (headerHeightPx > 0f) {
+                    (1f + (headerOffsetPx / headerHeightPx)).coerceIn(0f, 1f)
+                } else {
+                    1f
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { coordinates ->
+                            val measured = coordinates.size.height.toFloat()
+                            if (measured > 0f && headerHeightPx == 0f) {
+                                headerHeightPx = measured
+                            }
+                        }
+                        .graphicsLayer {
+                            alpha = headerAlpha
+                        },
+                ) {
+                    HomeSearchHeader(
+                        query = uiState.searchInput,
+                        isLiveTab = uiState.isLiveTab,
+                        onQueryChange = onSearchInputChange,
+                        onSearch = {
+                            focusManager.clearFocus()
+                            onSubmitSearch()
+                        },
+                        onClear = {
+                            onSearchInputChange("")
+                        },
+                        onOpenDrawer = {
+                            focusManager.clearFocus()
+                            onOpenDrawer()
+                        },
+                    )
+                }
+            }
 
             // Instant Search Autocomplete Suggestions (Category / Series / #Tag / Title)
             SearchSuggestionStrip(
@@ -221,180 +348,371 @@ fun HomeScreen(
                 },
             )
 
-            // Horizontal scrollable 7-tab bar (WallCraft style)
+            // Horizontal scrollable 8-tab bar highlighted immediately via tabPagerState.currentPage (0ms lag)
+            val activeBarTab = allTabs.getOrElse(tabPagerState.currentPage) { uiState.selectedTab }
             HomeTabBar(
-                selectedTab = uiState.selectedTab,
+                selectedTab = activeBarTab,
                 onSelectTab = onSelectHomeTab,
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            val gridEntries = remember(uiState.feedStatus) {
-                val items = (uiState.feedStatus as? FeedStatus.Success)?.items.orEmpty()
-                if (items.isEmpty()) {
-                    emptyList()
-                } else {
-                    buildFeedWithNativeAds(
-                        wallpapers = items,
-                        interval = AdMobConstants.GRID_NATIVE_AD_INTERVAL,
-                    )
-                }
-            }
-
-            val gridState = rememberLazyStaggeredGridState()
-            var lastHandledFeedScrollSignal by rememberSaveable { mutableIntStateOf(uiState.scrollToTopSignal) }
-            var lastHandledNavScrollTick by rememberSaveable { mutableIntStateOf(scrollToTopTick) }
-
-            // Snap cleanly to the top whenever the user switches 4K Artworks <-> Live Wallpapers,
-            // searches, picks a category/#tag/filter, or refreshes. Back-from-Detail preserves position.
-            LaunchedEffect(uiState.scrollToTopSignal) {
-                if (uiState.scrollToTopSignal != lastHandledFeedScrollSignal) {
-                    lastHandledFeedScrollSignal = uiState.scrollToTopSignal
-                    if (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0) {
-                        gridState.scrollToItem(0, 0)
-                    }
-                }
-            }
-
-            // Return to top when the user taps the Discover tab in bottom navigation or navigation rail.
-            LaunchedEffect(scrollToTopTick) {
-                if (scrollToTopTick != lastHandledNavScrollTick) {
-                    lastHandledNavScrollTick = scrollToTopTick
-                    if (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0) {
-                        if (gridState.firstVisibleItemIndex <= 15) {
-                            gridState.animateScrollToItem(0)
-                        } else {
-                            gridState.scrollToItem(0, 0)
-                        }
-                    }
-                }
-            }
-
-            val currentFeedCountState = rememberUpdatedState(
-                (uiState.feedStatus as? FeedStatus.Success)?.items?.size ?: 0,
-            )
-            val canLoadMoreState = rememberUpdatedState(uiState.hasMore && !uiState.isLoadingMore)
-            var lastLoadMoreTriggeredAtCount by remember(
-                uiState.selectedTab,
-                uiState.selectedPopularSeriesKey,
-                uiState.activeQuery,
-                uiState.isLiveTab,
-                uiState.liveFilter,
-                uiState.staticFilter,
-                uiState.filter,
+            // Body: 8-tab HorizontalPager with shared NestedScrollConnection so the KURO + Search
+            // header collapses smoothly across Discover, Artworks, 3D Spatial, Live, Double,
+            // Matching, AI Art, and Rating.
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .nestedScroll(nestedScrollConnection),
             ) {
-                mutableIntStateOf(-1)
-            }
-
-            LaunchedEffect(uiState.isRefreshing) {
-                if (uiState.isRefreshing) {
-                    lastLoadMoreTriggeredAtCount = -1
-                }
-            }
-
-            LaunchedEffect(
-                gridState,
-                uiState.selectedTab,
-                uiState.selectedPopularSeriesKey,
-                uiState.activeQuery,
-                uiState.isLiveTab,
-                uiState.liveFilter,
-                uiState.staticFilter,
-                uiState.filter,
-            ) {
-                snapshotFlow {
-                    val layoutInfo = gridState.layoutInfo
-                    val totalItems = layoutInfo.totalItemsCount
-                    val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                    val feedCount = currentFeedCountState.value
-                    val canLoadMore = canLoadMoreState.value
-                    canLoadMore &&
-                        feedCount > 0 &&
-                        totalItems > 0 &&
-                        lastVisibleIndex >= totalItems - 12 &&
-                        lastLoadMoreTriggeredAtCount != feedCount
-                }
-                    .distinctUntilChanged()
-                    .collect { shouldTrigger ->
-                        if (shouldTrigger) {
-                            lastLoadMoreTriggeredAtCount = currentFeedCountState.value
-                            onLoadMore()
-                        }
-                    }
-            }
-
-            val coroutineScope = rememberCoroutineScope()
-            val showScrollToTop by remember(gridState) {
-                derivedStateOf { gridState.firstVisibleItemIndex > 15 }
-            }
-
-            val pullToRefreshState = rememberPullToRefreshState()
-
-            // Body: Dedicated Double VerticalPager (no PullToRefreshBox) OR Pull-to-Refresh Staggered Grid
-            if (uiState.selectedTab == HomeTab.DOUBLE) {
-                val effectiveDoubleItems = uiState.doubleWallpapers.ifEmpty { doubleWallpapers }
-                DoubleWallpapersFeed(
-                    items = effectiveDoubleItems,
-                    isLoading = isDoubleLoading,
-                    selectedMode = uiState.doubleFilterMode,
-                    onSelectMode = onSelectDoubleFilterMode,
-                    onItemClick = onOpenDoubleDetail,
-                    onRetry = onRefresh,
-                    scrollToTopSignal = uiState.scrollToTopSignal,
-                    scrollToTopTick = scrollToTopTick,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                )
-            } else {
-                PullToRefreshBox(
-                    isRefreshing = uiState.isRefreshing,
-                    onRefresh = onRefresh,
-                    state = pullToRefreshState,
-                    indicator = {
-                        PullToRefreshDefaults.Indicator(
-                            state = pullToRefreshState,
-                            isRefreshing = uiState.isRefreshing,
-                            containerColor = ObsidianSurfaceElevated,
-                            color = if (uiState.isLiveTab) PremiumGold else CrimsonBlade,
-                            modifier = Modifier.align(Alignment.TopCenter),
-                        )
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .testTag("home_pull_to_refresh"),
-                ) {
-                LazyVerticalStaggeredGrid(
-                    state = gridState,
-                    columns = StaggeredGridCells.Fixed(columnCount),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalItemSpacing = 12.dp,
+                HorizontalPager(
+                    state = tabPagerState,
+                    beyondViewportPageCount = 1,
+                    key = { pageIndex -> allTabs.getOrNull(pageIndex)?.name ?: "tab_fallback_$pageIndex" },
                     modifier = Modifier
                         .fillMaxSize()
-                        .testTag("home_staggered_grid"),
-                ) {
-                // 5 vertical highlight cards on ONE single row (ONLY when on Discover tab)
-                if (uiState.selectedTab == HomeTab.DISCOVER) {
-                    item(key = "home_highlight_strip", span = StaggeredGridItemSpan.FullLine) {
-                        val artworksCover = staticFacets.featuredCarousel.firstOrNull()
-                            ?.let { it.thumbnailUrl.ifBlank { it.imageUrl } }
-                            ?: uiState.trendingBanners.firstOrNull()?.thumbnailUrl
-                        val doubleCover = uiState.doubleWallpapers.ifEmpty { doubleWallpapers }
-                            .firstOrNull()
-                            ?.let { it.lockThumbUrl.ifBlank { it.lockFullUrl } }
+                        .testTag("home_tab_pager"),
+                ) { pageIndex ->
+                    val pageTab = allTabs.getOrNull(pageIndex) ?: return@HorizontalPager
+                    val isActivePage = pageTab == uiState.selectedTab
+                    when (pageTab) {
+                        HomeTab.DOUBLE -> {
+                            DoubleWallpapersFeed(
+                                items = effectiveDoubleItemsAll,
+                                isLoading = isDoubleLoading,
+                                selectedMode = uiState.doubleFilterMode,
+                                onSelectMode = onSelectDoubleFilterMode,
+                                onItemClick = onOpenDoubleDetail,
+                                onRetry = onRefresh,
+                                scrollToTopSignal = uiState.scrollToTopSignal,
+                                scrollToTopTick = scrollToTopTick,
+                                isActivePage = isActivePage,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+
+                        HomeTab.MATCHING -> {
+                            MatchingWallpapersFeed(
+                                items = effectiveMatchingItemsAll,
+                                isLoading = isMatchingLoading,
+                                selectedFilterTab = uiState.matchingFilterTab,
+                                onSelectFilterTab = onSelectMatchingFilterTab,
+                                onItemClick = onOpenMatchingDetail,
+                                onRetry = onRefresh,
+                                scrollToTopSignal = uiState.scrollToTopSignal,
+                                scrollToTopTick = scrollToTopTick,
+                                isActivePage = isActivePage,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+
+                        HomeTab.SPATIAL_3D -> {
+                            val effectiveSpatialItems = uiState.spatialItems.ifEmpty { spatialWallpapers }
+                            SpatialWallpapersFeed(
+                                items = effectiveSpatialItems,
+                                isLoading = isSpatialLoading,
+                                onItemClick = onOpenSpatialDetail,
+                                onRetry = onRefresh,
+                                scrollToTopSignal = uiState.scrollToTopSignal,
+                                scrollToTopTick = scrollToTopTick,
+                                isActivePage = isActivePage,
+                                gridState = spatialGridState,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+
+                        HomeTab.RATING -> {
+                            val ratingList = uiState.ratingItems
+                            RatingWallpapersFeed(
+                                items = ratingList,
+                                isLoading = ratingList.isEmpty() && isRatingLoading,
+                                isRefreshing = isActivePage && (uiState.isRefreshing || (isRatingLoading && ratingList.isNotEmpty())),
+                                onItemClick = { clickedWallpaper ->
+                                    val clickedIndex = ratingList
+                                        .indexOfFirst { it.id == clickedWallpaper.id }
+                                        .coerceAtLeast(0)
+                                    onOpenRatingWallpaper(clickedIndex, clickedWallpaper)
+                                },
+                                onRefresh = onRefresh,
+                                scrollToTopSignal = uiState.scrollToTopSignal,
+                                scrollToTopTick = scrollToTopTick,
+                                isActivePage = isActivePage,
+                                listState = ratingListState,
+                                errorMessage = ratingErrorMessage,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+
+                        else -> {
+                            val isThreeColumnPage = pageTab == HomeTab.DISCOVER ||
+                                pageTab == HomeTab.ARTWORKS ||
+                                pageTab == HomeTab.LIVE
+                            val tabGridState = when (pageTab) {
+                                HomeTab.DISCOVER -> discoverGridState
+                                HomeTab.ARTWORKS -> artworksGridState
+                                HomeTab.LIVE -> liveGridState
+                                HomeTab.AI_ART -> aiArtGridState
+                                else -> discoverGridState
+                            }
+                            HomeGridTabPage(
+                                pageTab = pageTab,
+                                isActivePage = isActivePage,
+                                isThreeColumnTab = isThreeColumnPage,
+                                columnCount = if (isThreeColumnPage) threeColumnCount else standardColumnCount,
+                                gridState = tabGridState,
+                                uiState = uiState,
+                                staticFacets = staticFacets,
+                                favoriteIdsState = favoriteIdsState,
+                                doubleWallpapers = doubleWallpapers,
+                                spatialWallpapers = spatialWallpapers,
+                                scrollToTopTick = scrollToTopTick,
+                                onResetHeaderOffset = { headerOffsetPx = 0f },
+                                onSelectHomeTab = onSelectHomeTab,
+                                onSelectPopularSeries = onSelectPopularSeries,
+                                onClearStaticFilters = onClearStaticFilters,
+                                onToggleLiveCategory = onToggleLiveCategory,
+                                onToggleLiveTag = onToggleLiveTag,
+                                onClearLiveFilters = onClearLiveFilters,
+                                onRefresh = onRefresh,
+                                onLoadMore = onLoadMore,
+                                onOpenDetail = onOpenDetail,
+                                onOpenWallpaper = onOpenFeaturedWallpaper,
+                                onToggleFavorite = onToggleFavorite,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HomeGridTabPage(
+    pageTab: HomeTab,
+    isActivePage: Boolean,
+    isThreeColumnTab: Boolean,
+    columnCount: Int,
+    gridState: LazyGridState,
+    uiState: HomeUiState,
+    staticFacets: StaticCatalogFacets,
+    favoriteIdsState: State<Set<String>>,
+    doubleWallpapers: List<DoubleWallpaperItem>,
+    spatialWallpapers: List<SpatialWallpaperItem>,
+    scrollToTopTick: Int,
+    onResetHeaderOffset: () -> Unit,
+    onSelectHomeTab: (HomeTab) -> Unit,
+    onSelectPopularSeries: (String?) -> Unit,
+    onClearStaticFilters: () -> Unit,
+    onToggleLiveCategory: (String) -> Unit,
+    onToggleLiveTag: (String) -> Unit,
+    onClearLiveFilters: () -> Unit,
+    onRefresh: () -> Unit,
+    onLoadMore: () -> Unit,
+    onOpenDetail: (Int) -> Unit,
+    onOpenWallpaper: (AppWallpaper) -> Unit,
+    onToggleFavorite: (AppWallpaper) -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    val coroutineScope = rememberCoroutineScope()
+    val isDiscoverTab = pageTab == HomeTab.DISCOVER
+    val isLivePage = pageTab == HomeTab.LIVE
+    val gridSpacing = if (isThreeColumnTab) 6.dp else 10.dp
+    val horizontalPadding = if (isThreeColumnTab) 10.dp else 16.dp
+
+    val rawPageItems = uiState.itemsForGridTab(pageTab).ifEmpty {
+        if (isActivePage) (uiState.feedStatus as? FeedStatus.Success)?.items.orEmpty() else emptyList()
+    }
+    val pageItems = remember(rawPageItems) {
+        rawPageItems.distinctBy { it.id }
+    }
+    val pageGridEntries = remember(pageItems) {
+        if (pageItems.isEmpty()) {
+            emptyList()
+        } else {
+            buildFeedWithNativeAds(
+                wallpapers = pageItems,
+                interval = AdMobConstants.GRID_NATIVE_AD_INTERVAL,
+            )
+        }
+    }
+
+    var lastHandledFeedScrollSignal by rememberSaveable(pageTab.name) {
+        mutableIntStateOf(uiState.scrollToTopSignal)
+    }
+    var lastHandledNavScrollTick by rememberSaveable(pageTab.name) {
+        mutableIntStateOf(scrollToTopTick)
+    }
+
+    LaunchedEffect(uiState.scrollToTopSignal, isActivePage) {
+        if (uiState.scrollToTopSignal != lastHandledFeedScrollSignal) {
+            lastHandledFeedScrollSignal = uiState.scrollToTopSignal
+            if (isActivePage && (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0)) {
+                gridState.scrollToItem(0, 0)
+            }
+        }
+    }
+
+    LaunchedEffect(scrollToTopTick, isActivePage) {
+        if (scrollToTopTick != lastHandledNavScrollTick) {
+            lastHandledNavScrollTick = scrollToTopTick
+            if (isActivePage && (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0)) {
+                if (gridState.firstVisibleItemIndex <= 15) {
+                    gridState.animateScrollToItem(0)
+                } else {
+                    gridState.scrollToItem(0, 0)
+                }
+            }
+        }
+    }
+
+    val currentFeedCountState = rememberUpdatedState(
+        if (isActivePage) (uiState.feedStatus as? FeedStatus.Success)?.items?.size ?: 0 else 0,
+    )
+    val canLoadMoreState = rememberUpdatedState(
+        isActivePage && uiState.hasMore && !uiState.isLoadingMore,
+    )
+    var lastLoadMoreTriggeredAtCount by remember(
+        pageTab,
+        uiState.selectedTab,
+        uiState.selectedPopularSeriesKey,
+        uiState.activeQuery,
+        uiState.isLiveTab,
+        uiState.liveFilter,
+        uiState.staticFilter,
+        uiState.filter,
+    ) {
+        mutableIntStateOf(-1)
+    }
+
+    LaunchedEffect(uiState.isRefreshing, isActivePage) {
+        if (isActivePage && uiState.isRefreshing) {
+            lastLoadMoreTriggeredAtCount = -1
+        }
+    }
+
+    LaunchedEffect(
+        gridState,
+        isActivePage,
+        pageTab,
+        uiState.selectedTab,
+        uiState.selectedPopularSeriesKey,
+        uiState.activeQuery,
+        uiState.isLiveTab,
+        uiState.liveFilter,
+        uiState.staticFilter,
+        uiState.filter,
+    ) {
+        if (!isActivePage) return@LaunchedEffect
+        snapshotFlow {
+            val layoutInfo = gridState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val feedCount = currentFeedCountState.value
+            val canLoadMore = canLoadMoreState.value
+            canLoadMore &&
+                feedCount > 0 &&
+                totalItems > 0 &&
+                lastVisibleIndex >= totalItems - 12 &&
+                lastLoadMoreTriggeredAtCount != feedCount
+        }
+            .distinctUntilChanged()
+            .collect { shouldTrigger ->
+                if (shouldTrigger) {
+                    lastLoadMoreTriggeredAtCount = currentFeedCountState.value
+                    onLoadMore()
+                }
+            }
+    }
+
+    val showScrollToTop by remember(gridState, isActivePage) {
+        derivedStateOf { isActivePage && gridState.firstVisibleItemIndex > 15 }
+    }
+    val pullToRefreshState = rememberPullToRefreshState()
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        PullToRefreshBox(
+            isRefreshing = isActivePage && uiState.isRefreshing,
+            onRefresh = onRefresh,
+            state = pullToRefreshState,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullToRefreshState,
+                    isRefreshing = isActivePage && uiState.isRefreshing,
+                    containerColor = ObsidianSurfaceElevated,
+                    color = if (isLivePage) PremiumGold else CrimsonBlade,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (isActivePage) Modifier.testTag("home_pull_to_refresh") else Modifier),
+        ) {
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Fixed(columnCount),
+                contentPadding = PaddingValues(
+                    start = horizontalPadding,
+                    end = horizontalPadding,
+                    top = 8.dp,
+                    bottom = 24.dp,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+                verticalArrangement = Arrangement.spacedBy(gridSpacing),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (isActivePage) Modifier.testTag("home_staggered_grid") else Modifier),
+            ) {
+                // 5 vertical highlight cards on ONE single row (ONLY on Discover tab)
+                if (isDiscoverTab) {
+                    item(key = "home_highlight_strip", span = { GridItemSpan(maxLineSpan) }) {
+                        val effectiveDoubleList = uiState.doubleWallpapers.ifEmpty { doubleWallpapers }
+                        val effectiveSpatialList = uiState.spatialWallpapers.ifEmpty { spatialWallpapers }
+                        val artworksCover = remember(staticFacets.featuredCarousel, uiState.trendingBanners) {
+                            pickBrightestArtworkCover(
+                                staticFacets.featuredCarousel.ifEmpty { uiState.trendingBanners },
+                            )
+                        }
+                        val firstDouble = effectiveDoubleList.firstOrNull()
+                        val doubleLockCover = firstDouble?.let { it.lockThumbUrl.ifBlank { it.lockFullUrl } }
+                        val doubleHomeCover = firstDouble?.let { it.homeThumbUrl.ifBlank { it.homeFullUrl } }
+                        val spatialCover = remember(effectiveSpatialList) {
+                            pickBrightestSpatialCover(effectiveSpatialList)
+                        }
                         val highlightCards = remember(
                             artworksCover,
                             uiState.liveHighlightCoverUrl,
-                            doubleCover,
+                            doubleLockCover,
+                            doubleHomeCover,
+                            spatialCover,
                             staticFacets.aiArtCoverUrl,
                         ) {
                             listOf(
-                                HomeHighlightItem(HomeTab.ARTWORKS, artworksCover),
-                                HomeHighlightItem(HomeTab.LIVE, uiState.liveHighlightCoverUrl),
-                                HomeHighlightItem(HomeTab.DOUBLE, doubleCover),
-                                HomeHighlightItem(HomeTab.PARALLAX, null),
-                                HomeHighlightItem(HomeTab.AI_ART, staticFacets.aiArtCoverUrl),
+                                HomeHighlightItem(
+                                    tab = HomeTab.ARTWORKS,
+                                    coverUrl = artworksCover,
+                                ),
+                                HomeHighlightItem(
+                                    tab = HomeTab.LIVE,
+                                    coverUrl = uiState.liveHighlightCoverUrl,
+                                    isPremiumCrown = true,
+                                ),
+                                HomeHighlightItem(
+                                    tab = HomeTab.DOUBLE,
+                                    coverUrl = doubleLockCover,
+                                    secondaryCoverUrl = doubleHomeCover,
+                                    isPremiumCrown = true,
+                                ),
+                                HomeHighlightItem(
+                                    tab = HomeTab.SPATIAL_3D,
+                                    coverUrl = spatialCover,
+                                    isPremiumCrown = true,
+                                ),
+                                HomeHighlightItem(
+                                    tab = HomeTab.AI_ART,
+                                    coverUrl = staticFacets.aiArtCoverUrl,
+                                ),
                             )
                         }
                         HomeHighlightStrip(
@@ -404,9 +722,9 @@ fun HomeScreen(
                     }
                 }
 
-                // Artworks tab: Popular Series pill strip + Refresh button (no Category chips)
-                if (uiState.selectedTab == HomeTab.ARTWORKS) {
-                    item(key = "home_artworks_popular_series_bar", span = StaggeredGridItemSpan.FullLine) {
+                // Artworks tab: Popular Series pill strip + Refresh button
+                if (pageTab == HomeTab.ARTWORKS) {
+                    item(key = "home_artworks_popular_series_bar", span = { GridItemSpan(maxLineSpan) }) {
                         ArtworksPopularSeriesBar(
                             popularSeries = staticFacets.popularSeries,
                             selectedSeriesKey = uiState.selectedPopularSeriesKey,
@@ -420,9 +738,13 @@ fun HomeScreen(
                 }
 
                 // Live tab: preserve existing LiveCatalogFilterSection untouched
-                if (uiState.selectedTab == HomeTab.LIVE) {
-                    item(key = "home_catalog_filter_section", span = StaggeredGridItemSpan.FullLine) {
-                        val currentResultCount = (uiState.feedStatus as? FeedStatus.Success)?.items?.size
+                if (isLivePage) {
+                    item(key = "home_catalog_filter_section", span = { GridItemSpan(maxLineSpan) }) {
+                        val currentResultCount = if (isActivePage) {
+                            (uiState.feedStatus as? FeedStatus.Success)?.items?.size
+                        } else {
+                            null
+                        }
                         LiveCatalogFilterSection(
                             filterState = uiState.liveFilter,
                             facets = uiState.liveCatalogFacets,
@@ -444,33 +766,41 @@ fun HomeScreen(
                     }
                 }
 
-                if (!uiState.bannerMessage.isNullOrBlank()) {
-                    item(span = StaggeredGridItemSpan.FullLine) {
-                        RateLimitBanner(message = uiState.bannerMessage)
+                if (isActivePage && !uiState.bannerMessage.isNullOrBlank()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        RateLimitBanner(
+                            message = UserFacingErrorMapper.sanitizeMessage(uiState.bannerMessage),
+                        )
                     }
                 }
 
-                when (val status = uiState.feedStatus) {
+                val effectiveStatus: FeedStatus = when {
+                    isActivePage && uiState.feedStatus is FeedStatus.Error -> uiState.feedStatus
+                    pageItems.isNotEmpty() -> FeedStatus.Success(pageItems)
+                    isActivePage -> uiState.feedStatus
+                    else -> FeedStatus.Loading
+                }
+                when (val status = effectiveStatus) {
                     FeedStatus.Loading -> {
-                        val shimmerRatio = if (uiState.isLiveTab) 0.58f else 0.66f
-                        items(8) {
+                        val shimmerCount = if (isThreeColumnTab) 12 else 8
+                        items(shimmerCount) {
                             ShimmerBox(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .aspectRatio(shimmerRatio)
-                                    .clip(RoundedCornerShape(18.dp)),
+                                    .aspectRatio(9f / 16f)
+                                    .clip(RoundedCornerShape(14.dp)),
                             )
                         }
                     }
 
                     is FeedStatus.Error -> {
-                        item(span = StaggeredGridItemSpan.FullLine) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
                             EmptyFeedCard(
-                                message = status.message,
-                                isLive = uiState.isLiveTab,
+                                message = UserFacingErrorMapper.sanitizeMessage(status.message),
+                                isLive = isLivePage,
                                 onRetry = onRefresh,
                                 onBrowseAll = {
-                                    when (uiState.selectedTab) {
+                                    when (pageTab) {
                                         HomeTab.LIVE -> onClearLiveFilters()
                                         HomeTab.ARTWORKS -> onClearStaticFilters()
                                         else -> onSelectHomeTab(HomeTab.ARTWORKS)
@@ -481,139 +811,141 @@ fun HomeScreen(
                     }
 
                     is FeedStatus.Success -> {
-                        if (gridEntries.isEmpty()) {
-                            item(span = StaggeredGridItemSpan.FullLine) {
-                                if (uiState.selectedTab.isComingSoonPlaceholder) {
+                        if (pageGridEntries.isEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                if (pageTab.isComingSoonPlaceholder) {
                                     ComingSoonTabCard(
-                                        tab = uiState.selectedTab,
+                                        tab = pageTab,
                                         onExploreArtworks = { onSelectHomeTab(HomeTab.ARTWORKS) },
                                     )
                                 } else {
                                     EmptyFeedCard(
-                                        message = if (uiState.selectedTab == HomeTab.AI_ART) {
+                                        message = if (pageTab == HomeTab.AI_ART) {
                                             "No AI Art wallpapers found in the current catalog yet."
                                         } else {
                                             "No wallpapers match this tab right now."
                                         },
-                                        isLive = uiState.isLiveTab,
+                                        isLive = isLivePage,
                                         onRetry = onRefresh,
                                         onBrowseAll = { onSelectHomeTab(HomeTab.ARTWORKS) },
                                     )
                                 }
                             }
                         } else {
-                        itemsIndexed(
-                            items = gridEntries,
-                            key = { _, entry ->
-                                when (entry) {
-                                    is WallpaperGridEntry.WallpaperItem -> entry.wallpaper.id
-                                    is WallpaperGridEntry.NativeAdSlot -> entry.slotKey
-                                }
-                            },
-                            span = { _, entry ->
-                                when (entry) {
-                                    is WallpaperGridEntry.NativeAdSlot -> StaggeredGridItemSpan.FullLine
-                                    is WallpaperGridEntry.WallpaperItem -> StaggeredGridItemSpan.SingleLane
-                                }
-                            },
-                        ) { _, entry ->
-                            when (entry) {
-                                is WallpaperGridEntry.NativeAdSlot -> {
-                                    NativeAdCard(
-                                        style = NativeAdStyle.GRID_CARD,
-                                        slotKey = entry.slotKey,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-
-                                is WallpaperGridEntry.WallpaperItem -> {
-                                    val index = entry.originalIndex
-                                    val wallpaper = entry.wallpaper
-                                    // Uniform card dimensions across each feed for clean visual alignment:
-                                    // Live Wallpapers: uniform 0.58f (9:15.5 phone portrait);
-                                    // 4K Artworks: uniform 0.66f (2:3 showcase frame).
-                                    val uniformCardRatio = if (wallpaper.isLive) 0.58f else 0.66f
-                                    val isFavorite by remember(wallpaper.id, favoriteIdsState) {
-                                        derivedStateOf { wallpaper.id in favoriteIdsState.value }
+                            itemsIndexed(
+                                items = pageGridEntries,
+                                key = { _, entry ->
+                                    when (entry) {
+                                        is WallpaperGridEntry.WallpaperItem -> entry.wallpaper.id
+                                        is WallpaperGridEntry.NativeAdSlot -> entry.slotKey
                                     }
-                                    WallpaperStaggeredCard(
-                                        wallpaper = wallpaper,
-                                        staggeredRatio = uniformCardRatio,
-                                        isFavorite = isFavorite,
-                                        onClick = { onOpenDetail(index) },
-                                        onToggleFavorite = { onToggleFavorite(wallpaper) },
-                                    )
+                                },
+                                span = { _, entry ->
+                                    when (entry) {
+                                        is WallpaperGridEntry.NativeAdSlot -> GridItemSpan(maxLineSpan)
+                                        is WallpaperGridEntry.WallpaperItem -> GridItemSpan(1)
+                                    }
+                                },
+                            ) { _, entry ->
+                                when (entry) {
+                                    is WallpaperGridEntry.NativeAdSlot -> {
+                                        NativeAdCard(
+                                            style = NativeAdStyle.GRID_CARD,
+                                            slotKey = entry.slotKey,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+
+                                    is WallpaperGridEntry.WallpaperItem -> {
+                                        val index = entry.originalIndex
+                                        val wallpaper = entry.wallpaper
+                                        val isFavorite by remember(wallpaper.id, favoriteIdsState) {
+                                            derivedStateOf { wallpaper.id in favoriteIdsState.value }
+                                        }
+                                        WallpaperStaggeredCard(
+                                            wallpaper = wallpaper,
+                                            staggeredRatio = 9f / 16f,
+                                            isFavorite = isFavorite,
+                                            compactMode = isThreeColumnTab,
+                                            onClick = {
+                                                if (isActivePage) {
+                                                    onOpenDetail(index)
+                                                } else {
+                                                    onOpenWallpaper(wallpaper)
+                                                }
+                                            },
+                                            onToggleFavorite = { onToggleFavorite(wallpaper) },
+                                        )
+                                    }
                                 }
                             }
-                        }
 
-                        if (uiState.isLoadingMore || uiState.hasMore) {
-                            item(span = StaggeredGridItemSpan.FullLine) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (uiState.isLoadingMore) {
-                                        androidx.compose.material3.CircularProgressIndicator(
-                                            color = CrimsonBlade,
-                                            modifier = Modifier.size(28.dp),
-                                        )
-                                    } else {
-                                        Button(
-                                            onClick = onLoadMore,
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = ObsidianSurfaceElevated,
-                                                contentColor = InkWhite,
-                                            ),
-                                            shape = RoundedCornerShape(14.dp),
-                                        ) {
-                                            Text("Load More Wallpapers")
+                            if (isActivePage && (uiState.isLoadingMore || uiState.hasMore)) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (uiState.isLoadingMore) {
+                                            androidx.compose.material3.CircularProgressIndicator(
+                                                color = CrimsonBlade,
+                                                modifier = Modifier.size(28.dp),
+                                            )
+                                        } else {
+                                            Button(
+                                                onClick = onLoadMore,
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = ObsidianSurfaceElevated,
+                                                    contentColor = InkWhite,
+                                                ),
+                                                shape = RoundedCornerShape(14.dp),
+                                            ) {
+                                                Text("Load More Wallpapers")
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                        }
                     }
                 }
-                }
+            }
 
-                // Top-Center "Scroll to Top" Floating Action Button when deep in the feed (> 15 items)
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showScrollToTop,
-                    enter = fadeIn() + slideInVertically { -it },
-                    exit = fadeOut() + slideOutVertically { -it },
+            // Top-Center "Scroll to Top" Floating Action Button when deep in the feed (> 15 items)
+            AnimatedVisibility(
+                visible = showScrollToTop,
+                enter = fadeIn() + slideInVertically { -it },
+                exit = fadeOut() + slideOutVertically { -it },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp),
+            ) {
+                FloatingActionButton(
+                    onClick = {
+                        onResetHeaderOffset()
+                        coroutineScope.launch {
+                            gridState.animateScrollToItem(0)
+                        }
+                    },
+                    shape = CircleShape,
+                    containerColor = ObsidianSurfaceElevated.copy(alpha = 0.94f),
+                    contentColor = CrimsonBlade,
+                    elevation = FloatingActionButtonDefaults.elevation(
+                        defaultElevation = 8.dp,
+                        pressedElevation = 12.dp,
+                    ),
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 12.dp),
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .border(1.dp, CrimsonBlade.copy(alpha = 0.55f), CircleShape)
+                        .testTag("scroll_to_top_fab"),
                 ) {
-                    FloatingActionButton(
-                        onClick = {
-                            coroutineScope.launch {
-                                gridState.animateScrollToItem(0)
-                            }
-                        },
-                        shape = CircleShape,
-                        containerColor = ObsidianSurfaceElevated.copy(alpha = 0.94f),
-                        contentColor = CrimsonBlade,
-                        elevation = FloatingActionButtonDefaults.elevation(
-                            defaultElevation = 8.dp,
-                            pressedElevation = 12.dp,
-                        ),
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .border(1.dp, CrimsonBlade.copy(alpha = 0.55f), CircleShape)
-                            .testTag("scroll_to_top_fab"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowUpward,
-                            contentDescription = "Scroll to top",
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowUpward,
+                        contentDescription = "Scroll to top",
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
             }
         }
@@ -624,11 +956,10 @@ fun HomeScreen(
 private fun HomeSearchHeader(
     query: String,
     isLiveTab: Boolean,
-    activeFilterLabel: String,
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
     onClear: () -> Unit,
-    onOpenFilter: () -> Unit,
+    onOpenDrawer: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -730,7 +1061,7 @@ private fun HomeSearchHeader(
         }
 
         FilledTonalIconButton(
-            onClick = onOpenFilter,
+            onClick = onOpenDrawer,
             colors = IconButtonDefaults.filledTonalIconButtonColors(
                 containerColor = ObsidianSurfaceElevated,
                 contentColor = InkWhite,
@@ -742,9 +1073,9 @@ private fun HomeSearchHeader(
                 .testTag("filter_button"),
         ) {
             Icon(
-                imageVector = Icons.Rounded.Tune,
-                contentDescription = "Open quality filter ($activeFilterLabel)",
-                tint = CyberCyan,
+                imageVector = Icons.Rounded.Menu,
+                contentDescription = stringResource(id = R.string.drawer_open_cd),
+                tint = InkWhite,
             )
         }
     }
@@ -753,7 +1084,57 @@ private fun HomeSearchHeader(
 private data class HomeHighlightItem(
     val tab: HomeTab,
     val coverUrl: String?,
+    val secondaryCoverUrl: String? = null,
+    val isPremiumCrown: Boolean = false,
 )
+
+private val BRIGHT_COVER_HINTS = setOf(
+    "bright", "light", "vibrant", "colorful", "neon", "sakura", "sky", "sun",
+    "sunset", "gold", "fire", "cyan", "pink", "pastel", "flower", "summer",
+    "white", "glow", "magic", "rainbow",
+)
+private val DARK_COVER_HINTS = setOf(
+    "dark", "amoled", "black", "monochrome", "grayscale", "shadow", "noir", "horror",
+)
+
+private fun pickBrightestArtworkCover(items: List<AppWallpaper>): String? {
+    if (items.isEmpty()) return null
+    val best = items
+        .filter { it.thumbnailUrl.isNotBlank() || it.imageUrl.isNotBlank() }
+        .maxByOrNull { item ->
+            var score = 0
+            val tokens = (item.tags + item.title.lowercase().split(' ')).map { it.trim().lowercase() }
+            if (tokens.any { token -> BRIGHT_COVER_HINTS.any { hint -> token.contains(hint) } }) score += 3
+            if (tokens.any { token -> DARK_COVER_HINTS.any { hint -> token.contains(hint) } }) score -= 3
+            score
+        }
+    return best?.let { it.thumbnailUrl.ifBlank { it.imageUrl } }
+}
+
+private fun pickBrightestSpatialCover(items: List<SpatialWallpaperItem>): String? {
+    if (items.isEmpty()) return null
+    val best = items
+        .filter { it.thumbUrl.isNotBlank() || it.fullUrl.isNotBlank() }
+        .maxByOrNull { item ->
+            var score = 0f
+            if (item.tone.equals("light", ignoreCase = true)) score += 3.0f
+            if (item.tone.equals("dark", ignoreCase = true)) score -= 1.5f
+            val hex = item.dominantColor?.trim()?.removePrefix("#")
+            if (hex != null && hex.length == 6) {
+                val r = hex.substring(0, 2).toIntOrNull(16)
+                val g = hex.substring(2, 4).toIntOrNull(16)
+                val b = hex.substring(4, 6).toIntOrNull(16)
+                if (r != null && g != null && b != null) {
+                    val luminance = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+                    score += luminance * 4.0f
+                }
+            }
+            if (item.tags.any { tag -> BRIGHT_COVER_HINTS.any { hint -> tag.contains(hint) } }) score += 1.5f
+            if (item.tags.any { tag -> DARK_COVER_HINTS.any { hint -> tag.contains(hint) } }) score -= 1.5f
+            score
+        }
+    return best?.let { it.thumbUrl.ifBlank { it.fullUrl } }
+}
 
 @Composable
 private fun HomeTabBar(
@@ -857,7 +1238,68 @@ private fun HomeHighlightStrip(
                     .testTag("highlight_card_${item.tab.name.lowercase()}"),
             ) {
                 val url = item.coverUrl?.takeIf { it.isNotBlank() }
-                if (url != null) {
+                val secondaryUrl = item.secondaryCoverUrl?.takeIf { it.isNotBlank() && it != url }
+
+                if (item.tab == HomeTab.DOUBLE && url != null && secondaryUrl != null) {
+                    // GPU-accelerated Lockscreen <-> Homescreen crossfade directly on the Double highlight card
+                    var showHome by remember(url, secondaryUrl) { mutableStateOf(false) }
+                    LaunchedEffect(url, secondaryUrl) {
+                        while (true) {
+                            delay(1_800L)
+                            showHome = !showHome
+                        }
+                    }
+                    val homeAlpha by animateFloatAsState(
+                        targetValue = if (showHome) 1f else 0f,
+                        animationSpec = tween(
+                            durationMillis = 450,
+                            easing = FastOutSlowInEasing,
+                        ),
+                        label = "highlight_double_crossfade_alpha",
+                    )
+                    val lockRequest = remember(url, cardWidthPx, cardHeightPx) {
+                        ImageRequest.Builder(context)
+                            .data(url)
+                            .size(cardWidthPx, cardHeightPx)
+                            .precision(Precision.INEXACT)
+                            .scale(Scale.FILL)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .crossfade(false)
+                            .build()
+                    }
+                    val homeRequest = remember(secondaryUrl, cardWidthPx, cardHeightPx) {
+                        ImageRequest.Builder(context)
+                            .data(secondaryUrl)
+                            .size(cardWidthPx, cardHeightPx)
+                            .precision(Precision.INEXACT)
+                            .scale(Scale.FILL)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .crossfade(false)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = lockRequest,
+                        contentDescription = "${item.tab.label} wallpapers",
+                        contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.Medium,
+                        placeholder = painterResource(id = R.drawable.img_splash_bg),
+                        error = painterResource(id = R.drawable.img_splash_bg),
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    AsyncImage(
+                        model = homeRequest,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.Medium,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = homeAlpha
+                            },
+                    )
+                } else if (url != null) {
                     val request = remember(url, cardWidthPx, cardHeightPx) {
                         ImageRequest.Builder(context)
                             .data(url)
@@ -899,6 +1341,26 @@ private fun HomeHighlightStrip(
                         ),
                 )
 
+                if (item.isPremiumCrown) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(5.dp)
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .testTag("highlight_vip_badge_${item.tab.name.lowercase()}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WorkspacePremium,
+                            contentDescription = "Premium feature",
+                            tint = Color(0xFFFFD54F),
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+
                 Text(
                     text = item.tab.label.uppercase(),
                     style = MaterialTheme.typography.labelSmall.copy(
@@ -932,6 +1394,9 @@ private fun ArtworksPopularSeriesBar(
     val context = LocalContext.current
     val density = LocalDensity.current
     val thumbSizePx = with(density) { 20.dp.roundToPx().coerceAtLeast(48) }
+    val safePopularSeries = remember(popularSeries) {
+        popularSeries.distinctBy { it.normalizedKey }
+    }
 
     Row(
         modifier = modifier
@@ -975,7 +1440,7 @@ private fun ArtworksPopularSeriesBar(
             }
 
             items(
-                items = popularSeries,
+                items = safePopularSeries,
                 key = { it.normalizedKey },
             ) { series ->
                 val isSelected = selectedSeriesKey.equals(series.normalizedKey, ignoreCase = true)

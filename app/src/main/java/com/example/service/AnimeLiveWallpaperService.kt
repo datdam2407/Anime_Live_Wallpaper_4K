@@ -303,6 +303,22 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                     }
                 } else if (engineVisible && width > 0 && height > 0) {
                     startOrReloadPlayback(forceReload = false)
+                } else if (!hasRenderedFirstFrame && width > 0 && height > 0) {
+                    prePlaybackFrameJob?.cancel()
+                    prePlaybackFrameJob = engineScope.launch(Dispatchers.IO) {
+                        getOrLoadPosterBitmap(localFile) ?: return@launch
+                        synchronized(surfaceRenderLock) {
+                            if (surface.isValid &&
+                                attachedSurface == null &&
+                                exoPlayer == null &&
+                                fallbackMediaPlayer == null &&
+                                !hasRenderedFirstFrame &&
+                                !inStaticCanvasFallbackMode
+                            ) {
+                                renderGlesPrePlaybackFrame(surface, localFile)
+                            }
+                        }
+                    }
                 }
             }
         }

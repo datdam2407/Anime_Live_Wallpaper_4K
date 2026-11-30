@@ -1,12 +1,15 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,23 +27,24 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.SupportAgent
+import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,13 +57,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.kuroanimelivewallpapers.app.R
+import androidx.core.content.ContextCompat
 import com.example.data.local.UserSettings
-import com.example.domain.model.ResolutionTier
 import com.example.ui.theme.CrimsonBlade
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.ElectricViolet
@@ -70,26 +76,41 @@ import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianSurfaceHighest
 import com.example.ui.theme.ObsidianVoid
+import com.kuroanimelivewallpapers.app.R
 
 private val EMAIL_REGEX = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: UserSettings,
     savedCount: Int = 0,
     onOpenSaved: () -> Unit = {},
-    onResolutionSelected: (ResolutionTier) -> Unit,
+    onWifiOnlyDownloadsChanged: (Boolean) -> Unit = {},
+    onUseKuroDirectInstallerChanged: (Boolean) -> Unit = {},
+    onPushNotificationsChanged: (Boolean) -> Unit = {},
+    onPushNotificationPermissionDenied: () -> Unit = {},
+    onClearCache: () -> Unit = {},
     onSubmitWallpaperRequest: (email: String, content: String) -> Unit = { _, _ -> },
     showPrivacyOptionsButton: Boolean = false,
     onOpenPrivacyOptions: () -> Unit = {},
     scrollToTopTick: Int = 0,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var showRequestDialog by remember { mutableStateOf(false) }
-    var showNotificationsDialog by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
     var lastHandledScrollTick by rememberSaveable { mutableIntStateOf(scrollToTopTick) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            onPushNotificationsChanged(true)
+        } else {
+            onPushNotificationsChanged(false)
+            onPushNotificationPermissionDenied()
+        }
+    }
 
     LaunchedEffect(scrollToTopTick) {
         if (scrollToTopTick != lastHandledScrollTick) {
@@ -107,12 +128,6 @@ fun SettingsScreen(
                 showRequestDialog = false
                 onSubmitWallpaperRequest(email, content)
             },
-        )
-    }
-
-    if (showNotificationsDialog) {
-        NotificationsPlaceholderDialog(
-            onDismiss = { showNotificationsDialog = false },
         )
     }
 
@@ -136,7 +151,7 @@ fun SettingsScreen(
                 color = InkWhite,
             )
 
-            // Saved Wallpapers Card (moved from Bottom Navigation into Settings)
+            // 1. Saved Wallpapers / Favorites Card
             Surface(
                 color = ObsidianSurfaceElevated,
                 shape = RoundedCornerShape(20.dp),
@@ -210,56 +225,57 @@ fun SettingsScreen(
                 }
             }
 
-            // Resolution Quality Card (DataStore)
-            Surface(
-                color = ObsidianSurfaceElevated,
-                shape = RoundedCornerShape(20.dp),
-                border = BorderStroke(1.dp, HairlineBorder),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(18.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.HighQuality,
-                            contentDescription = null,
-                            tint = CrimsonBlade,
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "Minimum API Resolution",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = InkWhite,
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Enforces server filtering and resolution checks to prevent blurry wallpapers.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = InkMuted,
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ResolutionTier.entries.forEach { tier ->
-                            FilterChip(
-                                selected = settings.preferredResolution == tier,
-                                onClick = { onResolutionSelected(tier) },
-                                label = { Text(tier.label) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = CrimsonBlade,
-                                    selectedLabelColor = InkWhite,
-                                    containerColor = ObsidianSurfaceHighest,
-                                    labelColor = InkMuted,
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
+            // 2. Data usage group: Wi-Fi only downloads Switch
+            SettingsSwitchGroupCard(
+                sectionTitle = stringResource(id = R.string.settings_data_usage_section),
+                icon = Icons.Rounded.Wifi,
+                iconTint = CyberCyan,
+                title = stringResource(id = R.string.settings_wifi_only_title),
+                subtitle = stringResource(id = R.string.settings_wifi_only_subtitle),
+                checked = settings.wifiOnlyDownloads,
+                onCheckedChange = onWifiOnlyDownloadsChanged,
+                testTag = "settings_wifi_only_switch",
+            )
 
-            // Requests & Updates Card (Request Wallpapers + Notifications)
+            // 3. Setting wallpaper group: KURO Direct Installer Switch
+            SettingsSwitchGroupCard(
+                sectionTitle = stringResource(id = R.string.settings_setting_wallpaper_section),
+                icon = Icons.Rounded.Wallpaper,
+                iconTint = CrimsonBlade,
+                title = stringResource(id = R.string.settings_direct_installer_title),
+                subtitle = stringResource(id = R.string.settings_direct_installer_subtitle),
+                checked = settings.useKuroDirectInstaller,
+                onCheckedChange = onUseKuroDirectInstallerChanged,
+                testTag = "settings_direct_installer_switch",
+            )
+
+            // 4. Notifications group: Push-notifications Switch (Android 13+ runtime POST_NOTIFICATIONS)
+            SettingsSwitchGroupCard(
+                sectionTitle = stringResource(id = R.string.settings_notifications_section),
+                icon = Icons.Rounded.NotificationsActive,
+                iconTint = ElectricViolet,
+                title = stringResource(id = R.string.settings_push_notifications_title),
+                subtitle = stringResource(id = R.string.settings_push_notifications_subtitle),
+                checked = settings.pushNotificationsEnabled,
+                onCheckedChange = { enable ->
+                    if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val granted = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            onPushNotificationsChanged(true)
+                        } else {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    } else {
+                        onPushNotificationsChanged(enable)
+                    }
+                },
+                testTag = "settings_push_notifications_switch",
+            )
+
+            // 5. Storage, Community & Privacy Card (Clear Cache, Request Wallpapers, Ad Privacy)
             Surface(
                 color = ObsidianSurfaceElevated,
                 shape = RoundedCornerShape(20.dp),
@@ -275,7 +291,7 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "Community & Updates",
+                            text = "Storage & Community",
                             style = MaterialTheme.typography.titleMedium,
                             color = InkWhite,
                         )
@@ -283,6 +299,51 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
+                    // Clear Cache row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .clickable(onClick = onClearCache)
+                            .padding(vertical = 8.dp)
+                            .testTag("settings_clear_cache_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CleaningServices,
+                                contentDescription = null,
+                                tint = CyberCyan,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = stringResource(id = R.string.settings_clear_cache_title),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = InkWhite,
+                                )
+                                Text(
+                                    text = stringResource(id = R.string.settings_clear_cache_subtitle),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = InkMuted,
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = stringResource(id = R.string.settings_clear_cache_title),
+                            tint = InkMuted,
+                        )
+                    }
+
+                    HorizontalDivider(color = HairlineBorder)
+
+                    // Request Wallpapers row
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -324,51 +385,25 @@ fun SettingsScreen(
                         )
                     }
 
-                    HorizontalDivider(color = HairlineBorder)
+                }
+            }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp)
-                            .clickable { showNotificationsDialog = true }
-                            .padding(vertical = 8.dp)
-                            .testTag("settings_notifications_row"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.NotificationsNone,
-                                contentDescription = null,
-                                tint = CyberCyan,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = "Notifications",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = InkWhite,
-                                )
-                                Text(
-                                    text = "Check latest artwork & feature drops",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = InkMuted,
-                                )
-                            }
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            contentDescription = "Open Notifications popup",
-                            tint = InkMuted,
+            if (showPrivacyOptionsButton) {
+                Surface(
+                    color = ObsidianSurfaceElevated,
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_privacy_section"),
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Text(
+                            text = stringResource(id = R.string.settings_privacy_section),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = InkWhite,
                         )
-                    }
-
-                    if (showPrivacyOptionsButton) {
-                        HorizontalDivider(color = HairlineBorder)
+                        Spacer(modifier = Modifier.height(10.dp))
 
                         Row(
                             modifier = Modifier
@@ -412,6 +447,86 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingsSwitchGroupCard(
+    sectionTitle: String,
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String,
+) {
+    Surface(
+        color = ObsidianSurfaceElevated,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, HairlineBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = sectionTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = InkWhite,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable { onCheckedChange(!checked) }
+                    .padding(vertical = 4.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 14.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = InkWhite,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = InkMuted,
+                    )
+                }
+                Switch(
+                    checked = checked,
+                    onCheckedChange = onCheckedChange,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = InkWhite,
+                        checkedTrackColor = CrimsonBlade,
+                        uncheckedThumbColor = InkMuted,
+                        uncheckedTrackColor = ObsidianSurfaceHighest,
+                        uncheckedBorderColor = HairlineBorder,
+                    ),
+                    modifier = Modifier.testTag(testTag),
+                )
             }
         }
     }
@@ -520,51 +635,6 @@ private fun RequestWallpapersDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Cancel", color = InkMuted)
-            }
-        },
-    )
-}
-
-@Composable
-private fun NotificationsPlaceholderDialog(
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = ObsidianSurface,
-        titleContentColor = InkWhite,
-        textContentColor = InkMuted,
-        modifier = Modifier.testTag("notifications_dialog"),
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.NotificationsActive,
-                    contentDescription = null,
-                    tint = CyberCyan,
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "Notifications",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = InkWhite,
-                )
-            }
-        },
-        text = {
-            Text(
-                text = "New images are being updated... Stay tuned!",
-                style = MaterialTheme.typography.bodyLarge,
-                color = InkWhite,
-            )
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = CyberCyan),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.testTag("notifications_ok_button"),
-            ) {
-                Text("OK", color = ObsidianVoid)
             }
         },
     )

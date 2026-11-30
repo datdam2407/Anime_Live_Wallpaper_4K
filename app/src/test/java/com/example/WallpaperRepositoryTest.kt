@@ -1158,7 +1158,7 @@ class WallpaperRepositoryTest {
     @Test
     fun `HomeTab AI Art and Rating feeds plus WallpaperColorFilter matrices work as expected`() = runTest {
         assertEquals(
-            listOf("Discover", "Artworks", "Live", "Double", "Parallax", "Matching", "AI Art", "Rating"),
+            listOf("Discover", "Artworks", "3D Spatial", "Live", "Double", "Matching", "AI Art", "Rating"),
             com.example.domain.model.HomeTab.entries.map { it.label },
         )
         assertEquals(
@@ -1166,8 +1166,8 @@ class WallpaperRepositoryTest {
             com.example.ui.state.HomeUiState().selectedTab,
         )
         assertFalse(com.example.domain.model.HomeTab.DOUBLE.isComingSoonPlaceholder)
-        assertTrue(com.example.domain.model.HomeTab.PARALLAX.isComingSoonPlaceholder)
-        assertTrue(com.example.domain.model.HomeTab.MATCHING.isComingSoonPlaceholder)
+        assertFalse(com.example.domain.model.HomeTab.SPATIAL_3D.isComingSoonPlaceholder)
+        assertFalse(com.example.domain.model.HomeTab.MATCHING.isComingSoonPlaceholder)
         assertFalse(com.example.domain.model.HomeTab.DISCOVER.isComingSoonPlaceholder)
         assertFalse(com.example.domain.model.HomeTab.ARTWORKS.isComingSoonPlaceholder)
         assertFalse(com.example.domain.model.HomeTab.AI_ART.isComingSoonPlaceholder)
@@ -1724,6 +1724,451 @@ class WallpaperRepositoryTest {
         val aiResults = repo.searchAiArt("cyber")
         assertEquals(listOf("ai_1"), aiResults.map { it.id })
     }
+
+    @Test
+    fun `MatchingWallpaperRepository supports real CDN schema, HTML failover, Okio disk hydration, 5 precomputed tag tabs with phoneCount fallback, and search`() = runTest {
+        val matchingJson = """
+            {
+              "version": 1,
+              "updatedAt": "2026-11-28T06:00:00Z",
+              "total": 5,
+              "filterTags": ["hot", "new", "couple", "2_friends", "3_friends"],
+              "wallpapers": [
+                {
+                  "id": "m_couple_hot",
+                  "title": "Crimson Eclipse Couple",
+                  "category": "Anime",
+                  "tags": ["hot", "couple"],
+                  "phoneCount": 2,
+                  "images": [
+                    {"thumbUrl": "https://cdn.example.com/t/c1.webp", "fullUrl": "https://cdn.example.com/f/c1.webp"},
+                    {"thumbUrl": "https://cdn.example.com/t/c2.webp", "fullUrl": "https://cdn.example.com/f/c2.webp"}
+                  ],
+                  "width": 2160,
+                  "height": 3840,
+                  "sizeMb": 2.4,
+                  "dominantColor": "#E51C44",
+                  "tone": "dark",
+                  "addedAt": "2026-11-24"
+                },
+                {
+                  "id": "m_two_new",
+                  "title": "Shadow Duo Besties",
+                  "category": "Anime",
+                  "tags": ["new"],
+                  "phoneCount": 2,
+                  "images": [
+                    {"thumbUrl": "https://cdn.example.com/t/f1.webp", "fullUrl": "https://cdn.example.com/f/f1.webp"},
+                    {"thumbUrl": "https://cdn.example.com/t/f2.webp", "fullUrl": "https://cdn.example.com/f/f2.webp"}
+                  ],
+                  "width": 2160,
+                  "height": 3840,
+                  "sizeMb": 1.9,
+                  "dominantColor": "#223344",
+                  "tone": "dark",
+                  "addedAt": "2026-11-28"
+                },
+                {
+                  "id": "m_three_hot",
+                  "title": "Tokyo Night Squad",
+                  "category": "Anime",
+                  "tags": ["hot"],
+                  "phoneCount": 3,
+                  "images": [
+                    {"thumbUrl": "https://cdn.example.com/t/t1.webp", "fullUrl": "https://cdn.example.com/f/t1.webp"},
+                    {"thumbUrl": "https://cdn.example.com/t/t2.webp", "fullUrl": "https://cdn.example.com/f/t2.webp"},
+                    {"thumbUrl": "https://cdn.example.com/t/t3.webp", "fullUrl": "https://cdn.example.com/f/t3.webp"}
+                  ],
+                  "width": 2160,
+                  "height": 3840,
+                  "sizeMb": 3.5,
+                  "dominantColor": "#112233",
+                  "tone": "dark",
+                  "addedAt": "2026-11-26"
+                },
+                {
+                  "id": "m_invalid_single",
+                  "title": "Broken Single Part",
+                  "category": "Anime",
+                  "tags": ["hot", "couple"],
+                  "phoneCount": 1,
+                  "images": [
+                    {"thumbUrl": "https://cdn.example.com/t/s1.webp", "fullUrl": "https://cdn.example.com/f/s1.webp"}
+                  ],
+                  "addedAt": "2026-11-29"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        var cdnCalls = 0
+        var rawCalls = 0
+        val failoverClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                if (url.contains("cdn.jsdelivr.net")) {
+                    cdnCalls++
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("<html><body>Not Ready</body></html>".toResponseBody("text/html".toMediaType()))
+                        .build()
+                } else {
+                    rawCalls++
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(matchingJson.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val tempCache = File.createTempFile("matching_catalog_test_", ".json").apply { deleteOnExit() }
+        tempCache.delete()
+
+        val repo = com.example.data.repository.MatchingWallpaperRepository(
+            cacheFile = tempCache,
+            okHttpClient = failoverClient,
+        )
+        val loaded = repo.loadMatchingWallpapers(forceRefresh = true)
+        assertEquals(1, cdnCalls)
+        assertEquals(1, rawCalls)
+        // Drops invalid 1-image entry and maps images -> Phone 1 / Phone 2 / Phone 3
+        assertEquals(3, loaded.size)
+        assertEquals(
+            listOf("Phone 1", "Phone 2", "Phone 3"),
+            repo.findById("m_three_hot")?.parts?.map { it.label },
+        )
+        assertTrue(tempCache.exists() && tempCache.length() > 0L)
+
+        // 5 Precomputed Filter Tabs (including phoneCount fallback for 2_friends & 3_friends)
+        assertEquals(
+            setOf("m_couple_hot", "m_three_hot"),
+            repo.getItemsForFilter(com.example.domain.model.MatchingFilterTab.HOT).map { it.id }.toSet(),
+        )
+        assertEquals(
+            listOf("m_two_new"),
+            repo.getItemsForFilter(com.example.domain.model.MatchingFilterTab.NEW).map { it.id },
+        )
+        assertEquals(
+            listOf("m_couple_hot"),
+            repo.getItemsForFilter(com.example.domain.model.MatchingFilterTab.COUPLE).map { it.id },
+        )
+        assertEquals(
+            listOf("m_two_new"),
+            repo.getItemsForFilter(com.example.domain.model.MatchingFilterTab.TWO_FRIENDS).map { it.id },
+        )
+        assertEquals(
+            listOf("m_three_hot"),
+            repo.getItemsForFilter(com.example.domain.model.MatchingFilterTab.THREE_FRIENDS).map { it.id },
+        )
+
+        // Autocomplete & search strictly over Matching title + groupType/tags
+        val groupSuggestions = repo.getSearchSuggestions("3 fr", limit = 8)
+        assertTrue(groupSuggestions.any { it.label == "3 Friends" })
+        val titleSuggestions = repo.getSearchSuggestions("crimson", limit = 8)
+        assertEquals(listOf("Crimson Eclipse Couple"), titleSuggestions.map { it.label })
+
+        val searchByGroup = repo.searchMatchingWallpapers("3 friends", com.example.domain.model.MatchingFilterTab.HOT)
+        assertEquals(listOf("m_three_hot"), searchByGroup.map { it.id })
+        val searchByTitle = repo.searchMatchingWallpapers("shadow besties", com.example.domain.model.MatchingFilterTab.HOT)
+        assertEquals(listOf("m_two_new"), searchByTitle.map { it.id })
+
+        // Cold-start Okio disk hydration with 0 network calls
+        var offlineCalls = 0
+        val offlineClient = OkHttpClient.Builder()
+            .addInterceptor {
+                offlineCalls++
+                throw IOException("Should not call network when disk cache is fresh")
+            }
+            .build()
+        val hydratedRepo = com.example.data.repository.MatchingWallpaperRepository(
+            cacheFile = tempCache,
+            okHttpClient = offlineClient,
+        )
+        assertTrue(hydratedRepo.hydrateFromDiskIfNeeded())
+        assertEquals(3, hydratedRepo.loadMatchingWallpapers(forceRefresh = false).size)
+        assertEquals(0, offlineCalls)
+    }
+
+    @Test
+    fun `MatchingWallpaperRepository returns empty list without mock data when remote JSON returns 404`() = runTest {
+        val notFoundClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(404)
+                    .message("Not Found")
+                    .body("404: Not Found".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val matchingRepo = com.example.data.repository.MatchingWallpaperRepository(
+            localCache = InMemoryWallpaperLocalCache(),
+            okHttpClient = notFoundClient,
+        )
+        val result = matchingRepo.loadMatchingWallpapers(forceRefresh = true)
+        assertTrue(result.isEmpty())
+        assertTrue(matchingRepo.getItemsForFilter(com.example.domain.model.MatchingFilterTab.HOT).isEmpty())
+        assertTrue(matchingRepo.getItemsForFilter(com.example.domain.model.MatchingFilterTab.COUPLE).isEmpty())
+        assertTrue(matchingRepo.getItemsForFilter(com.example.domain.model.MatchingFilterTab.THREE_FRIENDS).isEmpty())
+    }
+
+    @Test
+    fun `SidebarCategoryOrder keeps Anime first inserts dynamic JSON categories second and preserves BASE_CATEGORIES`() {
+        val ordered = com.example.ui.components.SidebarCategoryOrder.buildOrderedCategories(
+            staticCategories = mapOf(
+                "All" to 999,
+                "Anime" to 420,
+                "Cars" to 35,
+                "GTA 6" to 18,
+                "Christmas" to 42,
+                "sci-fi" to 12,
+            ),
+            liveCategories = mapOf(
+                "Anime" to 80,
+                "GTA 6" to 7,
+                "Cyberpunk 2077" to 10,
+                "Games" to 25,
+            ),
+        )
+
+        // 1. Anime is ALWAYS index 0 with merged static + live count
+        assertEquals("Anime", ordered[0].name)
+        assertEquals(500, ordered[0].count)
+        assertFalse(ordered[0].isDynamicFromJson)
+
+        // 2. Dynamic JSON categories NOT in BASE_CATEGORIES are inserted immediately at #2 right after Anime
+        //    Sorted by count descending: Christmas (42), GTA 6 (18+7=25), Cyberpunk 2077 (10)
+        assertEquals("Christmas", ordered[1].name)
+        assertEquals(42, ordered[1].count)
+        assertTrue(ordered[1].isDynamicFromJson)
+
+        assertEquals("GTA 6", ordered[2].name)
+        assertEquals(25, ordered[2].count)
+        assertTrue(ordered[2].isDynamicFromJson)
+
+        assertEquals("Cyberpunk 2077", ordered[3].name)
+        assertEquals(10, ordered[3].count)
+        assertTrue(ordered[3].isDynamicFromJson)
+
+        // 3. Remaining BASE_CATEGORIES follow in exact canonical order, case-insensitively deduplicated
+        val remainingNames = ordered.drop(4).map { it.name }
+        assertEquals(
+            listOf(
+                "Cars",
+                "Games",
+                "Sci-Fi",
+                "City",
+                "Nature",
+                "Cute",
+                "Abstract",
+                "Comics",
+                "Lifestyle",
+                "TV & Movies",
+            ),
+            remainingNames,
+        )
+        assertEquals(12, ordered.first { it.name == "Sci-Fi" }.count)
+        assertTrue(ordered.none { it.name.equals("All", ignoreCase = true) })
+
+        // 4. Verify upgraded UserSettings defaults
+        val defaults = com.example.data.local.UserSettings()
+        assertFalse(defaults.wifiOnlyDownloads)
+        assertTrue(defaults.useKuroDirectInstaller)
+        assertTrue(defaults.pushNotificationsEnabled)
+    }
+
+    @Test
+    fun `SpatialWallpaperRepository loads real 3D Spatial CDN with GitHub Raw failover, Okio disk cache, title and tags search, and no static mock fallback`() = runTest {
+        assertEquals(
+            "https://cdn.jsdelivr.net/gh/datdam2407/kuro-wallpaper-data@main/3d_spatial_wallpapers_v1.json",
+            com.example.data.repository.SpatialWallpaperRepository.CDN_URL,
+        )
+        assertEquals(
+            "https://raw.githubusercontent.com/datdam2407/kuro-wallpaper-data/main/3d_spatial_wallpapers_v1.json",
+            com.example.data.repository.SpatialWallpaperRepository.FALLBACK_URL,
+        )
+        assertEquals(
+            "spatial_3d_catalog_cache_v1.json",
+            com.example.data.repository.SpatialWallpaperRepository.DEFAULT_DISK_CACHE_FILE_NAME,
+        )
+
+        val spatialJson = """
+            {
+              "version": 1,
+              "updatedAt": "2026-11-28T07:00:00Z",
+              "total": 2,
+              "wallpapers": [
+                {
+                  "id": "sp_gojo_01",
+                  "title": "Gojo Infinity Depth",
+                  "category": "Anime",
+                  "tags": ["gojo", "jujutsu", "neon"],
+                  "thumbUrl": "https://cdn.example.com/t/gojo_3d.webp",
+                  "fullUrl": "https://cdn.example.com/f/gojo_3d.webp",
+                  "depthMapUrl": "https://cdn.example.com/d/gojo_depth.png",
+                  "previewVideoUrl": null,
+                  "width": 2160,
+                  "height": 3840,
+                  "sizeMb": 4.2,
+                  "dominantColor": "#101830",
+                  "tone": "dark",
+                  "addedAt": "2026-11-28"
+                },
+                {
+                  "id": "sp_cyber_02",
+                  "title": "Neon Tokyo Rooftop",
+                  "thumbUrl": "https://cdn.example.com/t/tokyo_3d.webp",
+                  "fullUrl": "https://cdn.example.com/f/tokyo_3d.webp",
+                  "tags": ["cyberpunk", "neon", "city"]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        var cdnCalls = 0
+        var rawCalls = 0
+        val failoverClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                if (url.contains("cdn.jsdelivr.net")) {
+                    cdnCalls++
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("<html><body>CDN Edge Error</body></html>".toResponseBody("text/html".toMediaType()))
+                        .build()
+                } else {
+                    rawCalls++
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(spatialJson.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val tempCacheFile = File.createTempFile("spatial_3d_catalog_test_", ".json").apply { deleteOnExit() }
+        tempCacheFile.delete()
+
+        val repo = com.example.data.repository.SpatialWallpaperRepository(
+            cacheFile = tempCacheFile,
+            okHttpClient = failoverClient,
+        )
+        val loaded = repo.loadSpatialWallpapers(forceRefresh = true)
+        assertEquals(1, cdnCalls)
+        assertEquals(1, rawCalls)
+        assertEquals(2, loaded.size)
+        assertTrue(loaded[0].hasDepthMap)
+        assertFalse(loaded[1].hasDepthMap)
+        assertEquals("spatial_sp_gojo_01", loaded[0].toAppWallpaper().id)
+        assertTrue(tempCacheFile.exists() && tempCacheFile.length() > 0L)
+
+        // Autocomplete & search by title and tags
+        val suggestions = repo.getSearchSuggestions("neon", limit = 8)
+        assertTrue(suggestions.any { it.label == "Neon Tokyo Rooftop" })
+        assertTrue(suggestions.any { it.label == "#neon" && it.count == 2 })
+
+        val byTag = repo.searchSpatialWallpapers("#jujutsu")
+        assertEquals(listOf("sp_gojo_01"), byTag.map { it.id })
+
+        val byTitleAndTag = repo.searchSpatialWallpapers("tokyo cyberpunk")
+        assertEquals(listOf("sp_cyber_02"), byTitleAndTag.map { it.id })
+
+        // Warm Okio disk hydration makes 0 network calls
+        var offlineCalls = 0
+        val offlineClient = OkHttpClient.Builder()
+            .addInterceptor {
+                offlineCalls++
+                throw java.io.IOException("Should hydrate from disk cache")
+            }
+            .build()
+        val hydratedRepo = com.example.data.repository.SpatialWallpaperRepository(
+            cacheFile = tempCacheFile,
+            okHttpClient = offlineClient,
+        )
+        assertTrue(hydratedRepo.hydrateFromDiskIfNeeded())
+        assertEquals(2, hydratedRepo.loadSpatialWallpapers(forceRefresh = false).size)
+        assertEquals(0, offlineCalls)
+
+        // When remote returns 404, repository returns empty list (no mock fallback) and writes no cache
+        val notFoundClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(404)
+                    .message("Not Found")
+                    .body("404: Not Found".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+            .build()
+        val emptyCacheFile = File.createTempFile("spatial_3d_empty_test_", ".json").apply { deleteOnExit() }
+        emptyCacheFile.delete()
+        val emptyRepo = com.example.data.repository.SpatialWallpaperRepository(
+            cacheFile = emptyCacheFile,
+            okHttpClient = notFoundClient,
+        )
+        val emptyResult = emptyRepo.loadSpatialWallpapers(forceRefresh = true)
+        assertTrue(emptyResult.isEmpty())
+        assertFalse(emptyCacheFile.exists())
+    }
+
+    @Test
+    fun `interleaveDiscoverFeed mixes Live, 3D Spatial, and AI Art every 5 Artworks without duplicates`() {
+        fun makeWallpaper(id: String, isLive: Boolean = false) = com.example.domain.model.AppWallpaper(
+            id = id,
+            title = "Title $id",
+            animeSeries = "Anime",
+            category = "Anime",
+            width = 2160,
+            height = 3840,
+            imageUrl = "https://cdn.example.com/$id.webp",
+            thumbnailUrl = "https://cdn.example.com/$id.webp",
+            isLive = isLive,
+        )
+
+        val artworks = (1..10).map { makeWallpaper("art_$it") }
+        val liveItems = (1..4).map { makeWallpaper("live_$it", isLive = true) }
+        val spatialItems = (1..4).map { makeWallpaper("spatial_$it") }
+        // Include one overlapping artwork id to confirm deduplication
+        val aiArtItems = listOf(makeWallpaper("art_1"), makeWallpaper("ai_1"), makeWallpaper("ai_2"))
+
+        val mixed = com.example.ui.state.interleaveDiscoverFeed(
+            artworks = artworks,
+            liveItems = liveItems,
+            spatialItems = spatialItems,
+            aiArtItems = aiArtItems,
+            interval = 5,
+            pageOffset = 0,
+        )
+
+        // 10 artworks + 2*(live + spatial + ai) = 16 unique items
+        assertEquals(16, mixed.size)
+        assertEquals(mixed.size, mixed.map { it.id }.distinct().size)
+        assertEquals("art_5", mixed[4].id)
+        assertEquals("live_1", mixed[5].id)
+        assertTrue(mixed[5].isLive)
+        assertEquals("spatial_1", mixed[6].id)
+        assertEquals("ai_1", mixed[7].id)
+        assertEquals("live_2", mixed[13].id)
+        assertEquals("spatial_2", mixed[14].id)
+        assertEquals("ai_2", mixed[15].id)
+    }
 }
+
 
 
