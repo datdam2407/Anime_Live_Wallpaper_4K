@@ -243,7 +243,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val animeCategoryPreviews: StateFlow<Map<String, AnimeSeriesPreview>> = _animeCategoryPreviews.asStateFlow()
     private val _collectionDetailState = MutableStateFlow(CollectionDetailState())
     val collectionDetailState: StateFlow<CollectionDetailState> = _collectionDetailState.asStateFlow()
-    private val _events = MutableSharedFlow<UiEvent>()
+    private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 16)
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
 
     val favoriteIds: StateFlow<Set<String>> = repository.observeFavoriteIds()
@@ -253,7 +253,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val settings: StateFlow<UserSettings> = settingsStore.settingsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserSettings())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, UserSettings())
 
     // Expose _rawState directly without cloning lists on every favorite toggle;
     // favorite state is observed independently at the item level.
@@ -3603,6 +3603,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_rawState.value.isProcessingAction) return
         if (isBlockedByWifiOnly()) return
 
+        val matrixValues = if (isIdentityWallpaperColorTransform(filter, brightness)) {
+            null
+        } else {
+            buildWallpaperColorMatrix(filter, brightness)
+        }
+
         if (!settings.value.useKuroDirectInstaller) {
             val imageUrl = wallpaper.imageUrl.ifBlank { wallpaper.thumbnailUrl }
             if (imageUrl.isBlank()) return
@@ -3615,10 +3621,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         appliedSuccessTarget = null,
                     )
                 }
-                val fileResult = mediaDownloadManager.downloadImageToShareCache(
-                    imageUrl = imageUrl,
-                    filePrefix = "attach_${wallpaper.id}",
-                )
+                val fileResult = if (matrixValues != null) {
+                    val shareDir = File(getApplication<Application>().cacheDir, "shared_matching").apply { mkdirs() }
+                    val safeId = wallpaper.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(48).ifEmpty { "wp" }
+                    val filteredFile = File(shareDir, "attach_filtered_${safeId}_${System.currentTimeMillis()}.jpg")
+                    bitmapCropper.renderFilteredWallpaperToFile(
+                        imageUrl = imageUrl,
+                        fallbackThumbnailUrl = wallpaper.thumbnailUrl,
+                        colorMatrixValues = matrixValues,
+                        destinationFile = filteredFile,
+                    )
+                } else {
+                    mediaDownloadManager.downloadImageToShareCache(
+                        imageUrl = imageUrl,
+                        filePrefix = "attach_${wallpaper.id}",
+                    )
+                }
                 _rawState.update {
                     it.copy(
                         isProcessingAction = false,
@@ -3645,12 +3663,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             return
-        }
-
-        val matrixValues = if (isIdentityWallpaperColorTransform(filter, brightness)) {
-            null
-        } else {
-            buildWallpaperColorMatrix(filter, brightness)
         }
         viewModelScope.launch {
             _rawState.update {
@@ -4089,6 +4101,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         SpatialWallpaperStorage.clearActiveDepthFile(app)
                     }
+                    // Notify an already-running SpatialLiveWallpaperService engine to reload textures immediately
+                    runCatching {
+                        val reloadIntent = android.content.Intent(
+                            com.example.service.SpatialLiveWallpaperService.ACTION_RELOAD_SPATIAL_WALLPAPER,
+                        ).setPackage(app.packageName)
+                        app.sendBroadcast(reloadIntent)
+                    }
                 }
             }
             result.fold(
@@ -4165,26 +4184,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun downloadUrlToFile(url: String, destination: File) {
+        val trimmed = url.trim()
+        require(trimmed.startsWith("https://", ignoreCase = true)) {
+            "Blocked non-HTTPS spatial texture URL"
+        }
         destination.parentFile?.mkdirs()
         val tempFile = File(destination.parentFile, "${destination.name}.tmp")
-        val request = Request.Builder().url(url).get().build()
-        NetworkModule.mediaOkHttpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("HTTP ${response.code} downloading spatial texture")
-            }
-            val body = response.body ?: throw IOException("Empty spatial texture response")
-            body.byteStream().use { input ->
-                tempFile.outputStream().use { output ->
-                    input.copyTo(output)
+        var moved = false
+        try {
+            val request = Request.Builder().url(trimmed).get().build()
+            NetworkModule.mediaOkHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("HTTP ${response.code} downloading spatial texture")
+                }
+                val contentType = response.header("Content-Type").orEmpty().lowercase()
+                if (contentType.isNotEmpty() &&
+                    (contentType.startsWith("text/") ||
+                        contentType.startsWith("application/json") ||
+                        contentType.startsWith("application/xml"))
+                ) {
+                    throw IOException("Unexpected non-image response ($contentType)")
+                }
+                val body = response.body ?: throw IOException("Empty spatial texture response")
+                body.byteStream().use { input ->
+                    tempFile.outputStream().use { output ->
+                        input.copyTo(output)
+                        output.flush()
+                    }
                 }
             }
-        }
-        if (destination.exists()) {
-            destination.delete()
-        }
-        if (!tempFile.renameTo(destination)) {
-            tempFile.copyTo(destination, overwrite = true)
-            tempFile.delete()
+            if (!tempFile.exists() || tempFile.length() <= 128L) {
+                throw IOException("Downloaded spatial texture is empty or corrupt")
+            }
+            if (destination.exists()) {
+                destination.delete()
+            }
+            if (!tempFile.renameTo(destination)) {
+                tempFile.copyTo(destination, overwrite = true)
+                tempFile.delete()
+            }
+            moved = true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } finally {
+            if (!moved && tempFile.exists()) {
+                runCatching { tempFile.delete() }
+            }
         }
     }
 
@@ -4327,6 +4372,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching { app.imageLoader.diskCache?.clear() }
                 runCatching { repository.clearCache() }
                 runCatching { liveWallpaperRepository.clearDownloadedVideos(keepFilePath = activePath) }
+                runCatching { File(app.cacheDir, "apply_wallpaper_cache").deleteRecursively() }
+                runCatching { File(app.cacheDir, "shared_matching").deleteRecursively() }
+                runCatching { File(app.cacheDir, "live_catalog_cache").deleteRecursively() }
             }
             _events.emit(UiEvent.ShowMessage("App cache cleared successfully."))
         }

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -84,6 +86,12 @@ fun MatchingDetailScreen(
 ) {
     val coroutineScope = rememberCoroutineScope()
 
+    BackHandler {
+        if (!isProcessing) {
+            onBack()
+        }
+    }
+
     val safeParts = remember(item?.parts) {
         item?.parts.orEmpty().filter { it.thumbUrl.isNotBlank() || it.fullUrl.isNotBlank() }
     }
@@ -94,6 +102,7 @@ fun MatchingDetailScreen(
                 .fillMaxSize()
                 .background(ObsidianVoid)
                 .statusBarsPadding()
+                .displayCutoutPadding()
                 .navigationBarsPadding(),
         ) {
             IconButton(
@@ -187,6 +196,7 @@ fun MatchingDetailScreen(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .statusBarsPadding()
+                .displayCutoutPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
             IconButton(
@@ -416,10 +426,19 @@ private fun MatchingFullScreenArtworkPage(
 ) {
     val context = LocalContext.current
     var isHighResLoading by remember(fullUrl) { mutableStateOf(false) }
+    var isHighResLoaded by remember(fullUrl) { mutableStateOf(false) }
+
+    val (targetWidth, targetHeight) = remember(context) {
+        val dm = context.resources.displayMetrics
+        val w = dm.widthPixels.coerceIn(720, 1440)
+        val h = dm.heightPixels.coerceIn(1280, 2560)
+        w to h
+    }
 
     val thumbRequest = remember(fallbackThumbUrl) {
         ImageRequest.Builder(context)
             .data(fallbackThumbUrl.ifBlank { fullUrl })
+            .size(360, 640)
             .scale(Scale.FILL)
             .precision(Precision.INEXACT)
             .memoryCachePolicy(CachePolicy.ENABLED)
@@ -427,9 +446,10 @@ private fun MatchingFullScreenArtworkPage(
             .crossfade(false)
             .build()
     }
-    val fullRequest = remember(fullUrl) {
+    val fullRequest = remember(fullUrl, targetWidth, targetHeight) {
         ImageRequest.Builder(context)
             .data(fullUrl)
+            .size(targetWidth, targetHeight)
             .scale(Scale.FILL)
             .precision(Precision.INEXACT)
             .memoryCachePolicy(CachePolicy.ENABLED)
@@ -443,12 +463,14 @@ private fun MatchingFullScreenArtworkPage(
             .fillMaxSize()
             .background(Color(0xFF0E0D15)),
     ) {
-        AsyncImage(
-            model = thumbRequest,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (!isHighResLoaded) {
+            AsyncImage(
+                model = thumbRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         AsyncImage(
             model = fullRequest,
@@ -456,6 +478,9 @@ private fun MatchingFullScreenArtworkPage(
             contentScale = ContentScale.Crop,
             onState = { state ->
                 isHighResLoading = state is AsyncImagePainter.State.Loading
+                if (state is AsyncImagePainter.State.Success) {
+                    isHighResLoaded = true
+                }
             },
             modifier = Modifier.fillMaxSize(),
         )

@@ -128,12 +128,6 @@ object NetworkModule {
                     lastError = io
                     if (attempt >= 2) throw io
                 }
-                try {
-                    Thread.sleep(220L)
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    throw lastError ?: IOException("Interrupted during media retry")
-                }
             }
             throw lastError ?: IOException("Media request failed")
         }

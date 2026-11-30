@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -95,12 +97,19 @@ fun DoubleDetailScreen(
 ) {
     val coroutineScope = rememberCoroutineScope()
 
+    BackHandler {
+        if (!isProcessing) {
+            onBack()
+        }
+    }
+
     if (item == null) {
         Box(
             modifier = modifier
                 .fillMaxSize()
                 .background(ObsidianVoid)
                 .statusBarsPadding()
+                .displayCutoutPadding()
                 .navigationBarsPadding(),
         ) {
             IconButton(
@@ -214,6 +223,7 @@ fun DoubleDetailScreen(
                         .align(Alignment.TopStart)
                         .fillMaxWidth()
                         .statusBarsPadding()
+                        .displayCutoutPadding()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
                     IconButton(
@@ -453,10 +463,19 @@ private fun DoubleFullScreenArtworkPage(
 ) {
     val context = LocalContext.current
     var isHighResLoading by remember(fullUrl) { mutableStateOf(false) }
+    var isHighResLoaded by remember(fullUrl) { mutableStateOf(false) }
+
+    val (targetWidth, targetHeight) = remember(context) {
+        val dm = context.resources.displayMetrics
+        val w = dm.widthPixels.coerceIn(720, 1440)
+        val h = dm.heightPixels.coerceIn(1280, 2560)
+        w to h
+    }
 
     val thumbRequest = remember(fallbackThumbUrl) {
         ImageRequest.Builder(context)
             .data(fallbackThumbUrl.ifBlank { fullUrl })
+            .size(360, 640)
             .scale(Scale.FILL)
             .precision(Precision.INEXACT)
             .memoryCachePolicy(CachePolicy.ENABLED)
@@ -464,9 +483,10 @@ private fun DoubleFullScreenArtworkPage(
             .crossfade(false)
             .build()
     }
-    val fullRequest = remember(fullUrl) {
+    val fullRequest = remember(fullUrl, targetWidth, targetHeight) {
         ImageRequest.Builder(context)
             .data(fullUrl)
+            .size(targetWidth, targetHeight)
             .scale(Scale.FILL)
             .precision(Precision.INEXACT)
             .memoryCachePolicy(CachePolicy.ENABLED)
@@ -480,13 +500,16 @@ private fun DoubleFullScreenArtworkPage(
             .fillMaxSize()
             .background(Color(0xFF0E0D15)),
     ) {
-        // Instant cached thumbnail layer underneath so swipe transitions never flash blank
-        AsyncImage(
-            model = thumbRequest,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+        // Instant cached thumbnail layer underneath so swipe transitions never flash blank;
+        // unmounted once crisp HD image is loaded to minimize GPU overdraw.
+        if (!isHighResLoaded) {
+            AsyncImage(
+                model = thumbRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         // Crisp full-resolution artwork layer using Coil Hardware Bitmap (no allowHardware(false))
         AsyncImage(
@@ -495,6 +518,9 @@ private fun DoubleFullScreenArtworkPage(
             contentScale = ContentScale.Crop,
             onState = { state ->
                 isHighResLoading = state is AsyncImagePainter.State.Loading
+                if (state is AsyncImagePainter.State.Success) {
+                    isHighResLoaded = true
+                }
             },
             modifier = Modifier.fillMaxSize(),
         )

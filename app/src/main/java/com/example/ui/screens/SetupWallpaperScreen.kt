@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.util.DisplayMetrics
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -94,11 +96,11 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -146,6 +148,7 @@ fun SetupWallpaperScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    BackHandler(enabled = isProcessing) {}
     var brightness by rememberSaveable(wallpaper?.id) { mutableFloatStateOf(1.0f) }
     var selectedFilterName by rememberSaveable(wallpaper?.id) {
         mutableStateOf(WallpaperColorFilter.ORIGINAL.name)
@@ -231,6 +234,7 @@ fun SetupWallpaperScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .displayCutoutPadding()
                 .navigationBarsPadding(),
         ) {
             // Top Bar: Back + "Set up wallpaper"
@@ -740,6 +744,7 @@ private fun PhonePreviewFrame(
     }
 
     val shape = RoundedCornerShape(22.dp)
+    val surfacePlaceholder = remember { ColorPainter(ObsidianSurface) }
     Box(
         modifier = modifier
             .aspectRatio(9f / 19f)
@@ -753,8 +758,8 @@ private fun PhonePreviewFrame(
             contentScale = ContentScale.Crop,
             colorFilter = colorFilter,
             filterQuality = FilterQuality.High,
-            placeholder = painterResource(id = R.drawable.img_splash_bg),
-            error = painterResource(id = R.drawable.img_splash_bg),
+            placeholder = surfacePlaceholder,
+            error = surfacePlaceholder,
             onError = {
                 if (!useThumbnailFallback && wallpaper.thumbnailUrl.isNotBlank() && wallpaper.thumbnailUrl != primaryUrl) {
                     useThumbnailFallback = true
@@ -1070,14 +1075,15 @@ private fun FilterThumbnailTile(
                     },
                 ),
         ) {
+            val surfacePlaceholder = remember { ColorPainter(ObsidianSurface) }
             AsyncImage(
                 model = request,
                 contentDescription = "${filter.label} filter preview",
                 contentScale = ContentScale.Crop,
                 colorFilter = tileColorFilter,
                 filterQuality = FilterQuality.Medium,
-                placeholder = painterResource(id = R.drawable.img_splash_bg),
-                error = painterResource(id = R.drawable.img_splash_bg),
+                placeholder = surfacePlaceholder,
+                error = surfacePlaceholder,
                 modifier = Modifier.fillMaxSize(),
             )
         }

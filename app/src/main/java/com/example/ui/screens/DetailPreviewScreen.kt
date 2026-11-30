@@ -55,6 +55,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -117,6 +118,7 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Scale
+import com.kuroanimelivewallpapers.app.BuildConfig
 import com.kuroanimelivewallpapers.app.R
 import com.example.ads.AdMobConstants
 import com.example.ads.DetailPagerEntry
@@ -236,6 +238,7 @@ fun DetailPreviewScreen(
 
     BackHandler {
         when {
+            isProcessing -> Unit
             appliedSuccessTarget != null -> onDismissAppliedSuccess()
             showTargetDialog -> showTargetDialog = false
             isFullScreen -> isFullScreen = false
@@ -283,6 +286,8 @@ fun DetailPreviewScreen(
                 loader.enqueue(
                     ImageRequest.Builder(context)
                         .data(neighbor.thumbnailUrl)
+                        .size(360, 640)
+                        .scale(Scale.FILL)
                         .precision(Precision.INEXACT)
                         .memoryCachePolicy(CachePolicy.ENABLED)
                         .diskCachePolicy(CachePolicy.ENABLED)
@@ -294,7 +299,7 @@ fun DetailPreviewScreen(
                             .data(neighbor.imageUrl)
                             .size(DETAIL_DECODE_WIDTH_PX, DETAIL_DECODE_HEIGHT_PX)
                             .precision(Precision.INEXACT)
-                            .scale(Scale.FIT)
+                            .scale(Scale.FILL)
                             .memoryCachePolicy(CachePolicy.ENABLED)
                             .diskCachePolicy(CachePolicy.ENABLED)
                             .build(),
@@ -416,8 +421,8 @@ fun DetailPreviewScreen(
                     val isCurrentLive = currentWallpaperPage?.wallpaper?.isLive == true
                     val displaySeriesName = seriesName?.takeIf { it.isNotBlank() }
                         ?: currentWallpaperPage?.wallpaper?.animeSeries?.takeIf { it.isNotBlank() }
-                    val counterText = if (currentWallpaperPage != null && wallpapers.isNotEmpty()) {
-                        "${currentWallpaperPage.wallpaperIndex + 1}/${wallpapers.size}"
+                    val counterText = if (currentWallpaperPage != null && safeWallpapers.isNotEmpty()) {
+                        "${currentWallpaperPage.wallpaperIndex + 1}/${safeWallpapers.size}"
                     } else {
                         null
                     }
@@ -619,10 +624,16 @@ fun DetailPreviewScreen(
                 }
 
 
+                val isNearFullPagerAd = currentEntry is DetailPagerEntry.NativeAdPage ||
+                    (pagerState.isScrollInProgress && (
+                        pagerEntries.getOrNull(currentPage - 1) is DetailPagerEntry.NativeAdPage ||
+                            pagerEntries.getOrNull(currentPage + 1) is DetailPagerEntry.NativeAdPage
+                        ))
+
                 if (currentWallpaper != null) {
                     val showExploreMore = !fallbackCategory.isNullOrBlank() &&
                         onExploreCategory != null &&
-                        (wallpapers.size <= 3 || currentWallpaperPage?.wallpaperIndex == wallpapers.lastIndex)
+                        (safeWallpapers.size <= 3 || currentWallpaperPage?.wallpaperIndex == safeWallpapers.lastIndex)
 
                     if (showExploreMore) {
                         Button(
@@ -647,7 +658,7 @@ fun DetailPreviewScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Xem thêm trong $fallbackCategory",
+                                text = stringResource(id = R.string.detail_more_in_category, fallbackCategory),
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -655,18 +666,25 @@ fun DetailPreviewScreen(
                         }
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp)
-                            .padding(top = 6.dp, bottom = if (currentWallpaper.isLive) 6.dp else 10.dp)
-                            .testTag("detail_bottom_dock"),
-                    ) {
-                        NativeAdCard(
-                            style = NativeAdStyle.DETAIL_BOTTOM,
-                            slotKey = "detail_bottom_dock",
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                    if (!isNearFullPagerAd) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .padding(top = 14.dp, bottom = if (currentWallpaper.isLive) 6.dp else 10.dp)
+                                .testTag("detail_bottom_dock"),
+                        ) {
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = HairlineBorder.copy(alpha = 0.6f),
+                                modifier = Modifier.padding(bottom = 10.dp),
+                            )
+                            NativeAdCard(
+                                style = NativeAdStyle.DETAIL_BOTTOM,
+                                slotKey = "detail_bottom_dock",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                     if (currentWallpaper.isLive) {
                         Row(
@@ -1095,38 +1113,43 @@ private fun WallpaperMediaContent(
         )
     } else {
         var isHighResLoading by remember(item.id, item.imageUrl) { mutableStateOf(false) }
+        var isHighResLoaded by remember(item.id, item.imageUrl) { mutableStateOf(false) }
 
         Box(modifier = modifier) {
             var bypassFullCache by remember(item.id, item.imageUrl) { mutableStateOf(false) }
 
-            // Layer 1 (Instant 0ms progressive base): displays cached thumbnail from Home/Categories immediately.
+            // Layer 1 (Instant 0ms progressive base): matches Home grid 360x640 Scale.FILL cache key.
             val thumbRequest = remember(item.thumbnailUrl) {
                 ImageRequest.Builder(context)
                     .data(item.thumbnailUrl)
+                    .size(360, 640)
+                    .scale(Scale.FILL)
                     .precision(Precision.INEXACT)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .diskCachePolicy(CachePolicy.ENABLED)
                     .build()
             }
-            // Layer 2 (Progressive HD upgrade): exact 1080x1920 decode synced with neighbor prefetch for Coil MemoryCache hit.
+            // Layer 2 (Progressive HD upgrade): exact 1080x1920 Scale.FILL decode synced with neighbor prefetch.
             val fullRequest = remember(item.imageUrl, bypassFullCache) {
                 ImageRequest.Builder(context)
                     .data(item.imageUrl)
                     .size(DETAIL_DECODE_WIDTH_PX, DETAIL_DECODE_HEIGHT_PX)
                     .precision(Precision.INEXACT)
-                    .scale(Scale.FIT)
+                    .scale(Scale.FILL)
                     .memoryCachePolicy(if (bypassFullCache) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
                     .diskCachePolicy(if (bypassFullCache) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
                     .crossfade(220)
                     .build()
             }
 
-            AsyncImage(
-                model = thumbRequest,
-                contentDescription = "${item.title} instant preview",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (!isHighResLoaded) {
+                AsyncImage(
+                    model = thumbRequest,
+                    contentDescription = "${item.title} instant preview",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             AsyncImage(
                 model = fullRequest,
                 contentDescription = "${item.title} full resolution preview",
@@ -1138,14 +1161,17 @@ private fun WallpaperMediaContent(
                         }
                         is AsyncImagePainter.State.Success -> {
                             isHighResLoading = false
+                            isHighResLoaded = true
                         }
                         is AsyncImagePainter.State.Error -> {
-                            runCatching {
-                                android.util.Log.e(
-                                    "COIL_IMAGE_ERROR",
-                                    "Detail image load failed id=${item.id} bypassCache=$bypassFullCache url=${item.imageUrl}",
-                                    state.result.throwable,
-                                )
+                            if (BuildConfig.DEBUG) {
+                                runCatching {
+                                    android.util.Log.e(
+                                        "COIL_IMAGE_ERROR",
+                                        "Detail image load failed id=${item.id} bypassCache=$bypassFullCache url=${item.imageUrl}",
+                                        state.result.throwable,
+                                    )
+                                }
                             }
                             if (!bypassFullCache) {
                                 bypassFullCache = true

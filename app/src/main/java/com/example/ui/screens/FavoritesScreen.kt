@@ -86,6 +86,13 @@ internal fun isSpatialFavorite(wallpaper: AppWallpaper): Boolean {
     return wallpaper.id.startsWith("spatial_")
 }
 
+internal fun isStaticArtworkFavorite(wallpaper: AppWallpaper): Boolean {
+    return !wallpaper.isLive &&
+        !isSpatialFavorite(wallpaper) &&
+        !isDoubleFavorite(wallpaper) &&
+        !isMatchingFavorite(wallpaper)
+}
+
 private fun matchesFavoriteTab(wallpaper: AppWallpaper, tab: FavoriteTab): Boolean {
     return when (tab) {
         FavoriteTab.ALL -> true
@@ -93,10 +100,7 @@ private fun matchesFavoriteTab(wallpaper: AppWallpaper, tab: FavoriteTab): Boole
         FavoriteTab.SPATIAL_3D -> !wallpaper.isLive && isSpatialFavorite(wallpaper)
         FavoriteTab.DOUBLE -> !wallpaper.isLive && isDoubleFavorite(wallpaper)
         FavoriteTab.MATCHING -> !wallpaper.isLive && isMatchingFavorite(wallpaper)
-        FavoriteTab.ARTWORKS -> !wallpaper.isLive &&
-            !isSpatialFavorite(wallpaper) &&
-            !isDoubleFavorite(wallpaper) &&
-            !isMatchingFavorite(wallpaper)
+        FavoriteTab.ARTWORKS -> isStaticArtworkFavorite(wallpaper)
     }
 }
 

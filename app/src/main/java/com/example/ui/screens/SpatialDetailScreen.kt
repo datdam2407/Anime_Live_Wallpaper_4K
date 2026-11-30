@@ -9,15 +9,9 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.opengl.GLSurfaceView
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,9 +22,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -62,9 +56,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -108,10 +104,8 @@ import com.kuroanimelivewallpapers.app.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
 @Composable
 fun SpatialDetailScreen(
@@ -124,7 +118,9 @@ fun SpatialDetailScreen(
     onDownloadWithAd: (SpatialWallpaperItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(onBack = onBack)
+    BackHandler {
+        if (!isProcessing) onBack()
+    }
 
     if (item == null) {
         Box(
@@ -133,6 +129,7 @@ fun SpatialDetailScreen(
                 .fillMaxSize()
                 .background(ObsidianVoid)
                 .statusBarsPadding()
+                .displayCutoutPadding()
                 .navigationBarsPadding(),
         ) {
             Column(
@@ -154,16 +151,14 @@ fun SpatialDetailScreen(
     val density = LocalDensity.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Sensor tilt state (-1f..1f) driven by ROTATION_VECTOR (fallback ACCELEROMETER) + low-pass filter
-    var sensorTiltX by remember { mutableFloatStateOf(0f) }
-    var sensorTiltY by remember { mutableFloatStateOf(0f) }
-
-    // Interactive touch-drag tilt fallback so Emulator & touch-only users experience 3D depth immediately
+    // Read ONLY inside graphicsLayer lambdas & snapshotFlow so sensor/drag updates cause 0 screen recompositions
+    val sensorTiltXState = remember { mutableFloatStateOf(0f) }
+    val sensorTiltYState = remember { mutableFloatStateOf(0f) }
     var rawDragTiltX by remember { mutableFloatStateOf(0f) }
     var rawDragTiltY by remember { mutableFloatStateOf(0f) }
     var isDragging by remember { mutableStateOf(false) }
 
-    val animatedDragX by animateFloatAsState(
+    val animatedDragXState = animateFloatAsState(
         targetValue = if (isDragging) rawDragTiltX else 0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -171,7 +166,7 @@ fun SpatialDetailScreen(
         ),
         label = "spatial_drag_x",
     )
-    val animatedDragY by animateFloatAsState(
+    val animatedDragYState = animateFloatAsState(
         targetValue = if (isDragging) rawDragTiltY else 0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -180,7 +175,28 @@ fun SpatialDetailScreen(
         label = "spatial_drag_y",
     )
 
-    DisposableEffect(context) {
+    var glReloadTick by remember(item.id) { mutableIntStateOf(0) }
+    val glRenderer = remember(item.id) {
+        SpatialDepthGlRenderer(
+            onSurfaceNeedsBitmaps = { glReloadTick += 1 },
+        )
+    }
+    var glTexturesReady by remember(item.id) { mutableStateOf(false) }
+    var glSurfaceViewRef by remember(item.id) { mutableStateOf<GLSurfaceView?>(null) }
+
+    // Forward animated drag + sensor tilt straight to OpenGL renderer without recomposing the screen
+    LaunchedEffect(glRenderer) {
+        snapshotFlow {
+            val tx = (sensorTiltXState.floatValue + animatedDragXState.value).coerceIn(-1f, 1f)
+            val ty = (sensorTiltYState.floatValue + animatedDragYState.value).coerceIn(-1f, 1f)
+            tx to ty
+        }.collectLatest { (tx, ty) ->
+            glRenderer.updateTilt(tx, ty)
+        }
+    }
+
+    // Lifecycle-aware SensorManager + GLSurfaceView pause/resume (prevents background battery drain)
+    DisposableEffect(context, lifecycleOwner, glSurfaceViewRef) {
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val rotationSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
         val accelSensor = if (rotationSensor == null) {
@@ -196,6 +212,7 @@ fun SpatialDetailScreen(
         var calibrated = false
         var smoothedX = 0f
         var smoothedY = 0f
+        var sensorRegistered = false
 
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
@@ -214,7 +231,6 @@ fun SpatialDetailScreen(
                         }
                         val deltaRoll = roll - baseRoll
                         val deltaPitch = pitch - basePitch
-                        // Gently re-center baseline so natural posture changes stay balanced
                         baseRoll += deltaRoll * 0.012f
                         basePitch += deltaPitch * 0.012f
                         targetX = (deltaRoll * SpatialDepthGlProgram.GYRO_SENSITIVITY).coerceIn(-1f, 1f)
@@ -233,46 +249,61 @@ fun SpatialDetailScreen(
                 val alpha = SpatialDepthGlProgram.SMOOTHING_ALPHA
                 smoothedX += (targetX - smoothedX) * alpha
                 smoothedY += (targetY - smoothedY) * alpha
-                sensorTiltX = smoothedX
-                sensorTiltY = smoothedY
+                sensorTiltXState.floatValue = smoothedX
+                sensorTiltYState.floatValue = smoothedY
+                glRenderer.updateTilt(
+                    (smoothedX + animatedDragXState.value).coerceIn(-1f, 1f),
+                    (smoothedY + animatedDragYState.value).coerceIn(-1f, 1f),
+                )
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
         }
 
-        if (sensorManager != null && activeSensor != null) {
-            sensorManager.registerListener(listener, activeSensor, SensorManager.SENSOR_DELAY_GAME)
+        fun registerSensorIfNeeded() {
+            if (!sensorRegistered && sensorManager != null && activeSensor != null) {
+                calibrated = false
+                sensorRegistered = runCatching {
+                    sensorManager.registerListener(listener, activeSensor, SensorManager.SENSOR_DELAY_GAME)
+                }.getOrDefault(false)
+            }
         }
 
+        fun unregisterSensorIfNeeded() {
+            if (sensorRegistered) {
+                runCatching { sensorManager?.unregisterListener(listener) }
+                sensorRegistered = false
+            }
+        }
+
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            registerSensorIfNeeded()
+            glSurfaceViewRef?.onResume()
+        }
+
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    registerSensorIfNeeded()
+                    glSurfaceViewRef?.onResume()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    unregisterSensorIfNeeded()
+                    glSurfaceViewRef?.onPause()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
         onDispose {
-            sensorManager?.unregisterListener(listener)
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            unregisterSensorIfNeeded()
+            glSurfaceViewRef?.onPause()
         }
     }
 
-    // Auto-breathing cycle (0.12f amplitude) matching SpatialLiveWallpaperService when phone rests still
-    val breathingTransition = rememberInfiniteTransition(label = "spatial_detail_breathing")
-    val breathingPhase by breathingTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "spatial_detail_breathing_phase",
-    )
-    val breathingX = sin(breathingPhase) * SpatialDepthGlProgram.AUTO_BREATHING_AMPLITUDE
-    val breathingY = cos(breathingPhase * 0.75f) * SpatialDepthGlProgram.AUTO_BREATHING_AMPLITUDE * 0.78f
-
-    val combinedTiltX = (sensorTiltX + animatedDragX + breathingX).coerceIn(-1f, 1f)
-    val combinedTiltY = (sensorTiltY + animatedDragY + breathingY).coerceIn(-1f, 1f)
-
-    // OpenGL ES 2.0 renderer for ALL 3D Spatial items (real Depth Map UV displacement or crisp 3D pan)
-    val glRenderer = remember(item.id) { SpatialDepthGlRenderer() }
-    var glTexturesReady by remember(item.id) { mutableStateOf(false) }
-    var glSurfaceViewRef by remember(item.id) { mutableStateOf<GLSurfaceView?>(null) }
-
-    LaunchedEffect(item.id, item.fullUrl, item.depthMapUrl) {
-        glTexturesReady = false
+    LaunchedEffect(item.id, item.fullUrl, item.depthMapUrl, glReloadTick) {
         val loadedPair = withContext(Dispatchers.IO) {
             coroutineScope {
                 val colorDeferred = async {
@@ -289,21 +320,6 @@ fun SpatialDetailScreen(
         if (colorBmp != null) {
             glRenderer.setBitmaps(colorBmp, depthBmp)
             glTexturesReady = true
-        }
-    }
-
-    DisposableEffect(lifecycleOwner, glSurfaceViewRef) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> glSurfaceViewRef?.onResume()
-                Lifecycle.Event.ON_PAUSE -> glSurfaceViewRef?.onPause()
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            glSurfaceViewRef?.onPause()
         }
     }
 
@@ -357,8 +373,9 @@ fun SpatialDetailScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
                     .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
                     .clip(RoundedCornerShape(26.dp))
                     .background(ObsidianSurfaceElevated)
                     .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(26.dp))
@@ -375,8 +392,12 @@ fun SpatialDetailScreen(
                                 glSurfaceViewRef = this
                             }
                         },
-                        update = {
-                            glRenderer.updateTilt(combinedTiltX, combinedTiltY)
+                        onRelease = { view ->
+                            view.onPause()
+                            view.queueEvent { glRenderer.releaseGl() }
+                            if (glSurfaceViewRef === view) {
+                                glSurfaceViewRef = null
+                            }
                         },
                         modifier = Modifier
                             .fillMaxSize()
@@ -392,12 +413,14 @@ fun SpatialDetailScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
+                                val tx = (sensorTiltXState.floatValue + animatedDragXState.value).coerceIn(-1f, 1f)
+                                val ty = (sensorTiltYState.floatValue + animatedDragYState.value).coerceIn(-1f, 1f)
                                 scaleX = SpatialDepthGlProgram.DEFAULT_ZOOM
                                 scaleY = SpatialDepthGlProgram.DEFAULT_ZOOM
-                                rotationY = combinedTiltX * 10.5f
-                                rotationX = -combinedTiltY * 8.0f
-                                translationX = combinedTiltX * (maxBgShiftPx * 1.25f)
-                                translationY = combinedTiltY * (maxBgShiftPx * 1.05f)
+                                rotationY = tx * 10.5f
+                                rotationX = -ty * 8.0f
+                                translationX = tx * (maxBgShiftPx * 1.25f)
+                                translationY = ty * (maxBgShiftPx * 1.05f)
                                 cameraDistance = cameraDistPx
                             },
                     )
@@ -427,7 +450,8 @@ fun SpatialDetailScreen(
                         .padding(12.dp),
                 ) {
                     IconButton(
-                        onClick = onBack,
+                        onClick = { if (!isProcessing) onBack() },
+                        enabled = !isProcessing,
                         modifier = Modifier
                             .size(48.dp)
                             .clip(CircleShape)
@@ -470,17 +494,19 @@ fun SpatialDetailScreen(
                     }
                 }
 
-                // Floating Lockscreen clock moving at differential depth speed
+                // Floating Lockscreen clock moving at differential depth speed (reads state strictly inside graphicsLayer)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 74.dp)
                         .graphicsLayer {
-                            translationX = -combinedTiltX * maxClockShiftPx
-                            translationY = -combinedTiltY * (maxClockShiftPx * 0.75f)
-                            rotationY = combinedTiltX * 3.5f
-                            rotationX = -combinedTiltY * 2.5f
+                            val tx = (sensorTiltXState.floatValue + animatedDragXState.value).coerceIn(-1f, 1f)
+                            val ty = (sensorTiltYState.floatValue + animatedDragYState.value).coerceIn(-1f, 1f)
+                            translationX = -tx * maxClockShiftPx
+                            translationY = -ty * (maxClockShiftPx * 0.75f)
+                            rotationY = tx * 3.5f
+                            rotationX = -ty * 2.5f
                             cameraDistance = cameraDistPx
                         },
                 ) {

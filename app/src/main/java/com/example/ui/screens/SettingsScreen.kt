@@ -1,10 +1,17 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -48,11 +55,13 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,6 +74,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.local.UserSettings
 import com.example.ui.theme.CrimsonBlade
 import com.example.ui.theme.CyberCyan
@@ -97,14 +109,56 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showRequestDialog by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
     var lastHandledScrollTick by rememberSaveable { mutableIntStateOf(scrollToTopTick) }
+    var hasRequestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    val latestPushEnabled by rememberUpdatedState(settings.pushNotificationsEnabled)
+    val latestOnPushChanged by rememberUpdatedState(onPushNotificationsChanged)
+
+    fun areSystemNotificationsAllowed(): Boolean {
+        val managerEnabled = runCatching {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }.getOrDefault(true)
+        if (!managerEnabled) return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    fun openAppNotificationSettings() {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (latestPushEnabled && !areSystemNotificationsAllowed()) {
+                    latestOnPushChanged(false)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) {
+        hasRequestedNotificationPermission = true
+        if (granted && areSystemNotificationsAllowed()) {
             onPushNotificationsChanged(true)
         } else {
             onPushNotificationsChanged(false)
@@ -256,20 +310,44 @@ fun SettingsScreen(
                 iconTint = ElectricViolet,
                 title = stringResource(id = R.string.settings_push_notifications_title),
                 subtitle = stringResource(id = R.string.settings_push_notifications_subtitle),
-                checked = settings.pushNotificationsEnabled,
+                checked = settings.pushNotificationsEnabled && areSystemNotificationsAllowed(),
                 onCheckedChange = { enable ->
-                    if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    if (!enable) {
+                        onPushNotificationsChanged(false)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         val granted = ContextCompat.checkSelfPermission(
                             context,
                             Manifest.permission.POST_NOTIFICATIONS,
                         ) == PackageManager.PERMISSION_GRANTED
-                        if (granted) {
+                        val managerEnabled = runCatching {
+                            NotificationManagerCompat.from(context).areNotificationsEnabled()
+                        }.getOrDefault(true)
+                        if (granted && managerEnabled) {
                             onPushNotificationsChanged(true)
+                        } else if (granted && !managerEnabled) {
+                            openAppNotificationSettings()
                         } else {
-                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            val activity = context.findSettingsActivity()
+                            val shouldShowRationale = activity != null &&
+                                ActivityCompat.shouldShowRequestPermissionRationale(
+                                    activity,
+                                    Manifest.permission.POST_NOTIFICATIONS,
+                                )
+                            if (hasRequestedNotificationPermission && !shouldShowRationale) {
+                                openAppNotificationSettings()
+                            } else {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
                         }
                     } else {
-                        onPushNotificationsChanged(enable)
+                        val managerEnabled = runCatching {
+                            NotificationManagerCompat.from(context).areNotificationsEnabled()
+                        }.getOrDefault(true)
+                        if (managerEnabled) {
+                            onPushNotificationsChanged(true)
+                        } else {
+                            openAppNotificationSettings()
+                        }
                     }
                 },
                 testTag = "settings_push_notifications_switch",
@@ -638,4 +716,10 @@ private fun RequestWallpapersDialog(
             }
         },
     )
+}
+
+private tailrec fun Context.findSettingsActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findSettingsActivity()
+    else -> null
 }

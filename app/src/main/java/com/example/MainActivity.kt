@@ -130,9 +130,14 @@ import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianVoid
 import com.example.util.LiveWallpaperHelper
 
+import android.Manifest
+import androidx.core.content.ContextCompat
+import com.example.ui.screens.isStaticArtworkFavorite
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        (application as? KuroWallApplication)?.container?.prefetchCatalogsOnStartup()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -178,6 +183,42 @@ private fun KuroWallAppRoot(
 
     var pendingLiveWallpaperComponent by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingLiveWallpaperTarget by rememberSaveable { mutableStateOf(WallpaperTarget.BOTH.name) }
+    var pendingLegacyStorageAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val action = pendingLegacyStorageAction
+        pendingLegacyStorageAction = null
+        if (granted) {
+            action?.invoke()
+        } else {
+            coroutineScope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(
+                    message = "Storage permission is required on Android 7–9 to save wallpapers to Gallery.",
+                    duration = SnackbarDuration.Short,
+                )
+            }
+        }
+    }
+
+    fun runWithGalleryWritePermission(onPermitted: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            onPermitted()
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            onPermitted()
+        } else {
+            pendingLegacyStorageAction = onPermitted
+            legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+    }
 
     val liveWallpaperLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -533,7 +574,7 @@ private fun KuroWallAppRoot(
                         if (canRequestAds) {
                             AdaptiveBannerAd(
                                 adUnitId = BuildConfig.ADMOB_BANNER_AD_UNIT_ID,
-                                topSafeMargin = 10.dp,
+                                topSafeMargin = 16.dp,
                             )
                         }
                     }
@@ -1085,7 +1126,7 @@ private fun KuroWallAppRoot(
                                         val favorites by viewModel.favorites.collectAsStateWithLifecycle()
                                         feed = remember(route.feedSource, favorites) {
                                             when (route.feedSource) {
-                                                DetailRoute.FEED_FAVORITES_STATIC -> favorites.filter { !it.isLive }
+                                                DetailRoute.FEED_FAVORITES_STATIC -> favorites.filter { isStaticArtworkFavorite(it) }
                                                 DetailRoute.FEED_FAVORITES_LIVE -> favorites.filter { it.isLive }
                                                 else -> favorites
                                             }
@@ -1188,52 +1229,56 @@ private fun KuroWallAppRoot(
                                         )
                                     },
                                     onDownloadPortrait = { wp, filter, brightness ->
-                                        val startPortraitDownload = {
-                                            viewModel.downloadFilteredWallpaper(
-                                                wallpaper = wp,
-                                                filter = filter,
-                                                brightness = brightness,
-                                                cropToPortrait = true,
+                                        runWithGalleryWritePermission {
+                                            val startPortraitDownload = {
+                                                viewModel.downloadFilteredWallpaper(
+                                                    wallpaper = wp,
+                                                    filter = filter,
+                                                    brightness = brightness,
+                                                    cropToPortrait = true,
+                                                )
+                                            }
+                                            rewardedAdManager.show(
+                                                activity = activity,
+                                                onRewardEarned = startPortraitDownload,
+                                                onFallback = startPortraitDownload,
+                                                onDismissedWithoutReward = {
+                                                    coroutineScope.launch {
+                                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                                        snackbarHostState.showSnackbar(
+                                                            message = "Watch the short ad to unlock Portrait download.",
+                                                            duration = SnackbarDuration.Short,
+                                                        )
+                                                    }
+                                                },
                                             )
                                         }
-                                        rewardedAdManager.show(
-                                            activity = activity,
-                                            onRewardEarned = startPortraitDownload,
-                                            onFallback = startPortraitDownload,
-                                            onDismissedWithoutReward = {
-                                                coroutineScope.launch {
-                                                    snackbarHostState.currentSnackbarData?.dismiss()
-                                                    snackbarHostState.showSnackbar(
-                                                        message = "Watch the short ad to unlock Portrait download.",
-                                                        duration = SnackbarDuration.Short,
-                                                    )
-                                                }
-                                            },
-                                        )
                                     },
                                     onDownloadOriginal = { wp, filter, brightness ->
-                                        val startOriginalDownload = {
-                                            viewModel.downloadFilteredWallpaper(
-                                                wallpaper = wp,
-                                                filter = filter,
-                                                brightness = brightness,
-                                                cropToPortrait = false,
+                                        runWithGalleryWritePermission {
+                                            val startOriginalDownload = {
+                                                viewModel.downloadFilteredWallpaper(
+                                                    wallpaper = wp,
+                                                    filter = filter,
+                                                    brightness = brightness,
+                                                    cropToPortrait = false,
+                                                )
+                                            }
+                                            rewardedAdManager.show(
+                                                activity = activity,
+                                                onRewardEarned = startOriginalDownload,
+                                                onFallback = startOriginalDownload,
+                                                onDismissedWithoutReward = {
+                                                    coroutineScope.launch {
+                                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                                        snackbarHostState.showSnackbar(
+                                                            message = "Watch the short ad to unlock Original resolution download.",
+                                                            duration = SnackbarDuration.Short,
+                                                        )
+                                                    }
+                                                },
                                             )
                                         }
-                                        rewardedAdManager.show(
-                                            activity = activity,
-                                            onRewardEarned = startOriginalDownload,
-                                            onFallback = startOriginalDownload,
-                                            onDismissedWithoutReward = {
-                                                coroutineScope.launch {
-                                                    snackbarHostState.currentSnackbarData?.dismiss()
-                                                    snackbarHostState.showSnackbar(
-                                                        message = "Watch the short ad to unlock Original resolution download.",
-                                                        duration = SnackbarDuration.Short,
-                                                    )
-                                                }
-                                            },
-                                        )
                                     },
                                     onDismissAppliedSuccess = viewModel::dismissAppliedSuccess,
                                 )
@@ -1332,23 +1377,25 @@ private fun KuroWallAppRoot(
                                         )
                                     },
                                     onDownloadPartWithAd = { item, partIndex ->
-                                        val startPartDownload = {
-                                            viewModel.downloadMatchingPartToGallery(item, partIndex)
+                                        runWithGalleryWritePermission {
+                                            val startPartDownload = {
+                                                viewModel.downloadMatchingPartToGallery(item, partIndex)
+                                            }
+                                            rewardedAdManager.show(
+                                                activity = activity,
+                                                onRewardEarned = startPartDownload,
+                                                onFallback = startPartDownload,
+                                                onDismissedWithoutReward = {
+                                                    coroutineScope.launch {
+                                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                                        snackbarHostState.showSnackbar(
+                                                            message = "Watch the short ad to unlock wallpaper download.",
+                                                            duration = SnackbarDuration.Short,
+                                                        )
+                                                    }
+                                                },
+                                            )
                                         }
-                                        rewardedAdManager.show(
-                                            activity = activity,
-                                            onRewardEarned = startPartDownload,
-                                            onFallback = startPartDownload,
-                                            onDismissedWithoutReward = {
-                                                coroutineScope.launch {
-                                                    snackbarHostState.currentSnackbarData?.dismiss()
-                                                    snackbarHostState.showSnackbar(
-                                                        message = "Watch the short ad to unlock wallpaper download.",
-                                                        duration = SnackbarDuration.Short,
-                                                    )
-                                                }
-                                            },
-                                        )
                                     },
                                 )
                             }
@@ -1393,23 +1440,25 @@ private fun KuroWallAppRoot(
                                         )
                                     },
                                     onDownloadWithAd = { item ->
-                                        val startSpatialDownload = {
-                                            viewModel.downloadSpatialWallpaperToGallery(item)
+                                        runWithGalleryWritePermission {
+                                            val startSpatialDownload = {
+                                                viewModel.downloadSpatialWallpaperToGallery(item)
+                                            }
+                                            rewardedAdManager.show(
+                                                activity = activity,
+                                                onRewardEarned = startSpatialDownload,
+                                                onFallback = startSpatialDownload,
+                                                onDismissedWithoutReward = {
+                                                    coroutineScope.launch {
+                                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                                        snackbarHostState.showSnackbar(
+                                                            message = "Watch the short ad to unlock 3D Spatial download.",
+                                                            duration = SnackbarDuration.Short,
+                                                        )
+                                                    }
+                                                },
+                                            )
                                         }
-                                        rewardedAdManager.show(
-                                            activity = activity,
-                                            onRewardEarned = startSpatialDownload,
-                                            onFallback = startSpatialDownload,
-                                            onDismissedWithoutReward = {
-                                                coroutineScope.launch {
-                                                    snackbarHostState.currentSnackbarData?.dismiss()
-                                                    snackbarHostState.showSnackbar(
-                                                        message = "Watch the short ad to unlock 3D Spatial download.",
-                                                        duration = SnackbarDuration.Short,
-                                                    )
-                                                }
-                                            },
-                                        )
                                     },
                                 )
                             }

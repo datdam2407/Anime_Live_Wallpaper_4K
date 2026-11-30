@@ -1,9 +1,11 @@
 package com.example.di
 
+import android.app.ActivityManager
 import android.content.Context
 import android.util.Log
 import coil.EventListener
 import coil.ImageLoader
+import com.kuroanimelivewallpapers.app.BuildConfig
 import coil.decode.VideoFrameDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
@@ -45,7 +47,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
     private val startupIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val startupPrefetchTriggered = AtomicBoolean(false)
     private val discoverThumbnailsPrefetched = AtomicBoolean(false)
+    @Volatile
+    private var imageLoaderInitialized = false
 
     val database: KuroWallDatabase by lazy {
         KuroWallDatabase.build(appContext)
@@ -120,12 +125,13 @@ class AppContainer(context: Context) {
     }
 
     /**
-     * Immediate startup CDN prefetch triggered in Application.onCreate():
+     * Startup CDN prefetch triggered once from MainActivity.onCreate() (never from background WallpaperService):
      * - Prioritizes StaticCatalogRepository first so Discover hydrates immediately during Splash.
      * - Simultaneously prefetches Live, 3D Spatial, Double, Matching, and Rating/Hot catalogs without delay.
      * - Enqueues Coil preloads for the first 12 Discover thumbnails while SplashScreen is visible.
      */
     fun prefetchCatalogsOnStartup() {
+        if (!startupPrefetchTriggered.compareAndSet(false, true)) return
         staticCatalogRepository.prefetchCatalog(startupIoScope)
         liveWallpaperRepository.prefetchCatalog(startupIoScope)
         spatialWallpaperRepository.prefetchCatalog(startupIoScope)
@@ -158,7 +164,17 @@ class AppContainer(context: Context) {
         }
     }
 
+    fun trimImageMemoryCache(level: Int) {
+        if (!imageLoaderInitialized) return
+        runCatching {
+            imageLoader.memoryCache?.trimMemory(level)
+        }
+    }
+
     val imageLoader: ImageLoader by lazy {
+        imageLoaderInitialized = true
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val isLowRamDevice = am?.isLowRamDevice == true
         ImageLoader.Builder(appContext)
             .okHttpClient { NetworkModule.mediaOkHttpClient }
             .components {
@@ -168,19 +184,21 @@ class AppContainer(context: Context) {
             .eventListener(
                 object : EventListener {
                     override fun onError(request: ImageRequest, result: ErrorResult) {
-                        runCatching {
-                            Log.e(
-                                "COIL_IMAGE_ERROR",
-                                "Failed to load image data=${request.data}: ${result.throwable.javaClass.simpleName}: ${result.throwable.message}",
-                                result.throwable,
-                            )
+                        if (BuildConfig.DEBUG) {
+                            runCatching {
+                                Log.e(
+                                    "COIL_IMAGE_ERROR",
+                                    "Failed to load image data=${request.data}: ${result.throwable.javaClass.simpleName}: ${result.throwable.message}",
+                                    result.throwable,
+                                )
+                            }
                         }
                     }
                 },
             )
             .memoryCache {
                 MemoryCache.Builder(appContext)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(if (isLowRamDevice) 0.15 else 0.22)
                     .strongReferencesEnabled(true)
                     .weakReferencesEnabled(true)
                     .build()
@@ -192,7 +210,7 @@ class AppContainer(context: Context) {
                     .build()
             }
             .respectCacheHeaders(false)
-            .allowRgb565(false)
+            .allowRgb565(isLowRamDevice)
             .crossfade(false)
             .build()
     }

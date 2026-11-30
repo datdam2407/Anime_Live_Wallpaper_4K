@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.example.di.AppContainer
@@ -12,9 +13,16 @@ class KuroWallApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
-        container.prefetchCatalogsOnStartup()
-        // MobileAds.initialize() and ad preloading are intentionally deferred until
-        // GoogleMobileAdsConsentManager finishes the UMP GDPR/CCPA check in MainActivity.
+        // Startup catalog prefetch is triggered from MainActivity.onCreate() so OS/Launcher
+        // binding of WallpaperService in the background never wakes the network stack or Coil.
+        // MobileAds.initialize() and ad preloading remain deferred until UMP GDPR/CCPA completes.
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::container.isInitialized && level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            container.trimImageMemoryCache(level)
+        }
     }
 
     override fun newImageLoader(): ImageLoader = container.imageLoader

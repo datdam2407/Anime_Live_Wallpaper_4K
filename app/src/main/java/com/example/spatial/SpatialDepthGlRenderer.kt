@@ -351,10 +351,17 @@ class SpatialDepthGlProgram {
 }
 
 /**
- * `GLSurfaceView.Renderer` used by `SpatialDetailScreen` when an item provides a `depthMapUrl`.
+ * `GLSurfaceView.Renderer` used by `SpatialDetailScreen` for interactive 3D Spatial preview.
+ *
+ * - Runs organic auto-breathing directly inside [onDrawFrame] so Compose executes 0 recompositions/sec.
+ * - Clears pending [Bitmap] references immediately after uploading to GPU textures to avoid heap retention.
+ * - Exposes [releaseGl] for explicit texture/program teardown on `AndroidView.onRelease`.
  */
-class SpatialDepthGlRenderer : GLSurfaceView.Renderer {
+class SpatialDepthGlRenderer(
+    private val onSurfaceNeedsBitmaps: (() -> Unit)? = null,
+) : GLSurfaceView.Renderer {
     private val glProgram = SpatialDepthGlProgram()
+    private val startTimeNs: Long = System.nanoTime()
 
     @Volatile
     private var pendingColorBitmap: Bitmap? = null
@@ -382,9 +389,20 @@ class SpatialDepthGlRenderer : GLSurfaceView.Renderer {
         tiltY = y.coerceIn(-1f, 1f)
     }
 
+    fun releaseGl() {
+        pendingColorBitmap = null
+        pendingDepthBitmap = null
+        needsTextureUpload = false
+        glProgram.releaseGl()
+    }
+
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         glProgram.initGl()
-        needsTextureUpload = true
+        if (pendingColorBitmap != null) {
+            needsTextureUpload = true
+        } else {
+            onSurfaceNeedsBitmaps?.invoke()
+        }
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -393,9 +411,20 @@ class SpatialDepthGlRenderer : GLSurfaceView.Renderer {
 
     override fun onDrawFrame(gl: GL10?) {
         if (needsTextureUpload) {
+            val color = pendingColorBitmap
+            val depth = pendingDepthBitmap
             needsTextureUpload = false
-            glProgram.uploadTextures(pendingColorBitmap, pendingDepthBitmap)
+            pendingColorBitmap = null
+            pendingDepthBitmap = null
+            if (color != null) {
+                glProgram.uploadTextures(color, depth)
+            }
         }
-        glProgram.drawFrame(tiltX = tiltX, tiltY = tiltY)
+        val elapsedSec = (System.nanoTime() - startTimeNs) / 1_000_000_000.0
+        val breathingX = (kotlin.math.sin(elapsedSec * 1.15) * SpatialDepthGlProgram.AUTO_BREATHING_AMPLITUDE).toFloat()
+        val breathingY = (kotlin.math.cos(elapsedSec * 0.85) * SpatialDepthGlProgram.AUTO_BREATHING_AMPLITUDE * 0.78).toFloat()
+        val finalTiltX = (tiltX + breathingX).coerceIn(-1f, 1f)
+        val finalTiltY = (tiltY + breathingY).coerceIn(-1f, 1f)
+        glProgram.drawFrame(tiltX = finalTiltX, tiltY = finalTiltY)
     }
 }

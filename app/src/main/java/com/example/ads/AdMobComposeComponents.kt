@@ -42,6 +42,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -89,6 +90,7 @@ import com.google.android.gms.ads.nativead.MediaView
 import com.google.android.gms.ads.nativead.NativeAd
 import com.google.android.gms.ads.nativead.NativeAdOptions
 import com.google.android.gms.ads.nativead.NativeAdView
+import kotlinx.coroutines.delay
 
 enum class NativeAdStyle {
     /** Full-width split landscape/media card interspersed every 6-8 items in the grid. */
@@ -280,6 +282,22 @@ fun AdaptiveBannerAd(
 
     var isAdFailed by remember(adUnitId) { mutableStateOf(false) }
     var isAdLoaded by remember(adUnitId) { mutableStateOf(false) }
+    var retryAttempt by remember(adUnitId) { mutableIntStateOf(0) }
+    var reloadNonce by remember(adUnitId) { mutableIntStateOf(0) }
+
+    LaunchedEffect(isAdFailed, retryAttempt, canRequestAds) {
+        if (isAdFailed && canRequestAds && retryAttempt < 3) {
+            val backoffMs = when (retryAttempt) {
+                0 -> 15_000L
+                1 -> 30_000L
+                else -> 60_000L
+            }
+            delay(backoffMs)
+            retryAttempt += 1
+            isAdFailed = false
+            reloadNonce += 1
+        }
+    }
 
     if (isAdFailed || (!isPreview && !canRequestAds)) return
 
@@ -323,7 +341,7 @@ fun AdaptiveBannerAd(
                         color = InkMuted,
                     )
                 } else {
-                    val adView = remember(adUnitId, adWidthDp) {
+                    val adView = remember(adUnitId, adWidthDp, reloadNonce) {
                         AdView(context).apply {
                             this.adUnitId = adUnitId
                             setAdSize(adSize)
@@ -331,6 +349,7 @@ fun AdaptiveBannerAd(
                                 override fun onAdLoaded() {
                                     isAdLoaded = true
                                     isAdFailed = false
+                                    retryAttempt = 0
                                 }
 
                                 override fun onAdFailedToLoad(error: LoadAdError) {

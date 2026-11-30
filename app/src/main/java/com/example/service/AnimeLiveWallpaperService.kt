@@ -39,6 +39,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Collections
 import java.util.WeakHashMap
@@ -78,14 +79,18 @@ open class AnimeLiveWallpaperService : WallpaperService() {
         internal const val STAGE_STATIC_CANVAS_FALLBACK = 3
 
         private val activeEngines: MutableSet<ExoWallpaperEngine> =
-            Collections.newSetFromMap(WeakHashMap())
+            Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
 
         private fun registerEngine(engine: ExoWallpaperEngine) {
-            activeEngines.add(engine)
+            synchronized(activeEngines) {
+                activeEngines.add(engine)
+            }
         }
 
         private fun unregisterEngine(engine: ExoWallpaperEngine) {
-            activeEngines.remove(engine)
+            synchronized(activeEngines) {
+                activeEngines.remove(engine)
+            }
         }
 
         /**
@@ -93,7 +98,8 @@ open class AnimeLiveWallpaperService : WallpaperService() {
          * so 1-decoder MediaTek / Unisoc / PowerVR SoCs never run out of MediaCodec instances.
          */
         private fun releaseCompetingEnginesForDecoderHandoff(current: ExoWallpaperEngine) {
-            activeEngines.toList().forEach { other ->
+            val snapshot = synchronized(activeEngines) { activeEngines.toList() }
+            snapshot.forEach { other ->
                 if (other !== current && (other.isEnginePreviewSafe() || !other.isEngineCurrentlyVisible)) {
                     other.releasePlayerForHandoff()
                 }
@@ -679,10 +685,29 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                 }
             }
 
-            val inspected = VideoCompatibilityInspector.inspectVideoFile(file)
-            val useSoftwareSelector = recoveryStage >= STAGE_EXO_SOFTWARE ||
-                (inspected?.shouldPreferSoftwareDecoderFirst(deviceProfile) == true)
+            // Inspect codec/profile off the Main Thread so MediaExtractor disk IO never causes ANR
+            prePlaybackFrameJob = engineScope.launch {
+                val inspected = withContext(Dispatchers.IO) {
+                    VideoCompatibilityInspector.inspectVideoFile(file)
+                }
+                if (!engineVisible || !surface.isValid) return@launch
+                val useSoftwareSelector = recoveryStage >= STAGE_EXO_SOFTWARE ||
+                    (inspected?.shouldPreferSoftwareDecoderFirst(deviceProfile) == true)
+                startExoPlayerWithSelector(
+                    holder = holder,
+                    surface = surface,
+                    file = file,
+                    useSoftwareSelector = useSoftwareSelector,
+                )
+            }
+        }
 
+        private fun startExoPlayerWithSelector(
+            holder: SurfaceHolder,
+            surface: Surface,
+            file: File,
+            useSoftwareSelector: Boolean,
+        ) {
             val codecSelector: MediaCodecSelector = if (useSoftwareSelector) {
                 SoftwarePreferredMediaCodecSelector
             } else {
@@ -833,13 +858,20 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                     handlePlayerFailure()
                     true
                 }
-                mp.prepare()
-                if (engineVisible) {
-                    mp.start()
+                mp.setOnPreparedListener { preparedMp ->
+                    if (fallbackMediaPlayer === preparedMp && engineVisible) {
+                        runCatching { preparedMp.start() }
+                            .onFailure { handlePlayerFailure() }
+                    }
                 }
+                fallbackMediaPlayer = mp
+                mp.prepareAsync()
                 true
             } catch (t: Throwable) {
                 Log.e(TAG, "Platform MediaPlayer failed; falling back to static Canvas", t)
+                if (fallbackMediaPlayer === mp) {
+                    fallbackMediaPlayer = null
+                }
                 runCatching { mp.reset() }
                 runCatching { mp.release() }
                 attachedSurface = null
@@ -851,8 +883,6 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                 drawStaticCanvasFallback(holder, file)
                 return
             }
-
-            fallbackMediaPlayer = mp
         }
 
         private fun swapMediaOnActivePlayer(exo: ExoPlayer, file: File, forceReload: Boolean) {
@@ -981,8 +1011,23 @@ open class AnimeLiveWallpaperService : WallpaperService() {
 
         private fun drawStaticCanvasFallback(holder: SurfaceHolder, videoFile: File?) {
             inStaticCanvasFallbackMode = true
-            val bitmap = getOrLoadPosterBitmap(videoFile)
-            LiveWallpaperStaticFallback.drawFallbackToCanvas(holder, bitmap)
+            val cached = synchronized(posterLock) {
+                val key = videoFile?.absolutePath ?: "__default_poster__"
+                cachedPosterBitmap?.takeIf { !it.isRecycled && cachedPosterKey == key }
+            }
+            if (cached != null) {
+                LiveWallpaperStaticFallback.drawFallbackToCanvas(holder, cached)
+                return
+            }
+            prePlaybackFrameJob?.cancel()
+            prePlaybackFrameJob = engineScope.launch {
+                val bitmap = withContext(Dispatchers.IO) {
+                    getOrLoadPosterBitmap(videoFile)
+                }
+                if (inStaticCanvasFallbackMode && holder.surface?.isValid == true) {
+                    LiveWallpaperStaticFallback.drawFallbackToCanvas(holder, bitmap)
+                }
+            }
         }
 
         private fun getOrLoadPosterBitmap(videoFile: File?): Bitmap? = synchronized(posterLock) {

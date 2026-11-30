@@ -1,5 +1,6 @@
 package com.example.util
 
+import android.app.ActivityManager
 import android.app.WallpaperManager
 import android.content.ContentValues
 import android.content.Context
@@ -84,10 +85,10 @@ class BitmapCropper(
         colorMatrixValues: FloatArray? = null,
         onProgress: (percent: Int, statusLabel: String) -> Unit = { _, _ -> },
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val fullResUrl = imageUrl.trim().ifEmpty { fallbackThumbnailUrl?.trim().orEmpty() }
             if (fullResUrl.isEmpty()) {
-                throw IOException("Missing full-resolution wallpaper URL.")
+                return@withContext Result.failure(IOException("Missing full-resolution wallpaper URL."))
             }
 
             onProgress(4, "Connecting to wallpaper server…")
@@ -102,9 +103,10 @@ class BitmapCropper(
             onProgress(76, "Decoding full native resolution…")
             val (screenWidth, screenHeight) = getRealScreenSize()
             val decodedBitmap = decodeFullResolutionBitmapFromFile(localFile) ?: run {
-                // Remove corrupt cached file so the next attempt downloads cleanly.
                 runCatching { localFile.delete() }
-                error("Could not decode downloaded wallpaper image. Please try again.")
+                return@withContext Result.failure(
+                    IllegalStateException("Could not decode downloaded wallpaper image. Please try again."),
+                )
             }
 
             val finalBitmap = if (colorMatrixValues != null && colorMatrixValues.size >= 20) {
@@ -131,6 +133,59 @@ class BitmapCropper(
                 scaleMode = scaleMode,
                 onProgress = onProgress,
             )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (oom: OutOfMemoryError) {
+            Result.failure(IOException("Not enough memory to process this high-resolution wallpaper.", oom))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Renders an image with an active [colorMatrixValues] into a local JPEG cache file so the
+     * Android System Wallpaper Chooser (`ACTION_ATTACH_DATA`) preserves SetupScreen filters/brightness.
+     */
+    suspend fun renderFilteredWallpaperToFile(
+        imageUrl: String,
+        fallbackThumbnailUrl: String? = null,
+        colorMatrixValues: FloatArray,
+        destinationFile: File,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        try {
+            val fullResUrl = imageUrl.trim().ifEmpty { fallbackThumbnailUrl?.trim().orEmpty() }
+            if (fullResUrl.isEmpty()) {
+                return@withContext Result.failure(IOException("Missing full-resolution wallpaper URL."))
+            }
+            val localFile = downloadFullResolutionWithRetry(url = fullResUrl, onDownloadPercent = {})
+            val decoded = decodeFullResolutionBitmapFromFile(localFile)
+                ?: return@withContext Result.failure(IllegalStateException("Could not decode wallpaper image."))
+            var filtered: Bitmap? = null
+            try {
+                filtered = applyColorMatrixToBitmap(decoded, colorMatrixValues)
+                destinationFile.parentFile?.mkdirs()
+                FileOutputStream(destinationFile).use { out ->
+                    if (!filtered.compress(Bitmap.CompressFormat.JPEG, 96, out)) {
+                        error("Failed to encode filtered wallpaper.")
+                    }
+                    out.flush()
+                }
+                Result.success(destinationFile)
+            } finally {
+                if (filtered != null && filtered !== decoded && !filtered.isRecycled) {
+                    filtered.recycle()
+                }
+                if (!decoded.isRecycled) {
+                    decoded.recycle()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (oom: OutOfMemoryError) {
+            Result.failure(IOException("Not enough memory to render wallpaper filter.", oom))
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
@@ -147,11 +202,13 @@ class BitmapCropper(
         homeImageUrl: String,
         onProgress: (percent: Int, statusLabel: String) -> Unit = { _, _ -> },
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val cleanLockUrl = lockImageUrl.trim()
             val cleanHomeUrl = homeImageUrl.trim()
             if (cleanLockUrl.isEmpty() || cleanHomeUrl.isEmpty()) {
-                throw IOException("Missing Lockscreen or Homescreen full-resolution wallpaper URL.")
+                return@withContext Result.failure(
+                    IOException("Missing Lockscreen or Homescreen full-resolution wallpaper URL."),
+                )
             }
 
             onProgress(4, "Downloading Double Wallpaper pair…")
@@ -181,34 +238,24 @@ class BitmapCropper(
                 lockDeferred.await() to homeDeferred.await()
             }
 
-            onProgress(70, "Decoding native resolution artworks…")
             val (screenWidth, screenHeight) = getRealScreenSize()
-            var lockBitmap: Bitmap? = null
-            var homeBitmap: Bitmap? = null
-            try {
-                lockBitmap = decodeFullResolutionBitmapFromFile(lockFile) ?: run {
-                    runCatching { lockFile.delete() }
-                    error("Could not decode Lockscreen wallpaper image. Please try again.")
-                }
-                homeBitmap = decodeFullResolutionBitmapFromFile(homeFile) ?: run {
-                    runCatching { homeFile.delete() }
-                    error("Could not decode Homescreen wallpaper image. Please try again.")
-                }
 
+            // Step 1: Decode, apply, and immediately recycle Lockscreen bitmap before decoding Homescreen
+            // to cut peak native heap usage in half on 2K/4K artworks.
+            onProgress(72, "Applying Lockscreen wallpaper…")
+            val lockBitmap = decodeFullResolutionBitmapFromFile(lockFile) ?: run {
+                runCatching { lockFile.delete() }
+                return@withContext Result.failure(
+                    IllegalStateException("Could not decode Lockscreen wallpaper image. Please try again."),
+                )
+            }
+            try {
                 val lockCrop = computeVisibleCropHint(
                     srcWidth = lockBitmap.width,
                     srcHeight = lockBitmap.height,
                     screenWidth = screenWidth,
                     screenHeight = screenHeight,
                 )
-                val homeCrop = computeVisibleCropHint(
-                    srcWidth = homeBitmap.width,
-                    srcHeight = homeBitmap.height,
-                    screenWidth = screenWidth,
-                    screenHeight = screenHeight,
-                )
-
-                onProgress(84, "Applying Lockscreen wallpaper…")
                 applyBitmapToWallpaperManager(
                     bitmap = lockBitmap,
                     target = WallpaperTarget.LOCK,
@@ -216,8 +263,25 @@ class BitmapCropper(
                     screenHeight = screenHeight,
                     visibleCropHint = lockCrop,
                 )
+            } finally {
+                if (!lockBitmap.isRecycled) lockBitmap.recycle()
+            }
 
-                onProgress(94, "Applying Homescreen wallpaper…")
+            // Step 2: Decode, apply, and immediately recycle Homescreen bitmap.
+            onProgress(88, "Applying Homescreen wallpaper…")
+            val homeBitmap = decodeFullResolutionBitmapFromFile(homeFile) ?: run {
+                runCatching { homeFile.delete() }
+                return@withContext Result.failure(
+                    IllegalStateException("Could not decode Homescreen wallpaper image. Please try again."),
+                )
+            }
+            try {
+                val homeCrop = computeVisibleCropHint(
+                    srcWidth = homeBitmap.width,
+                    srcHeight = homeBitmap.height,
+                    screenWidth = screenWidth,
+                    screenHeight = screenHeight,
+                )
                 applyBitmapToWallpaperManager(
                     bitmap = homeBitmap,
                     target = WallpaperTarget.HOME,
@@ -225,16 +289,18 @@ class BitmapCropper(
                     screenHeight = screenHeight,
                     visibleCropHint = homeCrop,
                 )
-
-                onProgress(100, "Double Wallpaper applied!")
             } finally {
-                if (lockBitmap != null && !lockBitmap.isRecycled) {
-                    lockBitmap.recycle()
-                }
-                if (homeBitmap != null && !homeBitmap.isRecycled) {
-                    homeBitmap.recycle()
-                }
+                if (!homeBitmap.isRecycled) homeBitmap.recycle()
             }
+
+            onProgress(100, "Double Wallpaper applied!")
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (oom: OutOfMemoryError) {
+            Result.failure(IOException("Not enough memory to apply Double Wallpaper.", oom))
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
@@ -272,6 +338,8 @@ class BitmapCropper(
             Result.success(lockUri to homeUri)
         } catch (e: CancellationException) {
             throw e
+        } catch (oom: OutOfMemoryError) {
+            Result.failure(IOException("Not enough memory to save Double Wallpaper pair.", oom))
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -306,6 +374,59 @@ class BitmapCropper(
                 },
             )
 
+            val hasColorMatrix = colorMatrixValues != null && colorMatrixValues.size >= 20
+            val safeId = wallpaperId
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .trim('_')
+                .take(64)
+                .ifEmpty { "wallpaper" }
+            val modeSuffix = if (cropToPortrait) "portrait" else "original"
+            val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            } else {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            }
+            val resolver = context.contentResolver
+
+            // Zero-RAM lossless fast-path when saving the original unfiltered file directly to Gallery
+            if (!cropToPortrait && !hasColorMatrix) {
+                onProgress(86, "Saving original file to Gallery…")
+                val (detectedMime, detectedExt) = detectImageMimeAndExtension(localFile, fullResUrl)
+                val fileName = "KuroWall_${safeId}_${modeSuffix}_${System.currentTimeMillis()}.$detectedExt"
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, detectedMime)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/KuroWall")
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                }
+                val uri = resolver.insert(collection, values)
+                    ?: error("Could not create Gallery entry.")
+                try {
+                    resolver.openOutputStream(uri)?.use { outputStream ->
+                        localFile.inputStream().use { inputStream ->
+                            inputStream.copyTo(outputStream)
+                        }
+                        outputStream.flush()
+                    } ?: error("Failed to open Gallery output stream.")
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        values.clear()
+                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                    }
+                    onProgress(100, "Saved to Gallery!")
+                    return@withContext Result.success(uri)
+                } catch (e: CancellationException) {
+                    resolver.delete(uri, null, null)
+                    throw e
+                } catch (t: Throwable) {
+                    resolver.delete(uri, null, null)
+                    throw t
+                }
+            }
+
             onProgress(78, "Decoding full native resolution…")
             val decodedBitmap = decodeFullResolutionBitmapFromFile(localFile) ?: run {
                 runCatching { localFile.delete() }
@@ -316,7 +437,6 @@ class BitmapCropper(
 
             var outputBitmap: Bitmap = decodedBitmap
             try {
-                val hasColorMatrix = colorMatrixValues != null && colorMatrixValues.size >= 20
                 if (cropToPortrait) {
                     val (screenW, screenH) = getRealScreenSize()
                     onProgress(85, "Cropping to Portrait (${screenW}x${screenH})…")
@@ -332,18 +452,7 @@ class BitmapCropper(
                 }
 
                 onProgress(92, "Saving wallpaper to Gallery…")
-                val safeId = wallpaperId
-                    .replace(Regex("[^A-Za-z0-9._-]"), "_")
-                    .trim('_')
-                    .take(64)
-                    .ifEmpty { "wallpaper" }
-                val modeSuffix = if (cropToPortrait) "portrait" else "original"
                 val fileName = "KuroWall_${safeId}_${modeSuffix}_${System.currentTimeMillis()}.jpg"
-                val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                } else {
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                }
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                     put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
@@ -353,7 +462,6 @@ class BitmapCropper(
                     }
                 }
 
-                val resolver = context.contentResolver
                 val uri = resolver.insert(collection, values)
                     ?: error("Could not create Gallery entry.")
                 try {
@@ -387,8 +495,37 @@ class BitmapCropper(
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (oom: OutOfMemoryError) {
+            Result.failure(IOException("Not enough memory to process this wallpaper for Gallery.", oom))
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    private fun detectImageMimeAndExtension(file: File, sourceUrl: String): Pair<String, String> {
+        val header = ByteArray(12)
+        val read = runCatching {
+            file.inputStream().use { it.read(header) }
+        }.getOrDefault(0)
+        if (read >= 12 &&
+            header[0] == 'R'.code.toByte() && header[1] == 'I'.code.toByte() &&
+            header[2] == 'F'.code.toByte() && header[3] == 'F'.code.toByte() &&
+            header[8] == 'W'.code.toByte() && header[9] == 'E'.code.toByte() &&
+            header[10] == 'B'.code.toByte() && header[11] == 'P'.code.toByte()
+        ) {
+            return "image/webp" to "webp"
+        }
+        if (read >= 4 &&
+            header[0] == 0x89.toByte() && header[1] == 'P'.code.toByte() &&
+            header[2] == 'N'.code.toByte() && header[3] == 'G'.code.toByte()
+        ) {
+            return "image/png" to "png"
+        }
+        val lower = sourceUrl.lowercase()
+        return when {
+            lower.contains(".png") -> "image/png" to "png"
+            lower.contains(".webp") -> "image/webp" to "webp"
+            else -> "image/jpeg" to "jpg"
         }
     }
 
@@ -496,6 +633,8 @@ class BitmapCropper(
         repeat(2) { attempt ->
             try {
                 return downloadToCache(url = url, onDownloadPercent = onDownloadPercent)
+            } catch (e: CancellationException) {
+                throw e
             } catch (err: Exception) {
                 lastError = err
                 if (BuildConfig.DEBUG) {
@@ -594,19 +733,29 @@ class BitmapCropper(
         }
     }
 
+    private fun resolveMaxDecodeEdgePx(): Int {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        return if (am != null && (am.isLowRamDevice || am.memoryClass <= 192)) {
+            LOW_RAM_MAX_DECODE_EDGE_PX
+        } else {
+            MAX_NATIVE_DECODE_EDGE_PX
+        }
+    }
+
     /**
-     * Decodes a downloaded image file at 1:1 full native resolution (up to 4096px edge / 16.7 MP),
-     * prioritizing [ImageDecoder] on Android 9+ (API 28+) to automatically honor EXIF orientation,
-     * and falling back to [BitmapFactory] on lower Android versions.
+     * Decodes a downloaded image file at native resolution capped dynamically by device RAM
+     * (2048px on low-RAM devices, 4096px on standard devices), prioritizing [ImageDecoder] on
+     * Android 9+ (API 28+) to automatically honor EXIF orientation.
      */
     private fun decodeFullResolutionBitmapFromFile(file: File): Bitmap? {
+        val maxEdgePx = resolveMaxDecodeEdgePx()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val decodedByImageDecoder = runCatching {
                 val source = ImageDecoder.createSource(file)
                 try {
-                    decodeSourceWithEdgeCeiling(source, MAX_NATIVE_DECODE_EDGE_PX)
+                    decodeSourceWithEdgeCeiling(source, maxEdgePx)
                 } catch (_: OutOfMemoryError) {
-                    decodeSourceWithEdgeCeiling(source, MAX_NATIVE_DECODE_EDGE_PX / 2)
+                    decodeSourceWithEdgeCeiling(source, (maxEdgePx / 2).coerceAtLeast(1024))
                 }
             }.getOrNull()
             if (decodedByImageDecoder != null) return decodedByImageDecoder
@@ -617,7 +766,11 @@ class BitmapCropper(
         }
         BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
         if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
-            val nativeSample = calculateNativeCeilingSampleSize(boundsOpts.outWidth, boundsOpts.outHeight)
+            val nativeSample = calculateNativeCeilingSampleSize(
+                srcWidth = boundsOpts.outWidth,
+                srcHeight = boundsOpts.outHeight,
+                maxEdgePx = maxEdgePx,
+            )
             val decodeOpts = BitmapFactory.Options().apply {
                 inSampleSize = nativeSample
                 inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -631,7 +784,11 @@ class BitmapCropper(
                 BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
             } catch (_: OutOfMemoryError) {
                 decodeOpts.inSampleSize = (decodeOpts.inSampleSize * 2).coerceAtLeast(2)
-                BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+                try {
+                    BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+                } catch (_: OutOfMemoryError) {
+                    null
+                }
             }
         }
         return null
@@ -781,21 +938,28 @@ class BitmapCropper(
         private const val APPLY_CACHE_DIR_NAME = "apply_wallpaper_cache"
         private const val MAX_CACHED_APPLY_FILES = 8
         private const val MIN_VALID_IMAGE_BYTES = 1024L
+        private const val LOW_RAM_MAX_DECODE_EDGE_PX = 2048
         private const val MAX_NATIVE_DECODE_EDGE_PX = 4096
         private const val MAX_NATIVE_DECODE_PIXELS = 4096L * 4096L
 
         /**
-         * Preserves 1:1 full native resolution (`inSampleSize = 1`) for all images up to 4K
-         * (`<= 4096px` max edge and `<= 16.7 MP`), only downsampling extreme 6K/8K+ sources to
-         * prevent OutOfMemoryError.
+         * Preserves 1:1 full native resolution (`inSampleSize = 1`) for all images up to [maxEdgePx]
+         * (`<= 4096px` on standard devices or `<= 2048px` on low-RAM devices), downsampling larger
+         * sources to prevent OutOfMemoryError.
          */
-        fun calculateNativeCeilingSampleSize(srcWidth: Int, srcHeight: Int): Int {
+        fun calculateNativeCeilingSampleSize(
+            srcWidth: Int,
+            srcHeight: Int,
+            maxEdgePx: Int = MAX_NATIVE_DECODE_EDGE_PX,
+        ): Int {
             if (srcWidth <= 0 || srcHeight <= 0) return 1
+            val safeMaxEdge = maxEdgePx.coerceAtLeast(1024)
+            val maxPixels = safeMaxEdge.toLong() * safeMaxEdge.toLong()
             var sample = 1
             while (
-                (srcWidth / sample) > MAX_NATIVE_DECODE_EDGE_PX ||
-                (srcHeight / sample) > MAX_NATIVE_DECODE_EDGE_PX ||
-                ((srcWidth / sample).toLong() * (srcHeight / sample).toLong()) > MAX_NATIVE_DECODE_PIXELS
+                (srcWidth / sample) > safeMaxEdge ||
+                (srcHeight / sample) > safeMaxEdge ||
+                ((srcWidth / sample).toLong() * (srcHeight / sample).toLong()) > maxPixels
             ) {
                 sample *= 2
             }

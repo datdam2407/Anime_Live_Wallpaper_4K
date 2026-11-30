@@ -382,28 +382,6 @@ private fun DoubleWallpaperShowcaseCard(
     val homeUrl = item.homeThumbUrl.ifBlank { item.homeFullUrl }
     var isLockImageLoaded by remember(item.id, lockUrl) { mutableStateOf(false) }
 
-    val lockAmbientRequest = remember(lockUrl) {
-        ImageRequest.Builder(context)
-            .data(lockUrl)
-            .size(540, 840)
-            .scale(Scale.FILL)
-            .precision(Precision.INEXACT)
-            .memoryCachePolicy(CachePolicy.ENABLED)
-            .diskCachePolicy(CachePolicy.ENABLED)
-            .crossfade(false)
-            .build()
-    }
-    val homeAmbientRequest = remember(homeUrl) {
-        ImageRequest.Builder(context)
-            .data(homeUrl)
-            .size(540, 840)
-            .scale(Scale.FILL)
-            .precision(Precision.INEXACT)
-            .memoryCachePolicy(CachePolicy.ENABLED)
-            .diskCachePolicy(CachePolicy.ENABLED)
-            .crossfade(false)
-            .build()
-    }
     val lockPhoneRequest = remember(lockUrl) {
         ImageRequest.Builder(context)
             .data(lockUrl)
@@ -434,15 +412,15 @@ private fun DoubleWallpaperShowcaseCard(
             .clickable(onClick = onClick)
             .testTag("double_wallpaper_card_${item.id}"),
     ) {
-        // 1. Permanently mounted Ambient background pair (Lockscreen bottom, Homescreen top with GPU alpha)
+        // 1. Permanently mounted Ambient background pair (reuses exact 480x960 MemoryCache bitmap)
         AsyncImage(
-            model = lockAmbientRequest,
+            model = lockPhoneRequest,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
         )
         AsyncImage(
-            model = homeAmbientRequest,
+            model = homePhoneRequest,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier

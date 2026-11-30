@@ -375,7 +375,8 @@ object LiveWallpaperStaticFallback {
                 if (context != EGL14.EGL_NO_CONTEXT) {
                     runCatching { EGL14.eglDestroyContext(display, context) }
                 }
-                runCatching { EGL14.eglTerminate(display) }
+                // Never call EGL14.eglTerminate on EGL_DEFAULT_DISPLAY: Android shares a single
+                // process-wide default EGLDisplay across HWUI, Compose, GLSurfaceView, and ExoPlayer.
             }
         }
     }

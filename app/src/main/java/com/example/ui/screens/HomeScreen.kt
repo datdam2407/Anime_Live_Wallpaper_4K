@@ -292,9 +292,6 @@ fun HomeScreen(
                     .layout { measurable, constraints ->
                         val placeable = measurable.measure(constraints)
                         val fullHeight = placeable.height
-                        if (fullHeight > 0 && headerHeightPx != fullHeight.toFloat()) {
-                            headerHeightPx = fullHeight.toFloat()
-                        }
                         val clampedOffset = headerOffsetPx.coerceIn(-fullHeight.toFloat(), 0f)
                         val visibleHeight = (fullHeight + clampedOffset.roundToInt()).coerceIn(0, fullHeight)
                         layout(placeable.width, visibleHeight) {
@@ -312,7 +309,7 @@ fun HomeScreen(
                         .fillMaxWidth()
                         .onGloballyPositioned { coordinates ->
                             val measured = coordinates.size.height.toFloat()
-                            if (measured > 0f && headerHeightPx == 0f) {
+                            if (measured > 0f && headerHeightPx != measured) {
                                 headerHeightPx = measured
                             }
                         }
@@ -849,11 +846,13 @@ private fun HomeGridTabPage(
                             ) { _, entry ->
                                 when (entry) {
                                     is WallpaperGridEntry.NativeAdSlot -> {
-                                        NativeAdCard(
-                                            style = NativeAdStyle.GRID_CARD,
-                                            slotKey = entry.slotKey,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
+                                        if (isActivePage) {
+                                            NativeAdCard(
+                                                style = NativeAdStyle.GRID_CARD,
+                                                slotKey = entry.slotKey,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
                                     }
 
                                     is WallpaperGridEntry.WallpaperItem -> {

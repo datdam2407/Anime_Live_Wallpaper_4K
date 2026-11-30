@@ -159,6 +159,21 @@ fun SpatialWallpapersFeed(
             }
 
             else -> {
+                val sharedPhaseState: State<Float> = if (isActivePage) {
+                    val transition = rememberInfiniteTransition(label = "spatial_feed_shared_orbit")
+                    transition.animateFloat(
+                        initialValue = 0f,
+                        targetValue = TWO_PI_F,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 4500, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart,
+                        ),
+                        label = "spatial_shared_phase",
+                    )
+                } else {
+                    remember { mutableFloatStateOf(0f) }
+                }
+
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Fixed(columnCount),
@@ -182,6 +197,7 @@ fun SpatialWallpapersFeed(
                             item = item,
                             index = index,
                             isVisibleInViewport = isVisibleInViewport,
+                            sharedPhaseState = sharedPhaseState,
                             onClick = { onItemClick(item) },
                         )
                     }
@@ -196,6 +212,7 @@ private fun SpatialWallpaperCard(
     item: SpatialWallpaperItem,
     index: Int,
     isVisibleInViewport: Boolean,
+    sharedPhaseState: State<Float>,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -205,23 +222,8 @@ private fun SpatialWallpaperCard(
 
     // Phase-shift each card so adjacent cards glide organically out of sync
     val phaseOffset = remember(index) { (index % 7) * 0.85f }
-
-    // Only animate while visible inside the viewport; state read strictly inside graphicsLayer
-    // so Compose executes 0 recompositions per frame on the GPU.
-    val phaseState: State<Float> = if (isVisibleInViewport) {
-        val transition = rememberInfiniteTransition(label = "spatial_card_orbit_${item.id}")
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = TWO_PI_F,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 4500, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "spatial_phase",
-        )
-    } else {
-        remember { mutableFloatStateOf(0f) }
-    }
+    val staticPhaseState = remember { mutableFloatStateOf(0f) }
+    val phaseState: State<Float> = if (isVisibleInViewport) sharedPhaseState else staticPhaseState
 
     val imageUrl = item.thumbUrl.ifBlank { item.fullUrl }
     val imageRequest = remember(imageUrl, context) {

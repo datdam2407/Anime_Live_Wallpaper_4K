@@ -1,6 +1,9 @@
 package com.example.service
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.hardware.Sensor
@@ -14,13 +17,17 @@ import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.PowerManager
 import android.service.wallpaper.WallpaperService
 import android.util.Log
 import android.view.SurfaceHolder
+import androidx.core.content.ContextCompat
 import com.example.spatial.SpatialDepthGlProgram
 import com.example.spatial.SpatialWallpaperStorage
 import com.kuroanimelivewallpapers.app.R
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
@@ -29,11 +36,14 @@ import kotlin.math.sin
  * OpenGL ES 2.0 3D Spatial Live Wallpaper Service driven by Gyroscope (`TYPE_ROTATION_VECTOR`
  * with automatic fallback to `TYPE_ACCELEROMETER`).
  *
- * Battery safety:
+ * Stability & Battery safety:
+ * - Never calls `EGL14.eglTerminate` on `EGL_DEFAULT_DISPLAY` (process-wide shared display).
+ * - Synchronously drains `releaseEglAndGl()` inside `onSurfaceDestroyed` via `CountDownLatch`
+ *   before returning to SurfaceFlinger to avoid native EGL/GPU use-after-free crashes.
  * - Unregisters all `SensorManager` listeners and halts frame rendering immediately inside
  *   `onVisibilityChanged(false)` and `onSurfaceDestroyed`.
- * - Reloads updated local wallpaper / depth map textures smoothly whenever the user applies
- *   a new 3D Spatial wallpaper.
+ * - Reloads updated local wallpaper / depth map textures instantaneously via broadcast or on resume.
+ * - Reduces frame rate and pauses idle auto-breathing when Android Battery Saver is active.
  */
 class SpatialLiveWallpaperService : WallpaperService() {
 
@@ -51,6 +61,8 @@ class SpatialLiveWallpaperService : WallpaperService() {
         private var sensorManager: SensorManager? = null
         private var activeSensor: Sensor? = null
         private var isSensorRegistered: Boolean = false
+        private var powerManager: PowerManager? = null
+        private var isReloadReceiverRegistered: Boolean = false
 
         @Volatile
         private var isVisibleEngine: Boolean = false
@@ -76,23 +88,48 @@ class SpatialLiveWallpaperService : WallpaperService() {
         private var baselinePitch: Float? = null
         private var baselineRoll: Float? = null
 
+        private val reloadReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != ACTION_RELOAD_SPATIAL_WALLPAPER) return
+                renderHandler?.post {
+                    reloadTexturesIfNeeded(force = true)
+                    if (isVisibleEngine && eglSurface != EGL14.EGL_NO_SURFACE) {
+                        renderSingleFrame()
+                    }
+                }
+            }
+        }
+
         private val frameRunnable = object : Runnable {
             override fun run() {
                 if (!isVisibleEngine || eglSurface == EGL14.EGL_NO_SURFACE) return
-                renderSingleFrame()
-                renderHandler?.postDelayed(this, FRAME_INTERVAL_MS)
+                val powerSave = powerManager?.isPowerSaveMode == true
+                renderSingleFrame(powerSaveMode = powerSave)
+                val interval = if (powerSave) FRAME_INTERVAL_POWER_SAVE_MS else FRAME_INTERVAL_MS
+                renderHandler?.postDelayed(this, interval)
             }
         }
 
         override fun onCreate(surfaceHolder: SurfaceHolder?) {
             super.onCreate(surfaceHolder)
             sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
             activeSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
                 ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
             val thread = HandlerThread("KuroSpatialGlEngine").apply { start() }
             renderThread = thread
             renderHandler = Handler(thread.looper)
+
+            runCatching {
+                ContextCompat.registerReceiver(
+                    applicationContext,
+                    reloadReceiver,
+                    IntentFilter(ACTION_RELOAD_SPATIAL_WALLPAPER),
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+                isReloadReceiverRegistered = true
+            }
         }
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
@@ -100,7 +137,7 @@ class SpatialLiveWallpaperService : WallpaperService() {
             renderHandler?.post {
                 initEglAndGl(holder)
                 reloadTexturesIfNeeded(force = true)
-                renderSingleFrame()
+                renderSingleFrame(powerSaveMode = powerManager?.isPowerSaveMode == true)
             }
         }
 
@@ -114,7 +151,7 @@ class SpatialLiveWallpaperService : WallpaperService() {
                 if (program != null) {
                     program.setViewport(width, height)
                     reloadTexturesIfNeeded(force = !program.hasColorTexture)
-                    renderSingleFrame()
+                    renderSingleFrame(powerSaveMode = powerManager?.isPowerSaveMode == true)
                 }
             }
         }
@@ -152,16 +189,48 @@ class SpatialLiveWallpaperService : WallpaperService() {
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             isVisibleEngine = false
             unregisterSensor()
-            renderHandler?.removeCallbacks(frameRunnable)
-            renderHandler?.post { releaseEglAndGl() }
+            val handler = renderHandler
+            if (handler != null) {
+                handler.removeCallbacks(frameRunnable)
+                val latch = CountDownLatch(1)
+                val posted = handler.post {
+                    try {
+                        releaseEglAndGl()
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+                if (posted) {
+                    runCatching {
+                        latch.await(SURFACE_DESTROY_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    }
+                }
+            }
             super.onSurfaceDestroyed(holder)
         }
 
         override fun onDestroy() {
             isVisibleEngine = false
             unregisterSensor()
-            renderHandler?.removeCallbacksAndMessages(null)
-            renderHandler?.post { releaseEglAndGl() }
+            if (isReloadReceiverRegistered) {
+                runCatching { applicationContext.unregisterReceiver(reloadReceiver) }
+                isReloadReceiverRegistered = false
+            }
+            val handler = renderHandler
+            if (handler != null) {
+                handler.removeCallbacksAndMessages(null)
+                val latch = CountDownLatch(1)
+                val posted = handler.post {
+                    try {
+                        releaseEglAndGl()
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+                if (posted) {
+                    runCatching { latch.await(SURFACE_DESTROY_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+                }
+            }
             renderThread?.quitSafely()
             renderThread = null
             renderHandler = null
@@ -206,8 +275,13 @@ class SpatialLiveWallpaperService : WallpaperService() {
             if (isSensorRegistered) return
             val manager = sensorManager ?: return
             val sensor = activeSensor ?: return
+            val delay = if (powerManager?.isPowerSaveMode == true) {
+                SensorManager.SENSOR_DELAY_UI
+            } else {
+                SensorManager.SENSOR_DELAY_GAME
+            }
             isSensorRegistered = runCatching {
-                manager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
+                manager.registerListener(this, sensor, delay)
             }.getOrDefault(false)
         }
 
@@ -219,17 +293,16 @@ class SpatialLiveWallpaperService : WallpaperService() {
 
         private fun initEglAndGl(holder: SurfaceHolder) {
             releaseEglAndGl()
+            val surfaceObj = holder.surface
+            if (surfaceObj == null || !surfaceObj.isValid) return
+
             val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
             if (display == EGL14.EGL_NO_DISPLAY) return
 
             val version = IntArray(2)
             if (!EGL14.eglInitialize(display, version, 0, version, 1)) return
 
-            val chosenConfig = chooseGles20Config(display)
-            if (chosenConfig == null) {
-                EGL14.eglTerminate(display)
-                return
-            }
+            val chosenConfig = chooseGles20Config(display) ?: return
 
             val contextAttribs = intArrayOf(
                 EGL14.EGL_CONTEXT_CLIENT_VERSION, 2,
@@ -243,7 +316,6 @@ class SpatialLiveWallpaperService : WallpaperService() {
                 0,
             )
             if (context == EGL14.EGL_NO_CONTEXT) {
-                EGL14.eglTerminate(display)
                 return
             }
 
@@ -251,20 +323,18 @@ class SpatialLiveWallpaperService : WallpaperService() {
             val surface = EGL14.eglCreateWindowSurface(
                 display,
                 chosenConfig,
-                holder.surface,
+                surfaceObj,
                 surfaceAttribs,
                 0,
             )
             if (surface == EGL14.EGL_NO_SURFACE) {
                 EGL14.eglDestroyContext(display, context)
-                EGL14.eglTerminate(display)
                 return
             }
 
             if (!EGL14.eglMakeCurrent(display, surface, surface, context)) {
                 EGL14.eglDestroySurface(display, surface)
                 EGL14.eglDestroyContext(display, context)
-                EGL14.eglTerminate(display)
                 return
             }
 
@@ -373,14 +443,14 @@ class SpatialLiveWallpaperService : WallpaperService() {
             }.getOrNull()
         }
 
-        private fun renderSingleFrame() {
+        private fun renderSingleFrame(powerSaveMode: Boolean = false) {
             val program = glProgram ?: return
             if (eglDisplay == EGL14.EGL_NO_DISPLAY || eglSurface == EGL14.EGL_NO_SURFACE) return
             if (!program.hasColorTexture) {
                 reloadTexturesIfNeeded(force = true)
             }
 
-            // Smooth low-pass interpolation (alpha = 0.14f) for jitter-free 60fps tilt & homescreen swipe
+            // Smooth low-pass interpolation (alpha = 0.14f) for jitter-free tilt & homescreen swipe
             smoothedTiltX += (targetTiltX - smoothedTiltX) * SMOOTHING_ALPHA
             smoothedTiltY += (targetTiltY - smoothedTiltY) * SMOOTHING_ALPHA
             smoothedHomeOffsetX += (targetHomeOffsetX - smoothedHomeOffsetX) * SMOOTHING_ALPHA
@@ -388,10 +458,17 @@ class SpatialLiveWallpaperService : WallpaperService() {
             if (abs(smoothedTiltY) < 0.0005f) smoothedTiltY = 0f
             if (abs(smoothedHomeOffsetX) < 0.0005f) smoothedHomeOffsetX = 0f
 
-            // Subtle organic auto-breathing motion (0.12f amplitude) when device rests stationary
-            val elapsedSec = (System.nanoTime() - engineStartTimeNs) / 1_000_000_000.0
-            val breathingX = (sin(elapsedSec * 1.15) * SpatialDepthGlProgram.AUTO_BREATHING_AMPLITUDE).toFloat()
-            val breathingY = (cos(elapsedSec * 0.85) * SpatialDepthGlProgram.AUTO_BREATHING_AMPLITUDE * 0.78).toFloat()
+            // Subtle organic auto-breathing motion when device rests stationary (paused in Battery Saver)
+            val breathingX: Float
+            val breathingY: Float
+            if (powerSaveMode) {
+                breathingX = 0f
+                breathingY = 0f
+            } else {
+                val elapsedSec = (System.nanoTime() - engineStartTimeNs) / 1_000_000_000.0
+                breathingX = (sin(elapsedSec * 1.15) * SpatialDepthGlProgram.AUTO_BREATHING_AMPLITUDE).toFloat()
+                breathingY = (cos(elapsedSec * 0.85) * SpatialDepthGlProgram.AUTO_BREATHING_AMPLITUDE * 0.78).toFloat()
+            }
 
             val finalTiltX = (smoothedTiltX + smoothedHomeOffsetX + breathingX).coerceIn(-1f, 1f)
             val finalTiltY = (smoothedTiltY + breathingY).coerceIn(-1f, 1f)
@@ -410,19 +487,21 @@ class SpatialLiveWallpaperService : WallpaperService() {
             runCatching { glProgram?.releaseGl() }
             glProgram = null
             if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
-                EGL14.eglMakeCurrent(
-                    eglDisplay,
-                    EGL14.EGL_NO_SURFACE,
-                    EGL14.EGL_NO_SURFACE,
-                    EGL14.EGL_NO_CONTEXT,
-                )
+                runCatching {
+                    EGL14.eglMakeCurrent(
+                        eglDisplay,
+                        EGL14.EGL_NO_SURFACE,
+                        EGL14.EGL_NO_SURFACE,
+                        EGL14.EGL_NO_CONTEXT,
+                    )
+                }
                 if (eglSurface != EGL14.EGL_NO_SURFACE) {
-                    EGL14.eglDestroySurface(eglDisplay, eglSurface)
+                    runCatching { EGL14.eglDestroySurface(eglDisplay, eglSurface) }
                 }
                 if (eglContext != EGL14.EGL_NO_CONTEXT) {
-                    EGL14.eglDestroyContext(eglDisplay, eglContext)
+                    runCatching { EGL14.eglDestroyContext(eglDisplay, eglContext) }
                 }
-                EGL14.eglTerminate(eglDisplay)
+                // Never call EGL14.eglTerminate on EGL_DEFAULT_DISPLAY: Android shares it process-wide.
             }
             eglSurface = EGL14.EGL_NO_SURFACE
             eglContext = EGL14.EGL_NO_CONTEXT
@@ -430,7 +509,7 @@ class SpatialLiveWallpaperService : WallpaperService() {
         }
 
         private fun decodeSampledBitmap(file: File, maxDimension: Int): Bitmap? {
-            return runCatching {
+            return try {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.absolutePath, bounds)
                 var sampleSize = 1
@@ -442,14 +521,25 @@ class SpatialLiveWallpaperService : WallpaperService() {
                     inSampleSize = sampleSize
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
-                BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
-            }.getOrNull()
+                try {
+                    BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+                } catch (_: OutOfMemoryError) {
+                    decodeOpts.inSampleSize = (decodeOpts.inSampleSize * 2).coerceAtLeast(2)
+                    BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+                }
+            } catch (_: Throwable) {
+                null
+            }
         }
     }
 
     companion object {
         private const val TAG = "SpatialLiveWallpaper"
+        const val ACTION_RELOAD_SPATIAL_WALLPAPER =
+            "com.kuroanimelivewallpapers.app.action.RELOAD_SPATIAL_WALLPAPER"
         private const val FRAME_INTERVAL_MS = 16L
+        private const val FRAME_INTERVAL_POWER_SAVE_MS = 33L
+        private const val SURFACE_DESTROY_TIMEOUT_MS = 600L
         private const val SMOOTHING_ALPHA = SpatialDepthGlProgram.SMOOTHING_ALPHA
     }
 }

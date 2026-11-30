@@ -241,7 +241,13 @@ class LiveWallpaperDownloader(
                 )
             }
         }
-        return compatResult.getOrDefault(primaryFile)
+        val selected = compatResult.getOrNull()
+        if (selected != null && selected.absolutePath != primaryFile.absolutePath) {
+            // Reclaim storage occupied by the oversized primary MP4 once the compat stream is ready.
+            runCatching { primaryFile.delete() }
+            return selected
+        }
+        return primaryFile
     }
 
     private fun downloadUrlToFileLocked(
@@ -354,11 +360,15 @@ class LiveWallpaperDownloader(
         }
 
         var deletedMp4Count = 0
-        storageDir.listFiles()?.forEach { file ->
-            val isMp4 = file.isFile && file.name.endsWith(".mp4", ignoreCase = true)
-            val shouldKeep = file.name in keepNames
-            if (!shouldKeep && file.delete() && isMp4) {
-                deletedMp4Count++
+        synchronized(this) {
+            storageDir.listFiles()?.forEach { file ->
+                // Never delete active in-flight download temp files while a download is running.
+                if (file.name.endsWith(".tmp", ignoreCase = true)) return@forEach
+                val isMp4 = file.isFile && file.name.endsWith(".mp4", ignoreCase = true)
+                val shouldKeep = file.name in keepNames
+                if (!shouldKeep && file.delete() && isMp4) {
+                    deletedMp4Count++
+                }
             }
         }
         return deletedMp4Count
