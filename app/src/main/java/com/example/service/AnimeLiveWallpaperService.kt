@@ -8,6 +8,9 @@ import android.graphics.Bitmap
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
 import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.util.DisplayMetrics
@@ -44,30 +47,30 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Compatibility-hardened Live Wallpaper Engine across 19,547 Android devices (SDK 24–36,
  * MediaTek, Unisoc, Allwinner/Rockchip, Mali, PowerVR, Adreno, OpenGL ES 2.0, <= 2GB RAM):
  *
- * 1. Explicit Surface Lifecycle & CPU-Lock Isolation:
- *    - Explicitly attaches & detaches `Surface` via `setVideoSurface(holder.surface)` /
- *      `setVideoSurface(null)` across `onSurfaceCreated`, `onSurfaceChanged`, `onSurfaceDestroyed`,
- *      and `onVisibilityChanged`, preventing permanent black frames after lock/unlock or launcher restarts.
- *    - Renders static fallback via GLES 2.0 first so `SurfaceHolder.lockCanvas()` (`NATIVE_WINDOW_API_CPU`)
- *      never poisons a valid native window that `MediaCodec` will later connect to.
- * 2. MediaCodec & Transient Decoder Recovery:
+ * 1. Dedicated Off-Main Player Looper (`HandlerThread("KuroLivePlayer")`):
+ *    - Runs 100% of `ExoPlayer` and `MediaPlayer` setup, surface binding, watchdog checks, and
+ *      `MediaCodec.stop()/release()` calls on a per-engine background `Looper` with
+ *      `setReleaseTimeoutMs(250L)`, eliminating Main-thread UI jank after applying a Live Wallpaper.
+ *    - `onSurfaceDestroyed` synchronously waits ONLY for fast `setVideoSurface(null)` detachment
+ *      (<= 250ms) and releases decoders asynchronously on `KuroLivePlayer`.
+ * 2. Deferred Pre-Playback Frame & Zero-Decoder Poster Loading:
+ *    - Defers GLES 2.0 pre-playback frame rendering (`pendingPreFrame = true`) while the engine is
+ *      hidden in the background, and decodes pre-playback posters strictly from cached JPEG files
+ *      (`loadDiskCachedPosterOnly`) without spinning up `MediaMetadataRetriever`.
+ * 3. MediaCodec & Transient Decoder Recovery:
  *    - Enables `DefaultRenderersFactory.setEnableDecoderFallback(true)`, escalates to
  *      [SoftwarePreferredMediaCodecSelector] or platform [MediaPlayer] on failure, and automatically
- *      resets `recoveryStage` after 30s of decoder cooldown so temporary camera/video contention never
- *      permanently degrades the live wallpaper to a static frame.
- * 3. Zero Main-Thread Disk I/O & Per-Service Isolation:
+ *      resets `recoveryStage` after 30s of decoder cooldown.
+ * 4. Zero Main-Thread Disk I/O & Per-Service Isolation:
  *    - Resolves local MP4 files asynchronously on `Dispatchers.IO` (`@Volatile cachedResolvedFile`)
- *      and isolates `AnimeLiveWallpaperService` vs `AnimeLiveWallpaperAlternateService` slots for
- *      independent Home & Lock live wallpapers on Android 14+.
- * 4. Poster Memory & OEM-Safe Playback:
- *    - Frees decoded poster Bitmaps immediately inside `onRenderedFirstFrame()`, avoids unsafe
- *      `Bitmap.recycle()` races on API 26+, preserves playback position across visibility pauses,
- *      and enforces `volume = 0f` + `Player.REPEAT_MODE_ALL`.
+ *      and isolates `AnimeLiveWallpaperService` vs `AnimeLiveWallpaperAlternateService` slots.
  */
 @UnstableApi
 open class AnimeLiveWallpaperService : WallpaperService() {
@@ -76,6 +79,8 @@ open class AnimeLiveWallpaperService : WallpaperService() {
         private const val TAG = "AnimeLiveWallpaper"
         private const val WATCHDOG_TIMEOUT_MS = 2_200L
         private const val TRANSIENT_RECOVERY_RESET_MS = 30_000L
+        private const val SURFACE_DETACH_TIMEOUT_MS = 250L
+        private const val PLAYER_RELEASE_TIMEOUT_MS = 250L
 
         internal const val STAGE_EXO_HARDWARE = 0
         internal const val STAGE_EXO_SOFTWARE = 1
@@ -187,14 +192,21 @@ open class AnimeLiveWallpaperService : WallpaperService() {
     override fun onCreateEngine(): Engine = ExoWallpaperEngine()
 
     inner class ExoWallpaperEngine : Engine() {
-        @Volatile private var exoPlayer: ExoPlayer? = null
-        @Volatile private var fallbackMediaPlayer: MediaPlayer? = null
+        // Confined strictly to `playerHandler` (`KuroLivePlayer` Looper):
+        private var exoPlayer: ExoPlayer? = null
+        private var fallbackMediaPlayer: MediaPlayer? = null
+        private var watchdogRunnable: Runnable? = null
+
+        @Volatile private var hasActivePlayer: Boolean = false
+        @Volatile private var hasActiveExoPlayer: Boolean = false
         @Volatile private var attachedSurface: Surface? = null
+
+        private var playerThread: HandlerThread? = null
+        private var playerHandler: Handler? = null
 
         private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         private val surfaceRenderLock = Any()
         private var settingsJob: Job? = null
-        private var watchdogJob: Job? = null
         private var retryJob: Job? = null
         private var prePlaybackFrameJob: Job? = null
         private var delayedReleaseJob: Job? = null
@@ -207,8 +219,8 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             DeviceHardwareProfile.detect(applicationContext)
         }
 
-        private var currentMediaUri: String? = null
-        private var currentFile: File? = null
+        @Volatile private var currentMediaUri: String? = null
+        @Volatile private var currentFile: File? = null
         @Volatile private var cachedResolvedFile: File? = null
         private var latestDataStorePath: String? = null
         private var latestDataStoreUpdatedAt: Long = 0L
@@ -216,12 +228,14 @@ open class AnimeLiveWallpaperService : WallpaperService() {
         @Volatile private var cachedPosterBitmap: Bitmap? = null
         @Volatile private var cachedPosterKey: String? = null
 
-        private var recoveryStage: Int = STAGE_EXO_HARDWARE
-        private var retryAttemptInStage: Int = 0
+        @Volatile private var recoveryStage: Int = STAGE_EXO_HARDWARE
+        @Volatile private var retryAttemptInStage: Int = 0
         @Volatile private var lastDecoderErrorAtMs: Long = 0L
         private var isReceiverRegistered: Boolean = false
 
         @Volatile private var engineVisible: Boolean = false
+        @Volatile private var isEngineDestroyed: Boolean = false
+        @Volatile private var pendingPreFrame: Boolean = false
         @Volatile private var surfaceWidth: Int = 0
         @Volatile private var surfaceHeight: Int = 0
         @Volatile private var hasRenderedFirstFrame: Boolean = false
@@ -255,8 +269,35 @@ open class AnimeLiveWallpaperService : WallpaperService() {
 
         fun isEnginePreviewSafe(): Boolean = runCatching { isPreview }.getOrDefault(false)
 
+        private fun ensurePlayerHandler(): Handler? {
+            if (isEngineDestroyed) return null
+            val existing = playerHandler
+            if (existing != null && playerThread?.isAlive == true) return existing
+            val thread = HandlerThread("KuroLivePlayer").apply { start() }
+            val handler = Handler(thread.looper)
+            playerThread = thread
+            playerHandler = handler
+            return handler
+        }
+
+        private inline fun postToPlayerThread(crossinline block: (Looper) -> Unit): Boolean {
+            val handler = ensurePlayerHandler() ?: return false
+            val targetLooper = handler.looper
+            if (Looper.myLooper() === targetLooper) {
+                block(targetLooper)
+                return true
+            }
+            return handler.post {
+                if (!isEngineDestroyed) {
+                    block(targetLooper)
+                }
+            }
+        }
+
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
+            isEngineDestroyed = false
+            ensurePlayerHandler()
             runCatching { setOffsetNotificationsEnabled(false) }
             registerEngine(this)
             registerReloadReceiver()
@@ -284,8 +325,10 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                         currentFile = resolved
                         if (engineVisible && surfaceWidth > 0 && surfaceHeight > 0) {
                             startOrReloadPlayback(forceReload = false)
-                        } else {
+                        } else if (isEnginePreviewSafe()) {
                             scheduleAsyncPrePlaybackFrame(activeHolder.surface, resolved)
+                        } else {
+                            pendingPreFrame = true
                         }
                     }
                 }
@@ -295,17 +338,20 @@ open class AnimeLiveWallpaperService : WallpaperService() {
 
             val surface = holder.surface
             if (surface != null && surface.isValid) {
-                if (!surfaceCpuLocked && reattachSurfaceIfPlayerExists(surface)) {
-                    if (engineVisible) {
-                        resumeExistingPlayer(localFile)
-                    }
+                if (!surfaceCpuLocked && hasActivePlayer) {
+                    reattachAndOptionallyResumeOnPlayerThread(surface, localFile, resumeNow = engineVisible)
                     return
                 }
 
-                // Pre-paint static first frame via GLES 2.0 on Dispatchers.IO before MediaCodec connects
-                // so onSurfaceCreated never blocks/ANRs the Main Thread and low-RAM devices avoid black buffers.
-                if (exoPlayer == null && fallbackMediaPlayer == null && !engineVisible && !surfaceCpuLocked) {
-                    scheduleAsyncPrePlaybackFrame(surface, localFile)
+                if (!hasActivePlayer && !surfaceCpuLocked) {
+                    if (engineVisible || isEnginePreviewSafe()) {
+                        pendingPreFrame = false
+                        if (!engineVisible) {
+                            scheduleAsyncPrePlaybackFrame(surface, localFile)
+                        }
+                    } else {
+                        pendingPreFrame = true
+                    }
                 }
             }
 
@@ -331,7 +377,11 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                     } else if (engineVisible && surfaceWidth > 0 && surfaceHeight > 0) {
                         startOrReloadPlayback(forceReload = false)
                     } else if (!hasRenderedFirstFrame && surfaceWidth > 0 && surfaceHeight > 0) {
-                        scheduleAsyncPrePlaybackFrame(activeHolder.surface, resolved)
+                        if (isEnginePreviewSafe()) {
+                            scheduleAsyncPrePlaybackFrame(activeHolder.surface, resolved)
+                        } else {
+                            pendingPreFrame = true
+                        }
                     }
                 }
                 return
@@ -344,15 +394,16 @@ open class AnimeLiveWallpaperService : WallpaperService() {
 
             val surface = holder.surface
             if (surface != null && surface.isValid) {
-                if (exoPlayer != null || fallbackMediaPlayer != null) {
-                    reattachSurfaceIfPlayerExists(surface)
-                    if (engineVisible) {
-                        resumeExistingPlayer(localFile)
-                    }
+                if (hasActivePlayer) {
+                    reattachAndOptionallyResumeOnPlayerThread(surface, localFile, resumeNow = engineVisible)
                 } else if (engineVisible && width > 0 && height > 0) {
                     startOrReloadPlayback(forceReload = false)
                 } else if (!hasRenderedFirstFrame && width > 0 && height > 0) {
-                    scheduleAsyncPrePlaybackFrame(surface, localFile)
+                    if (isEnginePreviewSafe()) {
+                        scheduleAsyncPrePlaybackFrame(surface, localFile)
+                    } else {
+                        pendingPreFrame = true
+                    }
                 }
             }
         }
@@ -378,11 +429,8 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             }
             val surface = holder.surface
             if (surface != null && surface.isValid) {
-                if (exoPlayer != null || fallbackMediaPlayer != null) {
-                    reattachSurfaceIfPlayerExists(surface)
-                    if (engineVisible) {
-                        resumeExistingPlayer(localFile)
-                    }
+                if (hasActivePlayer) {
+                    reattachAndOptionallyResumeOnPlayerThread(surface, localFile, resumeNow = engineVisible)
                 } else if (engineVisible && surfaceWidth > 0 && surfaceHeight > 0) {
                     startOrReloadPlayback(forceReload = false)
                 }
@@ -408,18 +456,16 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                 releaseCompetingEnginesForDecoderHandoff(this)
                 startOrReloadPlayback(forceReload = false)
             } else {
-                // Pause immediately when invisible, then release hardware MediaCodec & GPU after
-                // 1.5s so foreground apps (including KuroWall) never compete for video decoders.
+                // Pause immediately on playerHandler when invisible, then release hardware MediaCodec & GPU
+                // after 1.5s off the Main thread so foreground UI never stalls or competes for decoders.
                 pausePlaybackImmediately()
                 delayedReleaseJob?.cancel()
                 if (isEnginePreviewSafe() && deviceProfile.isLowRamDevice) {
-                    detachSurfaceFromPlayers()
                     releaseAllPlayers()
                 } else {
                     delayedReleaseJob = engineScope.launch {
                         delay(1_500L)
                         if (!engineVisible) {
-                            detachSurfaceFromPlayers()
                             releaseAllPlayers()
                         }
                     }
@@ -434,23 +480,44 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             prePlaybackFrameJob = null
             fileResolveJob?.cancel()
             fileResolveJob = null
-            watchdogJob?.cancel()
-            watchdogJob = null
             retryJob?.cancel()
             retryJob = null
+            pendingPreFrame = false
             surfaceWidth = 0
             surfaceHeight = 0
             hasRenderedFirstFrame = false
             inStaticCanvasFallbackMode = false
             surfaceCpuLocked = false
-            // Cleanly detach Surface and release decoder bound to the dead native Surface so
-            // subsequent onSurfaceCreated binds a fresh MediaCodec without PlaceholderSurface bugs.
-            detachSurfaceFromPlayers()
-            releaseAllPlayers()
+
+            // Wait up to 250ms ONLY for setVideoSurface(null) so SurfaceFlinger can safely destroy
+            // the native window, then release MediaCodec/ExoPlayer asynchronously on KuroLivePlayer.
+            val handler = playerHandler
+            if (handler != null && playerThread?.isAlive == true) {
+                if (Looper.myLooper() === handler.looper) {
+                    cancelWatchdogOnPlayerThread()
+                    detachSurfaceOnPlayerThread()
+                    releasePlayersOnPlayerThread()
+                } else {
+                    val latch = CountDownLatch(1)
+                    val posted = handler.post {
+                        try {
+                            cancelWatchdogOnPlayerThread()
+                            detachSurfaceOnPlayerThread()
+                        } finally {
+                            latch.countDown()
+                        }
+                        releasePlayersOnPlayerThread()
+                    }
+                    if (posted) {
+                        runCatching { latch.await(SURFACE_DETACH_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+                    }
+                }
+            }
             super.onSurfaceDestroyed(holder)
         }
 
         override fun onDestroy() {
+            isEngineDestroyed = true
             unregisterEngine(this)
             delayedReleaseJob?.cancel()
             delayedReleaseJob = null
@@ -459,18 +526,34 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             fileResolveJob?.cancel()
             fileResolveJob = null
             settingsJob?.cancel()
-            watchdogJob?.cancel()
             retryJob?.cancel()
             engineScope.cancel()
             unregisterReloadReceiver()
-            detachSurfaceFromPlayers()
-            releaseAllPlayers()
+
+            val handler = playerHandler
+            val thread = playerThread
+            playerHandler = null
+            playerThread = null
+            if (handler != null && thread != null && thread.isAlive) {
+                handler.removeCallbacksAndMessages(null)
+                val posted = handler.post {
+                    cancelWatchdogOnPlayerThread()
+                    detachSurfaceOnPlayerThread()
+                    releasePlayersOnPlayerThread()
+                    runCatching { thread.quitSafely() }
+                }
+                if (!posted) {
+                    runCatching { thread.quitSafely() }
+                }
+            } else {
+                runCatching { thread?.quitSafely() }
+            }
+
             clearCachedPoster()
             super.onDestroy()
         }
 
         fun releasePlayerForHandoff() {
-            detachSurfaceFromPlayers()
             releaseAllPlayers()
         }
 
@@ -478,17 +561,17 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             if (surface == null || !surface.isValid || surfaceCpuLocked) return
             prePlaybackFrameJob?.cancel()
             prePlaybackFrameJob = engineScope.launch(Dispatchers.IO) {
-                loadOrGetPosterBitmapOffMain(localFile) ?: return@launch
+                loadPreFramePosterBitmapOffMain(localFile) ?: return@launch
                 synchronized(surfaceRenderLock) {
                     if (surface.isValid &&
                         !surfaceCpuLocked &&
                         attachedSurface == null &&
-                        exoPlayer == null &&
-                        fallbackMediaPlayer == null &&
+                        !hasActivePlayer &&
                         !hasRenderedFirstFrame &&
                         !inStaticCanvasFallbackMode
                     ) {
                         renderGlesPrePlaybackFrame(surface, localFile)
+                        pendingPreFrame = false
                     }
                 }
             }
@@ -527,6 +610,7 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                 if (engineVisible && surfaceWidth > 0 && surfaceHeight > 0) {
                     startOrReloadPlayback(forceReload = true)
                 } else {
+                    pendingPreFrame = true
                     releaseAllPlayers()
                 }
             }
@@ -571,14 +655,17 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                             resetRecoveryState()
                         }
 
-                        val exo = exoPlayer
-                        if (exo != null) {
-                            exo.volume = 0f
+                        if (hasActiveExoPlayer) {
                             if (fileChanged && resolvedFile != null) {
                                 if (engineVisible) {
-                                    swapMediaOnActivePlayer(exo, resolvedFile, forceReload = true)
+                                    swapMediaOnActivePlayer(resolvedFile, forceReload = true)
                                 } else {
+                                    pendingPreFrame = true
                                     releaseAllPlayers()
+                                }
+                            } else {
+                                postToPlayerThread {
+                                    exoPlayer?.volume = 0f
                                 }
                             }
                         } else if (engineVisible && surfaceWidth > 0 && surfaceHeight > 0 && resolvedFile != null) {
@@ -588,7 +675,7 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             }
         }
 
-        private fun saveCurrentPlaybackPosition() {
+        private fun saveCurrentPlaybackPositionOnPlayerThread() {
             val file = currentFile
             val exo = exoPlayer
             if (file != null && exo != null) {
@@ -601,25 +688,26 @@ open class AnimeLiveWallpaperService : WallpaperService() {
         }
 
         private fun pausePlaybackImmediately() {
-            watchdogJob?.cancel()
-            watchdogJob = null
             retryJob?.cancel()
             retryJob = null
-            saveCurrentPlaybackPosition()
-            exoPlayer?.let { player ->
-                player.volume = 0f
-                player.playWhenReady = false
-                runCatching { player.pause() }
-            }
-            fallbackMediaPlayer?.let { mp ->
-                runCatching {
-                    mp.setVolume(0f, 0f)
-                    if (mp.isPlaying) mp.pause()
+            postToPlayerThread {
+                cancelWatchdogOnPlayerThread()
+                saveCurrentPlaybackPositionOnPlayerThread()
+                exoPlayer?.let { player ->
+                    player.volume = 0f
+                    player.playWhenReady = false
+                    runCatching { player.pause() }
+                }
+                fallbackMediaPlayer?.let { mp ->
+                    runCatching {
+                        mp.setVolume(0f, 0f)
+                        if (mp.isPlaying) mp.pause()
+                    }
                 }
             }
         }
 
-        private fun detachSurfaceFromPlayers() {
+        private fun detachSurfaceOnPlayerThread() {
             synchronized(surfaceRenderLock) {
                 exoPlayer?.let { player ->
                     runCatching { player.playWhenReady = false }
@@ -635,8 +723,8 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             }
         }
 
-        private fun reattachSurfaceIfPlayerExists(surface: Surface): Boolean {
-            if (surfaceCpuLocked) return false
+        private fun reattachSurfaceOnPlayerThread(surface: Surface): Boolean {
+            if (surfaceCpuLocked || !surface.isValid) return false
             val exo = exoPlayer
             if (exo != null) {
                 if (attachedSurface !== surface) {
@@ -651,7 +739,7 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                         }
                     }
                     if (!attachedOk) {
-                        releaseAllPlayers()
+                        releasePlayersOnPlayerThread()
                         return false
                     }
                 }
@@ -668,7 +756,7 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                         }.getOrDefault(false)
                     }
                     if (!attachedOk) {
-                        releaseAllPlayers()
+                        releasePlayersOnPlayerThread()
                         return false
                     }
                 }
@@ -677,17 +765,39 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             return false
         }
 
-        private fun resumeExistingPlayer(fileToPlay: File) {
-            val holder = surfaceHolder ?: return
-            val surface = holder.surface
-            if (surface == null || !surface.isValid || surfaceCpuLocked) return
+        private fun reattachAndOptionallyResumeOnPlayerThread(
+            surface: Surface,
+            fileToPlay: File,
+            resumeNow: Boolean,
+        ) {
+            postToPlayerThread {
+                if (!surface.isValid || surfaceCpuLocked) return@postToPlayerThread
+                if (exoPlayer == null && fallbackMediaPlayer == null) {
+                    if (resumeNow && engineVisible) {
+                        engineScope.launch { startOrReloadPlayback(forceReload = false) }
+                    }
+                    return@postToPlayerThread
+                }
+                if (!reattachSurfaceOnPlayerThread(surface)) {
+                    if (resumeNow && engineVisible) {
+                        engineScope.launch { startOrReloadPlayback(forceReload = true) }
+                    }
+                    return@postToPlayerThread
+                }
+                if (resumeNow && engineVisible) {
+                    resumeExistingPlayerOnPlayerThread(surface, fileToPlay)
+                }
+            }
+        }
 
+        private fun resumeExistingPlayerOnPlayerThread(surface: Surface, fileToPlay: File) {
+            if (!surface.isValid || surfaceCpuLocked) return
             val exo = exoPlayer
             if (exo != null) {
                 val targetUriStr = Uri.fromFile(fileToPlay).toString()
                 if (targetUriStr == currentMediaUri && exo.playerError == null) {
-                    if (!reattachSurfaceIfPlayerExists(surface)) {
-                        startOrReloadPlayback(forceReload = true)
+                    if (!reattachSurfaceOnPlayerThread(surface)) {
+                        engineScope.launch { startOrReloadPlayback(forceReload = true) }
                         return
                     }
                     exo.volume = 0f
@@ -698,17 +808,19 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                     }
                     exo.playWhenReady = true
                     exo.play()
-                    scheduleFrameAdvanceWatchdog(exo)
+                    scheduleFrameAdvanceWatchdogOnPlayerThread(exo)
                     return
                 }
-                swapMediaOnActivePlayer(exo, fileToPlay, forceReload = true)
+                engineScope.launch {
+                    swapMediaOnActivePlayer(fileToPlay, forceReload = true)
+                }
                 return
             }
 
             val mp = fallbackMediaPlayer
             if (mp != null) {
                 val resumedOk = runCatching {
-                    reattachSurfaceIfPlayerExists(surface) && run {
+                    reattachSurfaceOnPlayerThread(surface) && run {
                         mp.setVolume(0f, 0f)
                         mp.isLooping = true
                         if (!mp.isPlaying) mp.start()
@@ -716,8 +828,10 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                     }
                 }.getOrDefault(false)
                 if (!resumedOk) {
-                    releaseAllPlayers()
-                    startOrReloadPlayback(forceReload = true)
+                    releasePlayersOnPlayerThread()
+                    engineScope.launch {
+                        startOrReloadPlayback(forceReload = true)
+                    }
                 }
             }
         }
@@ -758,16 +872,18 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                 return
             }
 
-            if (!forceReload && (exoPlayer != null || fallbackMediaPlayer != null)) {
-                resumeExistingPlayer(currentFile ?: resolvedFile)
+            if (!forceReload && hasActivePlayer) {
+                reattachAndOptionallyResumeOnPlayerThread(
+                    surface = surface,
+                    fileToPlay = currentFile ?: resolvedFile,
+                    resumeNow = true,
+                )
                 return
             }
 
-            if (forceReload && exoPlayer != null && recoveryStage <= STAGE_EXO_SOFTWARE) {
-                if (reattachSurfaceIfPlayerExists(surface)) {
-                    swapMediaOnActivePlayer(exoPlayer!!, resolvedFile, forceReload = true)
-                    return
-                }
+            if (forceReload && hasActiveExoPlayer && recoveryStage <= STAGE_EXO_SOFTWARE) {
+                swapMediaOnActivePlayer(resolvedFile, forceReload = true, surfaceToAttach = surface)
+                return
             }
 
             when (recoveryStage) {
@@ -801,22 +917,27 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             }
             prePlaybackFrameJob?.cancel()
             prePlaybackFrameJob = null
+            val shouldPaintPreFrame = pendingPreFrame && !hasRenderedFirstFrame
+            pendingPreFrame = false
             releaseAllPlayers()
             inStaticCanvasFallbackMode = false
             hasRenderedFirstFrame = false
 
-            // Inspect codec/profile & select compatible file off the Main Thread so disk IO never causes ANR
+            // Inspect codec/profile & paint disk-cached poster (zero MediaMetadataRetriever) off Main Thread
             prePlaybackFrameJob = engineScope.launch {
                 val (effectiveFile, inspected) = withContext(Dispatchers.IO) {
                     val compatible = selectCompatibleFileForStage(file)
-                    if (cachedPosterBitmap?.isRecycled == false &&
-                        cachedPosterKey == compatible.absolutePath &&
+                    if ((shouldPaintPreFrame ||
+                            (cachedPosterBitmap?.isRecycled == false && cachedPosterKey == compatible.absolutePath)) &&
                         surface.isValid &&
                         !surfaceCpuLocked
                     ) {
-                        synchronized(surfaceRenderLock) {
-                            if (surface.isValid && !surfaceCpuLocked && attachedSurface == null) {
-                                renderGlesPrePlaybackFrame(surface, compatible)
+                        val poster = loadPreFramePosterBitmapOffMain(compatible)
+                        if (poster != null) {
+                            synchronized(surfaceRenderLock) {
+                                if (surface.isValid && !surfaceCpuLocked && attachedSurface == null && !hasActivePlayer) {
+                                    renderGlesPrePlaybackFrame(surface, compatible)
+                                }
                             }
                         }
                     }
@@ -825,23 +946,36 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                 if (!engineVisible || !surface.isValid || surfaceCpuLocked) return@launch
                 val useSoftwareSelector = recoveryStage >= STAGE_EXO_SOFTWARE ||
                     (inspected?.shouldPreferSoftwareDecoderFirst(deviceProfile) == true)
-                startExoPlayerWithSelector(
-                    holder = holder,
-                    surface = surface,
-                    file = effectiveFile,
-                    useSoftwareSelector = useSoftwareSelector,
-                )
+                val (maxW, maxH) = getPhysicalOrSurfaceResolution()
+                val posted = postToPlayerThread { playerLooper ->
+                    startExoPlayerOnPlayerThread(
+                        playerLooper = playerLooper,
+                        holder = holder,
+                        surface = surface,
+                        file = effectiveFile,
+                        useSoftwareSelector = useSoftwareSelector,
+                        maxW = maxW,
+                        maxH = maxH,
+                    )
+                }
+                if (!posted) {
+                    drawStaticCanvasFallback(holder, effectiveFile)
+                }
             }
         }
 
-        private fun startExoPlayerWithSelector(
+        private fun startExoPlayerOnPlayerThread(
+            playerLooper: Looper,
             holder: SurfaceHolder,
             surface: Surface,
             file: File,
             useSoftwareSelector: Boolean,
+            maxW: Int,
+            maxH: Int,
         ) {
+            releasePlayersOnPlayerThread()
             if (surfaceCpuLocked || !surface.isValid) {
-                drawStaticCanvasFallback(holder, file)
+                engineScope.launch { drawStaticCanvasFallback(holder, file) }
                 return
             }
             val codecSelector: MediaCodecSelector = if (useSoftwareSelector) {
@@ -867,21 +1001,21 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             }
             val loadControl = loadControlBuilder.build()
 
-            val (maxW, maxH) = getPhysicalOrSurfaceResolution()
             val trackSelectionParams = buildTrackSelectionParams(maxW, maxH)
-
             val targetUri = Uri.fromFile(file)
             currentFile = file
             currentMediaUri = targetUri.toString()
 
             val player = try {
                 ExoPlayer.Builder(applicationContext, renderersFactory)
+                    .setLooper(playerLooper)
+                    .setReleaseTimeoutMs(PLAYER_RELEASE_TIMEOUT_MS)
                     .setLoadControl(loadControl)
                     .build()
             } catch (t: Throwable) {
                 Log.e(TAG, "ExoPlayer.Builder failed; escalating recovery", t)
                 lastDecoderErrorAtMs = SystemClock.elapsedRealtime()
-                escalatePlaybackRecovery(holder, file)
+                engineScope.launch { escalatePlaybackRecovery(holder, file) }
                 return
             }
 
@@ -899,6 +1033,9 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                     repeatMode = Player.REPEAT_MODE_ALL
                     volume = 0f
                     synchronized(surfaceRenderLock) {
+                        if (!surface.isValid || surfaceCpuLocked) {
+                            throw IllegalStateException("Surface became invalid before MediaCodec bind")
+                        }
                         setVideoSurface(surface)
                         attachedSurface = surface
                     }
@@ -906,6 +1043,7 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                         object : Player.Listener {
                             override fun onRenderedFirstFrame() {
                                 hasRenderedFirstFrame = true
+                                pendingPreFrame = false
                                 retryAttemptInStage = 0
                                 // Release 4–8 MB poster Bitmap as soon as real video frames are live
                                 cachedPosterBitmap = null
@@ -914,7 +1052,7 @@ open class AnimeLiveWallpaperService : WallpaperService() {
 
                             override fun onPlaybackStateChanged(playbackState: Int) {
                                 if (playbackState == Player.STATE_READY && engineVisible) {
-                                    scheduleFrameAdvanceWatchdog(player)
+                                    scheduleFrameAdvanceWatchdogOnPlayerThread(player)
                                 } else if (playbackState == Player.STATE_ENDED && engineVisible) {
                                     player.seekTo(0)
                                     player.playWhenReady = true
@@ -929,7 +1067,7 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                                     "ExoPlayer error (stage=$recoveryStage, sw=$useSoftwareSelector, code=${error.errorCodeName})",
                                     error,
                                 )
-                                handlePlayerFailure(error)
+                                engineScope.launch { handlePlayerFailure(error) }
                             }
                         },
                     )
@@ -949,18 +1087,25 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             }.getOrElse { err ->
                 Log.e(TAG, "Failed configuring ExoPlayer surface/media", err)
                 lastDecoderErrorAtMs = SystemClock.elapsedRealtime()
+                synchronized(surfaceRenderLock) {
+                    if (attachedSurface === surface) {
+                        attachedSurface = null
+                    }
+                }
                 runCatching { player.release() }
                 false
             }
 
             if (!initializedOk) {
-                escalatePlaybackRecovery(holder, file)
+                engineScope.launch { escalatePlaybackRecovery(holder, file) }
                 return
             }
 
             exoPlayer = player
+            hasActiveExoPlayer = true
+            hasActivePlayer = true
             if (engineVisible) {
-                scheduleFrameAdvanceWatchdog(player)
+                scheduleFrameAdvanceWatchdogOnPlayerThread(player)
             }
         }
 
@@ -975,70 +1120,96 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             }
             prePlaybackFrameJob?.cancel()
             prePlaybackFrameJob = null
-            releaseAllPlayers()
+            pendingPreFrame = false
             inStaticCanvasFallbackMode = false
             hasRenderedFirstFrame = false
 
-            val mp = MediaPlayer()
-            val startedOk = try {
-                synchronized(surfaceRenderLock) {
-                    mp.setSurface(surface)
-                    attachedSurface = surface
+            val posted = postToPlayerThread {
+                releasePlayersOnPlayerThread()
+                if (surfaceCpuLocked || !surface.isValid) {
+                    engineScope.launch { drawStaticCanvasFallback(holder, file) }
+                    return@postToPlayerThread
                 }
-                mp.setDataSource(file.absolutePath)
-                mp.setVolume(0f, 0f)
-                mp.isLooping = true
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    runCatching {
-                        mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
+
+                val mp = MediaPlayer()
+                val startedOk = try {
+                    synchronized(surfaceRenderLock) {
+                        if (!surface.isValid || surfaceCpuLocked) {
+                            throw IllegalStateException("Surface invalid before MediaPlayer bind")
+                        }
+                        mp.setSurface(surface)
+                        attachedSurface = surface
                     }
-                }
-                mp.setOnInfoListener { _, what, _ ->
-                    if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-                        hasRenderedFirstFrame = true
-                        cachedPosterBitmap = null
-                        cachedPosterKey = null
+                    mp.setDataSource(file.absolutePath)
+                    mp.setVolume(0f, 0f)
+                    mp.isLooping = true
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        runCatching {
+                            mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
+                        }
+                    }
+                    mp.setOnInfoListener { _, what, _ ->
+                        if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                            hasRenderedFirstFrame = true
+                            pendingPreFrame = false
+                            cachedPosterBitmap = null
+                            cachedPosterKey = null
+                        }
+                        false
+                    }
+                    mp.setOnErrorListener { _, what, extra ->
+                        lastDecoderErrorAtMs = SystemClock.elapsedRealtime()
+                        Log.e(TAG, "Platform MediaPlayer error what=$what extra=$extra")
+                        engineScope.launch { handlePlayerFailure(null) }
+                        true
+                    }
+                    mp.setOnPreparedListener { preparedMp ->
+                        postToPlayerThread {
+                            if (fallbackMediaPlayer === preparedMp && engineVisible) {
+                                runCatching { preparedMp.start() }
+                                    .onFailure {
+                                        lastDecoderErrorAtMs = SystemClock.elapsedRealtime()
+                                        engineScope.launch { handlePlayerFailure(null) }
+                                    }
+                            }
+                        }
+                    }
+                    fallbackMediaPlayer = mp
+                    hasActiveExoPlayer = false
+                    hasActivePlayer = true
+                    mp.prepareAsync()
+                    true
+                } catch (t: Throwable) {
+                    lastDecoderErrorAtMs = SystemClock.elapsedRealtime()
+                    Log.e(TAG, "Platform MediaPlayer failed; falling back to static fallback", t)
+                    if (fallbackMediaPlayer === mp) {
+                        fallbackMediaPlayer = null
+                    }
+                    hasActivePlayer = exoPlayer != null
+                    runCatching { mp.reset() }
+                    runCatching { mp.release() }
+                    synchronized(surfaceRenderLock) {
+                        attachedSurface = null
                     }
                     false
                 }
-                mp.setOnErrorListener { _, what, extra ->
-                    lastDecoderErrorAtMs = SystemClock.elapsedRealtime()
-                    Log.e(TAG, "Platform MediaPlayer error what=$what extra=$extra")
-                    handlePlayerFailure(null)
-                    true
-                }
-                mp.setOnPreparedListener { preparedMp ->
-                    if (fallbackMediaPlayer === preparedMp && engineVisible) {
-                        runCatching { preparedMp.start() }
-                            .onFailure {
-                                lastDecoderErrorAtMs = SystemClock.elapsedRealtime()
-                                handlePlayerFailure(null)
-                            }
-                    }
-                }
-                fallbackMediaPlayer = mp
-                mp.prepareAsync()
-                true
-            } catch (t: Throwable) {
-                lastDecoderErrorAtMs = SystemClock.elapsedRealtime()
-                Log.e(TAG, "Platform MediaPlayer failed; falling back to static fallback", t)
-                if (fallbackMediaPlayer === mp) {
-                    fallbackMediaPlayer = null
-                }
-                runCatching { mp.reset() }
-                runCatching { mp.release() }
-                attachedSurface = null
-                false
-            }
 
-            if (!startedOk) {
+                if (!startedOk) {
+                    recoveryStage = STAGE_STATIC_CANVAS_FALLBACK
+                    engineScope.launch { drawStaticCanvasFallback(holder, file) }
+                }
+            }
+            if (!posted) {
                 recoveryStage = STAGE_STATIC_CANVAS_FALLBACK
                 drawStaticCanvasFallback(holder, file)
-                return
             }
         }
 
-        private fun swapMediaOnActivePlayer(exo: ExoPlayer, file: File, forceReload: Boolean) {
+        private fun swapMediaOnActivePlayer(
+            file: File,
+            forceReload: Boolean,
+            surfaceToAttach: Surface? = null,
+        ) {
             engineScope.launch {
                 val validated = withContext(Dispatchers.IO) {
                     val ok = VideoCompatibilityInspector.isReliableLocalVideoFile(
@@ -1049,42 +1220,60 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                     val mod = if (ok) file.lastModified() else -1L
                     ok to mod
                 }
-                if (!validated.first || exoPlayer !== exo) return@launch
+                if (!validated.first) return@launch
                 val modified = validated.second
                 val targetUri = Uri.fromFile(file)
                 val targetUriStr = targetUri.toString()
-                if (targetUriStr == currentMediaUri &&
-                    file.absolutePath == lastPreparedPath &&
-                    modified == lastPreparedModified &&
-                    exo.playerError == null &&
-                    !forceReload
-                ) {
-                    return@launch
-                }
-                if (file.absolutePath == lastPreparedPath &&
-                    modified == lastPreparedModified &&
-                    exo.playerError == null &&
-                    exo.playbackState != Player.STATE_IDLE
-                ) {
-                    exo.volume = 0f
-                    exo.playWhenReady = engineVisible
-                    if (engineVisible) exo.play()
-                    return@launch
-                }
 
-                currentFile = file
-                currentMediaUri = targetUriStr
-                hasRenderedFirstFrame = false
-                exo.volume = 0f
-                exo.repeatMode = Player.REPEAT_MODE_ALL
-                exo.setMediaItem(MediaItem.fromUri(targetUri))
-                exo.playWhenReady = engineVisible
-                exo.prepare()
-                lastPreparedPath = file.absolutePath
-                lastPreparedModified = modified
-                if (engineVisible) {
-                    exo.play()
-                    scheduleFrameAdvanceWatchdog(exo)
+                postToPlayerThread {
+                    val exo = exoPlayer
+                    if (exo == null) {
+                        if (engineVisible) {
+                            engineScope.launch { startOrReloadPlayback(forceReload = true) }
+                        }
+                        return@postToPlayerThread
+                    }
+                    if (surfaceToAttach != null && surfaceToAttach.isValid) {
+                        if (!reattachSurfaceOnPlayerThread(surfaceToAttach)) {
+                            if (engineVisible) {
+                                engineScope.launch { startOrReloadPlayback(forceReload = true) }
+                            }
+                            return@postToPlayerThread
+                        }
+                    }
+                    if (targetUriStr == currentMediaUri &&
+                        file.absolutePath == lastPreparedPath &&
+                        modified == lastPreparedModified &&
+                        exo.playerError == null &&
+                        !forceReload
+                    ) {
+                        return@postToPlayerThread
+                    }
+                    if (file.absolutePath == lastPreparedPath &&
+                        modified == lastPreparedModified &&
+                        exo.playerError == null &&
+                        exo.playbackState != Player.STATE_IDLE
+                    ) {
+                        exo.volume = 0f
+                        exo.playWhenReady = engineVisible
+                        if (engineVisible) exo.play()
+                        return@postToPlayerThread
+                    }
+
+                    currentFile = file
+                    currentMediaUri = targetUriStr
+                    hasRenderedFirstFrame = false
+                    exo.volume = 0f
+                    exo.repeatMode = Player.REPEAT_MODE_ALL
+                    exo.setMediaItem(MediaItem.fromUri(targetUri))
+                    exo.playWhenReady = engineVisible
+                    exo.prepare()
+                    lastPreparedPath = file.absolutePath
+                    lastPreparedModified = modified
+                    if (engineVisible) {
+                        exo.play()
+                        scheduleFrameAdvanceWatchdogOnPlayerThread(exo)
+                    }
                 }
             }
         }
@@ -1116,7 +1305,6 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             }
 
             if (recoveryStage >= STAGE_STATIC_CANVAS_FALLBACK || file == null) {
-                detachSurfaceFromPlayers()
                 releaseAllPlayers()
                 drawStaticCanvasFallback(holder, file)
                 return
@@ -1126,7 +1314,6 @@ open class AnimeLiveWallpaperService : WallpaperService() {
         }
 
         private fun scheduleRecoveryAttempt(delayMs: Long) {
-            detachSurfaceFromPlayers()
             releaseAllPlayers(cancelRetry = true)
             retryJob = engineScope.launch {
                 delay(delayMs)
@@ -1138,19 +1325,26 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             }
         }
 
+        private fun cancelWatchdogOnPlayerThread() {
+            val existing = watchdogRunnable ?: return
+            playerHandler?.removeCallbacks(existing)
+            watchdogRunnable = null
+        }
+
         /**
-         * Universal frame-advance & first-frame watchdog (always active across hardware & software
-         * stages). Detects silent MediaCodec black-screen stalls on MediaTek, Unisoc, and PowerVR
-         * where `STATE_READY` is reached without throwing `onPlayerError`, yet 0 frames render.
+         * Universal frame-advance & first-frame watchdog executed directly on `KuroLivePlayer` Looper.
+         * Detects silent MediaCodec black-screen stalls on MediaTek, Unisoc, and PowerVR where
+         * `STATE_READY` is reached without throwing `onPlayerError`, yet 0 frames render.
          */
-        private fun scheduleFrameAdvanceWatchdog(player: ExoPlayer) {
-            watchdogJob?.cancel()
+        private fun scheduleFrameAdvanceWatchdogOnPlayerThread(player: ExoPlayer) {
+            cancelWatchdogOnPlayerThread()
+            val handler = playerHandler ?: return
             val baselineFrames = player.videoDecoderCounters?.renderedOutputBufferCount ?: 0
             val hadFirstFrameBeforeWait = hasRenderedFirstFrame
-            watchdogJob = engineScope.launch {
-                delay(WATCHDOG_TIMEOUT_MS)
-                val active = exoPlayer ?: return@launch
-                if (!engineVisible || active !== player) return@launch
+            val runnable = Runnable {
+                watchdogRunnable = null
+                val active = exoPlayer ?: return@Runnable
+                if (isEngineDestroyed || !engineVisible || active !== player) return@Runnable
 
                 val nowFrames = active.videoDecoderCounters?.renderedOutputBufferCount ?: 0
                 val stalled = active.playWhenReady &&
@@ -1161,20 +1355,25 @@ open class AnimeLiveWallpaperService : WallpaperService() {
 
                 if (stalled) {
                     lastDecoderErrorAtMs = SystemClock.elapsedRealtime()
+                    val stalledState = active.playbackState
                     Log.w(
                         TAG,
                         "Watchdog detected 0 rendered frames after ${WATCHDOG_TIMEOUT_MS}ms " +
-                            "(stage=$recoveryStage, state=${active.playbackState}); escalating decoder fallback.",
+                            "(stage=$recoveryStage, state=$stalledState); escalating decoder fallback.",
                     )
-                    val holder = surfaceHolder ?: return@launch
-                    escalatePlaybackRecovery(holder, currentFile ?: cachedResolvedFile)
+                    engineScope.launch {
+                        val holder = surfaceHolder ?: return@launch
+                        escalatePlaybackRecovery(holder, currentFile ?: cachedResolvedFile)
+                    }
                 }
             }
+            watchdogRunnable = runnable
+            handler.postDelayed(runnable, WATCHDOG_TIMEOUT_MS)
         }
 
         private fun renderGlesPrePlaybackFrame(surface: Surface, videoFile: File?): Boolean {
             if (!surface.isValid || surfaceCpuLocked) return false
-            val bitmap = loadOrGetPosterBitmapOffMain(videoFile) ?: return false
+            val bitmap = loadPreFramePosterBitmapOffMain(videoFile) ?: return false
             val (w, h) = getPhysicalOrSurfaceResolution()
             return LiveWallpaperStaticFallback.renderPrePlaybackFrameGles20(
                 surface = surface,
@@ -1215,7 +1414,7 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                     var glesOk = false
                     if (!surfaceCpuLocked && bitmap != null) {
                         synchronized(surfaceRenderLock) {
-                            if (surface.isValid && !surfaceCpuLocked && attachedSurface == null) {
+                            if (surface.isValid && !surfaceCpuLocked && attachedSurface == null && !hasActivePlayer) {
                                 val (w, h) = getPhysicalOrSurfaceResolution()
                                 glesOk = LiveWallpaperStaticFallback.renderPrePlaybackFrameGles20(
                                     surface = surface,
@@ -1236,6 +1435,32 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                     surfaceCpuLocked = true
                 }
             }
+        }
+
+        /**
+         * Pre-playback poster loader that ONLY decodes cached JPEG posters / bundled artwork via
+         * `BitmapFactory` (never `MediaMetadataRetriever`), preventing competing hardware decoders
+         * while `ExoPlayer` prepares.
+         */
+        private fun loadPreFramePosterBitmapOffMain(videoFile: File?): Bitmap? {
+            val key = videoFile?.absolutePath ?: "__default_poster__"
+            val existing = cachedPosterBitmap
+            if (existing != null && !existing.isRecycled && cachedPosterKey == key) {
+                return existing
+            }
+            val (w, h) = getPhysicalOrSurfaceResolution()
+            val loaded = LiveWallpaperStaticFallback.loadDiskCachedPosterOnly(
+                context = applicationContext,
+                videoFile = videoFile,
+                targetWidth = w,
+                targetHeight = h,
+                isLowRam = deviceProfile.isLowRamDevice,
+            )
+            if (loaded != null) {
+                cachedPosterBitmap = loaded
+                cachedPosterKey = key
+            }
+            return loaded ?: cachedPosterBitmap?.takeIf { !it.isRecycled }
         }
 
         private fun loadOrGetPosterBitmapOffMain(videoFile: File?): Bitmap? {
@@ -1321,35 +1546,51 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             isReceiverRegistered = false
         }
 
-        private fun releaseAllPlayers(cancelRetry: Boolean = true) {
-            watchdogJob?.cancel()
-            watchdogJob = null
-            if (cancelRetry) {
-                retryJob?.cancel()
-                retryJob = null
+        private fun releasePlayersOnPlayerThread() {
+            cancelWatchdogOnPlayerThread()
+            saveCurrentPlaybackPositionOnPlayerThread()
+            synchronized(surfaceRenderLock) {
+                exoPlayer?.apply {
+                    runCatching { playWhenReady = false }
+                    runCatching { stop() }
+                    runCatching { setVideoSurface(null) }
+                    runCatching { clearVideoSurface() }
+                }
+                fallbackMediaPlayer?.apply {
+                    runCatching { if (isPlaying) stop() }
+                    runCatching { setSurface(null) }
+                }
+                attachedSurface = null
             }
-            saveCurrentPlaybackPosition()
-            exoPlayer?.apply {
-                runCatching { playWhenReady = false }
-                runCatching { stop() }
-                runCatching { setVideoSurface(null) }
-                runCatching { clearVideoSurface() }
-                runCatching { release() }
+            exoPlayer?.let { player ->
+                runCatching { player.release() }
             }
             exoPlayer = null
 
-            fallbackMediaPlayer?.apply {
-                runCatching { if (isPlaying) stop() }
-                runCatching { setSurface(null) }
-                runCatching { reset() }
-                runCatching { release() }
+            fallbackMediaPlayer?.let { mp ->
+                runCatching { mp.reset() }
+                runCatching { mp.release() }
             }
             fallbackMediaPlayer = null
-            attachedSurface = null
+            hasActiveExoPlayer = false
+            hasActivePlayer = false
             currentMediaUri = null
             lastPreparedPath = null
             lastPreparedModified = -1L
             hasRenderedFirstFrame = false
+        }
+
+        private fun releaseAllPlayers(cancelRetry: Boolean = true) {
+            if (cancelRetry) {
+                retryJob?.cancel()
+                retryJob = null
+            }
+            hasActiveExoPlayer = false
+            hasActivePlayer = false
+            hasRenderedFirstFrame = false
+            postToPlayerThread {
+                releasePlayersOnPlayerThread()
+            }
         }
 
         private fun getPhysicalOrSurfaceResolution(): Pair<Int, Int> {

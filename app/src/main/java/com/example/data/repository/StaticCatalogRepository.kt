@@ -41,6 +41,8 @@ import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okio.BufferedSource
+import okio.buffer
+import okio.source
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -1142,7 +1144,7 @@ class StaticCatalogRepository(
 
     private suspend fun streamFetchWallpapersToDiskCache(forceNetwork: Boolean) = withContext(Dispatchers.IO) {
         val fileCache = localCache as FileWallpaperLocalCache
-        val saved = try {
+        val payload = try {
             executeStreamToCache(url = CDN_URL, forceNetwork = forceNetwork, fileCache = fileCache)
         } catch (cdnErr: CancellationException) {
             throw cdnErr
@@ -1153,14 +1155,6 @@ class StaticCatalogRepository(
             val fallback = if (forceNetwork) "$FALLBACK_URL?t=${clock()}" else FALLBACK_URL
             executeStreamToCache(url = fallback, forceNetwork = forceNetwork, fileCache = fileCache)
         }
-        if (!saved) {
-            throw IOException("Failed streaming static catalog JSON to disk cache")
-        }
-        val payload = withContext(Dispatchers.Default) {
-            fileCache.openBufferedSource()?.use { source ->
-                parseValidatedResponse(source)
-            }
-        } ?: throw IOException("Streamed static wallpaper JSON contained 0 valid wallpaper items.")
 
         val now = clock()
         lastFetchedAtMs = now
@@ -1176,7 +1170,7 @@ class StaticCatalogRepository(
         url: String,
         forceNetwork: Boolean,
         fileCache: FileWallpaperLocalCache,
-    ): Boolean {
+    ): ParsedCatalogPayload {
         val requestBuilder = Request.Builder()
             .url(url)
             .header("Accept", "application/json, text/plain, */*")
@@ -1190,11 +1184,11 @@ class StaticCatalogRepository(
                 throw IOException("HTTP Error: ${resp.code}")
             }
             val source = resp.body?.source() ?: throw IOException("Empty response body")
-            val ok = fileCache.saveFromSource(source)
-            if (!ok) {
-                throw IOException("Response body is not valid JSON")
-            }
-            true
+            fileCache.saveFromSourceValidated(source) { tmpFile ->
+                tmpFile.source().buffer().use { bs ->
+                    parseValidatedResponse(bs)
+                }
+            } ?: throw IOException("Streamed static wallpaper JSON is invalid or contained 0 valid wallpaper items.")
         }
     }
 

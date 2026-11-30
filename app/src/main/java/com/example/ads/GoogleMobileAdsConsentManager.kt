@@ -40,15 +40,11 @@ class GoogleMobileAdsConsentManager(
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val isMobileAdsInitializeStarted = AtomicBoolean(false)
 
-    private val debugTestDeviceIds: List<String> by lazy {
-        if (!BuildConfig.DEBUG) {
-            emptyList()
-        } else {
-            BuildConfig.ADMOB_TEST_DEVICE_IDS
-                .split(',', ';', ' ')
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-        }
+    private val configuredTestDeviceIds: List<String> by lazy {
+        BuildConfig.ADMOB_TEST_DEVICE_IDS
+            .split(',', ';', ' ')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
     }
 
     private val _canRequestAds = MutableStateFlow(false)
@@ -76,14 +72,15 @@ class GoogleMobileAdsConsentManager(
         onConsentGatheringComplete: (FormError?) -> Unit = {},
     ) {
         val paramsBuilder = ConsentRequestParameters.Builder()
-        if (BuildConfig.DEBUG && (BuildConfig.UMP_DEBUG_GEOGRAPHY_EEA || debugTestDeviceIds.isNotEmpty())) {
+        val forceDebugEea = BuildConfig.DEBUG && BuildConfig.UMP_DEBUG_GEOGRAPHY_EEA
+        if (forceDebugEea || configuredTestDeviceIds.isNotEmpty()) {
             val debugSettingsBuilder = ConsentDebugSettings.Builder(appContext)
-            if (BuildConfig.UMP_DEBUG_GEOGRAPHY_EEA) {
+            if (forceDebugEea) {
                 debugSettingsBuilder.setDebugGeography(
                     ConsentDebugSettings.DebugGeography.DEBUG_GEOGRAPHY_EEA,
                 )
             }
-            debugTestDeviceIds.forEach { hashedId ->
+            configuredTestDeviceIds.forEach { hashedId ->
                 debugSettingsBuilder.addTestDeviceHashedId(hashedId)
             }
             paramsBuilder.setConsentDebugSettings(debugSettingsBuilder.build())
@@ -154,10 +151,10 @@ class GoogleMobileAdsConsentManager(
 
         initScope.launch {
             runCatching {
-                if (BuildConfig.DEBUG && debugTestDeviceIds.isNotEmpty()) {
+                if (configuredTestDeviceIds.isNotEmpty()) {
                     MobileAds.setRequestConfiguration(
                         RequestConfiguration.Builder()
-                            .setTestDeviceIds(debugTestDeviceIds)
+                            .setTestDeviceIds(configuredTestDeviceIds)
                             .build(),
                     )
                 }

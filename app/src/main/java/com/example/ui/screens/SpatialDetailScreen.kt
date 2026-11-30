@@ -8,6 +8,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.opengl.GLSurfaceView
+import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -100,6 +101,7 @@ import com.example.ui.theme.InkWhite
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianVoid
+import com.kuroanimelivewallpapers.app.BuildConfig
 import com.kuroanimelivewallpapers.app.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -289,10 +291,17 @@ fun SpatialDetailScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
+                    if (BuildConfig.DEBUG) {
+                        runCatching { Log.d("KuroLifecycle", "SpatialDetailScreen ON_RESUME id=${item.id}") }
+                    }
                     registerSensorIfNeeded()
                     glSurfaceViewRef?.onResume()
+                    glSurfaceViewRef?.requestRender()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
+                    if (BuildConfig.DEBUG) {
+                        runCatching { Log.d("KuroLifecycle", "SpatialDetailScreen ON_PAUSE id=${item.id}") }
+                    }
                     unregisterSensorIfNeeded()
                     glSurfaceViewRef?.onPause()
                 }
@@ -393,6 +402,7 @@ fun SpatialDetailScreen(
                         factory = { ctx ->
                             GLSurfaceView(ctx).apply {
                                 setEGLContextClientVersion(2)
+                                preserveEGLContextOnPause = true
                                 setRenderer(glRenderer)
                                 renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
                                 glSurfaceViewRef = this

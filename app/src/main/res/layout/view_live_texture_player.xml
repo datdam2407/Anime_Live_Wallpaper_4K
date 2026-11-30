@@ -5,5 +5,5 @@
     android:layout_height="match_parent"
     app:resize_mode="zoom"
     app:shutter_background_color="@android:color/transparent"
-    app:surface_type="surface_view"
+    app:surface_type="texture_view"
     app:use_controller="false" />

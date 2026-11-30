@@ -153,6 +153,34 @@ object LiveWallpaperStaticFallback {
     }
 
     /**
+     * Loads a downsampled static preview [Bitmap] strictly from disk-cached JPEG posters or bundled
+     * resources WITHOUT ever invoking [MediaMetadataRetriever]. Safe to call during pre-playback
+     * surface preparation without competing with `ExoPlayer` / `MediaCodec` hardware decoders.
+     */
+    fun loadDiskCachedPosterOnly(
+        context: Context,
+        videoFile: File?,
+        targetWidth: Int,
+        targetHeight: Int,
+        isLowRam: Boolean,
+    ): Bitmap? {
+        val capW = if (isLowRam) targetWidth.coerceIn(320, 540) else targetWidth.coerceIn(480, 1080)
+        val capH = if (isLowRam) targetHeight.coerceIn(480, 960) else targetHeight.coerceIn(800, 1920)
+        val preferredConfig = if (isLowRam) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+
+        if (videoFile != null) {
+            val videoPoster = getPosterFileForVideo(videoFile)
+            decodeSampledFile(videoPoster, capW, capH, preferredConfig)?.let { return it }
+        }
+
+        val activePoster = getActivePosterFile(context)
+        decodeSampledFile(activePoster, capW, capH, preferredConfig)?.let { return it }
+
+        return decodeSampledResource(context, R.drawable.img_splash_bg, capW, capH, preferredConfig)
+            ?: decodeSampledResource(context, R.drawable.img_launcher_emblem, capW, capH, preferredConfig)
+    }
+
+    /**
      * Draws a static preview frame directly onto [holder]'s [Canvas].
      * NOTE: Only call this when no `MediaCodec` / `ExoPlayer` will attach to the current [Surface]
      * instance (e.g., when no local video exists yet or after all video decoders failed and detached),
@@ -507,7 +535,6 @@ object LiveWallpaperStaticFallback {
                 tempFile.delete()
                 return false
             }
-            if (targetFile.exists()) targetFile.delete()
             if (!tempFile.renameTo(targetFile)) {
                 tempFile.copyTo(targetFile, overwrite = true)
                 tempFile.delete()
@@ -544,7 +571,6 @@ object LiveWallpaperStaticFallback {
                 tempFile.delete()
                 return false
             }
-            if (targetFile.exists()) targetFile.delete()
             if (!tempFile.renameTo(targetFile)) {
                 tempFile.copyTo(targetFile, overwrite = true)
                 tempFile.delete()

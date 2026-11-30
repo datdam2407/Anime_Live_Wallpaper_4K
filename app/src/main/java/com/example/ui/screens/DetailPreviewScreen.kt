@@ -1282,7 +1282,7 @@ private fun WallpaperMediaContent(
 
 
 @OptIn(UnstableApi::class)
-private object DetailVideoPreviewCache {
+internal object DetailVideoPreviewCache {
     private const val MAX_PREVIEW_CACHE_BYTES = 96L * 1024L * 1024L
     @Volatile
     private var simpleCache: SimpleCache? = null
@@ -1298,6 +1298,20 @@ private object DetailVideoPreviewCache {
                     StandaloneDatabaseProvider(context.applicationContext),
                 )
             }.getOrNull()?.also { simpleCache = it }
+        }
+    }
+
+    fun clear(context: Context) {
+        val active = simpleCache
+        if (active != null) {
+            val keysSnapshot = runCatching { active.keys.toList() }.getOrDefault(emptyList())
+            keysSnapshot.forEach { key ->
+                runCatching { active.removeResource(key) }
+            }
+        } else {
+            runCatching {
+                File(context.applicationContext.cacheDir, "media3_preview_cache").deleteRecursively()
+            }
         }
     }
 }
@@ -1327,6 +1341,18 @@ private class SharedDetailExoPlayer(
     private var activePlayerView: PlayerView? = null
     private var activeListener: Player.Listener? = null
     private var activeVideoUrl: String? = null
+    private val savedPositionsMs = object : LinkedHashMap<String, Long>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 24
+    }
+
+    private fun saveCurrentPosition() {
+        val url = activeVideoUrl ?: return
+        val player = internalPlayer ?: return
+        val pos = runCatching { player.currentPosition }.getOrDefault(0L)
+        if (pos >= 0L) {
+            savedPositionsMs[url] = pos
+        }
+    }
 
     private fun getOrCreatePlayer(): ExoPlayer {
         internalPlayer?.let { return it }
@@ -1357,6 +1383,7 @@ private class SharedDetailExoPlayer(
         return ExoPlayer.Builder(appContext, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
+            .setReleaseTimeoutMs(250L)
             .build()
             .apply {
                 videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
@@ -1370,6 +1397,7 @@ private class SharedDetailExoPlayer(
         playerView: PlayerView?,
         videoUrl: String,
         muted: Boolean,
+        shouldPlayNow: Boolean,
         listener: Player.Listener,
         onReadyStateSnapshot: (Boolean) -> Unit,
     ) {
@@ -1402,15 +1430,51 @@ private class SharedDetailExoPlayer(
             player.playbackState == Player.STATE_IDLE ||
             player.playerError != null
         if (needsReload) {
+            if (activeVideoUrl != null && activeVideoUrl != videoUrl) {
+                saveCurrentPosition()
+            }
             activeVideoUrl = videoUrl
             onReadyStateSnapshot(false)
             player.setMediaItem(MediaItem.fromUri(videoUrl))
+            val resumePosMs = savedPositionsMs[videoUrl] ?: 0L
+            if (resumePosMs > 0L) {
+                player.seekTo(resumePosMs)
+            }
             player.prepare()
         } else {
             onReadyStateSnapshot(player.playbackState == Player.STATE_READY && player.playerError == null)
         }
-        player.playWhenReady = true
-        player.play()
+        player.playWhenReady = shouldPlayNow
+        if (shouldPlayNow) {
+            player.play()
+        } else {
+            player.pause()
+        }
+    }
+
+    fun pauseForLifecycle(ownerToken: Any) {
+        val player = internalPlayer ?: return
+        if (activeOwnerToken !== ownerToken) return
+        saveCurrentPosition()
+        player.playWhenReady = false
+        player.pause()
+    }
+
+    fun releaseForStop(ownerToken: Any) {
+        val player = internalPlayer ?: return
+        if (activeOwnerToken !== ownerToken) return
+        saveCurrentPosition()
+        activeListener?.let { player.removeListener(it) }
+        activeListener = null
+        if (activePlayerView?.player === player) {
+            activePlayerView?.player = null
+        }
+        activeVideoUrl = null
+        player.playWhenReady = false
+        player.clearVideoSurface()
+        player.stop()
+        player.release()
+        internalPlayer = null
     }
 
     fun bindView(ownerToken: Any, playerView: PlayerView) {
@@ -1442,6 +1506,7 @@ private class SharedDetailExoPlayer(
             playerView.player = null
         }
         if (activeOwnerToken === ownerToken) {
+            saveCurrentPosition()
             activeListener?.let { player.removeListener(it) }
             activeListener = null
             if (activePlayerView?.player === player) {
@@ -1460,6 +1525,7 @@ private class SharedDetailExoPlayer(
 
     fun release() {
         val player = internalPlayer ?: return
+        saveCurrentPosition()
         activeListener?.let { player.removeListener(it) }
         activeListener = null
         if (activePlayerView?.player === player) {
@@ -1489,6 +1555,9 @@ private fun LiveMp4FullScreenPlayer(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    var isHostStarted by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
     var isHostResumed by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
@@ -1500,12 +1569,47 @@ private fun LiveMp4FullScreenPlayer(
         videoUrl
     }
     var isVideoReady by remember(activeVideoUrl) { mutableStateOf(false) }
+    var hasRenderedFirstFrame by remember(activeVideoUrl) { mutableStateOf(false) }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, activeVideoUrl) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> isHostResumed = true
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isHostResumed = false
+                Lifecycle.Event.ON_START -> {
+                    isHostStarted = true
+                    if (com.kuroanimelivewallpapers.app.BuildConfig.DEBUG) {
+                        runCatching { Log.d("KuroLifecycle", "LiveMp4FullScreenPlayer ON_START url=$activeVideoUrl") }
+                    }
+                }
+
+                Lifecycle.Event.ON_RESUME -> {
+                    isHostStarted = true
+                    isHostResumed = true
+                    if (com.kuroanimelivewallpapers.app.BuildConfig.DEBUG) {
+                        runCatching { Log.d("KuroLifecycle", "LiveMp4FullScreenPlayer ON_RESUME url=$activeVideoUrl") }
+                    }
+                }
+
+                Lifecycle.Event.ON_PAUSE -> {
+                    // Keep TextureView + PlayerView mounted during ON_PAUSE so dialogs/translucent overlays
+                    // preserve the last video frame without tearing down the surface.
+                    isHostResumed = false
+                    if (com.kuroanimelivewallpapers.app.BuildConfig.DEBUG) {
+                        runCatching { Log.d("KuroLifecycle", "LiveMp4FullScreenPlayer ON_PAUSE url=$activeVideoUrl") }
+                    }
+                }
+
+                Lifecycle.Event.ON_STOP -> {
+                    // Activity stopped (e.g. Live Wallpaper Picker or Native Ad browser): free hardware
+                    // MediaCodec immediately and restore cover thumbnail until ON_START + first frame.
+                    isHostResumed = false
+                    isHostStarted = false
+                    isVideoReady = false
+                    hasRenderedFirstFrame = false
+                    if (com.kuroanimelivewallpapers.app.BuildConfig.DEBUG) {
+                        runCatching { Log.d("KuroLifecycle", "LiveMp4FullScreenPlayer ON_STOP url=$activeVideoUrl") }
+                    }
+                }
+
                 else -> Unit
             }
         }
@@ -1515,11 +1619,12 @@ private fun LiveMp4FullScreenPlayer(
         }
     }
 
-    val shouldPlay = isActive && isHostResumed
+    val shouldMountPlayer = isActive && isHostStarted && !playbackFailed
 
-    LaunchedEffect(shouldPlay, activeVideoUrl) {
-        if (!shouldPlay) {
+    LaunchedEffect(isActive, activeVideoUrl) {
+        if (!isActive) {
             isVideoReady = false
+            hasRenderedFirstFrame = false
         }
     }
 
@@ -1536,25 +1641,18 @@ private fun LiveMp4FullScreenPlayer(
                 .build()
         }
 
-        AsyncImage(
-            model = thumbRequest,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            onError = {
-                if (!bypassThumbCache) {
-                    bypassThumbCache = true
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        if (shouldPlay && !playbackFailed) {
+        if (shouldMountPlayer) {
             ActiveExoPlayerOverlay(
                 videoUrl = activeVideoUrl,
                 muted = muted,
+                isHostResumed = isHostResumed,
                 sharedExoPlayer = sharedExoPlayer,
                 onReadyChanged = { ready ->
                     isVideoReady = ready
+                },
+                onFirstFrameRendered = {
+                    hasRenderedFirstFrame = true
+                    isVideoReady = true
                 },
                 onFatalError = { error ->
                     val canTryFallback = !useFallbackUrl &&
@@ -1569,25 +1667,44 @@ private fun LiveMp4FullScreenPlayer(
                             )
                         }
                         isVideoReady = false
+                        hasRenderedFirstFrame = false
                         useFallbackUrl = true
                     } else {
                         runCatching {
                             Log.e("LIVE_DEBUG", "Video playback failed permanently for $activeVideoUrl", error)
                         }
                         isVideoReady = false
+                        hasRenderedFirstFrame = false
                         playbackFailed = true
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
             )
-            if (!isVideoReady) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(
-                        color = CrimsonBlade,
-                        strokeWidth = 3.dp,
-                        modifier = Modifier.size(34.dp),
-                    )
-                }
+        }
+
+        // Cover thumbnail sits ABOVE PlayerView until onRenderedFirstFrame fires, completely
+        // preventing uninitialized TextureView black frames on entry, swipe, or return from Ads/Picker.
+        if (!shouldMountPlayer || !hasRenderedFirstFrame) {
+            AsyncImage(
+                model = thumbRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                onError = {
+                    if (!bypassThumbCache) {
+                        bypassThumbCache = true
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        if (shouldMountPlayer && !hasRenderedFirstFrame && !isVideoReady) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(
+                    color = CrimsonBlade,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(34.dp),
+                )
             }
         }
     }
@@ -1599,25 +1716,32 @@ private fun LiveMp4FullScreenPlayer(
 private fun ActiveExoPlayerOverlay(
     videoUrl: String,
     muted: Boolean,
+    isHostResumed: Boolean,
     sharedExoPlayer: SharedDetailExoPlayer,
     onReadyChanged: (Boolean) -> Unit = {},
+    onFirstFrameRendered: () -> Unit = {},
     onFatalError: (PlaybackException) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val ownerToken = remember { Any() }
     val latestOnReadyChanged by rememberUpdatedState(onReadyChanged)
+    val latestOnFirstFrameRendered by rememberUpdatedState(onFirstFrameRendered)
     val latestOnFatalError by rememberUpdatedState(onFatalError)
     val latestMuted by rememberUpdatedState(muted)
+    val latestIsHostResumed by rememberUpdatedState(isHostResumed)
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
-    DisposableEffect(sharedExoPlayer, ownerToken, videoUrl) {
-        val listener = object : Player.Listener {
+    val listener = remember(ownerToken, videoUrl) {
+        object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 latestOnReadyChanged(playbackState == Player.STATE_READY)
             }
 
             override fun onRenderedFirstFrame() {
-                latestOnReadyChanged(true)
+                if (com.kuroanimelivewallpapers.app.BuildConfig.DEBUG) {
+                    runCatching { Log.d("KuroLifecycle", "ActiveExoPlayerOverlay onRenderedFirstFrame url=$videoUrl") }
+                }
+                latestOnFirstFrameRendered()
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -1632,17 +1756,47 @@ private fun ActiveExoPlayerOverlay(
                 latestOnFatalError(error)
             }
         }
+    }
+
+    DisposableEffect(sharedExoPlayer, ownerToken, videoUrl) {
         sharedExoPlayer.activate(
             ownerToken = ownerToken,
             playerView = playerViewRef,
             videoUrl = videoUrl,
             muted = latestMuted,
+            shouldPlayNow = latestIsHostResumed,
             listener = listener,
-            onReadyStateSnapshot = { ready -> latestOnReadyChanged(ready) },
+            onReadyStateSnapshot = { ready ->
+                latestOnReadyChanged(ready)
+                if (ready) {
+                    latestOnFirstFrameRendered()
+                }
+            },
         )
         onDispose {
             latestOnReadyChanged(false)
-            sharedExoPlayer.deactivate(ownerToken = ownerToken, playerView = playerViewRef)
+            if (!latestIsHostResumed) {
+                // Unmounted due to ON_STOP (picker / ad browser) -> release hardware MediaCodec immediately
+                sharedExoPlayer.releaseForStop(ownerToken = ownerToken)
+            } else {
+                sharedExoPlayer.deactivate(ownerToken = ownerToken, playerView = playerViewRef)
+            }
+        }
+    }
+
+    LaunchedEffect(sharedExoPlayer, ownerToken, isHostResumed, videoUrl) {
+        if (isHostResumed) {
+            sharedExoPlayer.activate(
+                ownerToken = ownerToken,
+                playerView = playerViewRef,
+                videoUrl = videoUrl,
+                muted = latestMuted,
+                shouldPlayNow = true,
+                listener = listener,
+                onReadyStateSnapshot = { ready -> latestOnReadyChanged(ready) },
+            )
+        } else {
+            sharedExoPlayer.pauseForLifecycle(ownerToken = ownerToken)
         }
     }
 

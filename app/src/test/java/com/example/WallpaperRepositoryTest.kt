@@ -2168,6 +2168,40 @@ class WallpaperRepositoryTest {
         assertEquals("spatial_2", mixed[14].id)
         assertEquals("ai_2", mixed[15].id)
     }
+
+    @Test
+    fun `FileWallpaperLocalCache saveFromSourceValidated preserves existing cache file when stream fails validation`() = runTest {
+        val tempFile = File.createTempFile("validated_cache_test_", ".json")
+        try {
+            val goodJson = """{"version":1,"wallpapers":[{"id":"good_1","fullUrl":"https://cdn.example.com/1.webp"}]}"""
+            tempFile.writeText(goodJson, Charsets.UTF_8)
+            val cache = FileWallpaperLocalCache(tempFile)
+
+            // Truncated JSON starts with `{` (passes peek check) but fails structural validator
+            val truncatedSource = okio.Buffer().writeUtf8("""{"version":1,"wallpapers":[{"id":"broken_""")
+            val badResult = cache.saveFromSourceValidated(truncatedSource) { candidateFile ->
+                val text = candidateFile.readText(Charsets.UTF_8)
+                text.takeIf { it.trimEnd().endsWith("}") }
+            }
+
+            assertNull(badResult)
+            assertEquals(goodJson, tempFile.readText(Charsets.UTF_8))
+            assertFalse(File(tempFile.parentFile, "${tempFile.name}.stream.tmp").exists())
+
+            // Valid stream passes validator and atomically replaces tempFile
+            val updatedJson = """{"version":2,"wallpapers":[{"id":"good_2","fullUrl":"https://cdn.example.com/2.webp"}]}"""
+            val validSource = okio.Buffer().writeUtf8(updatedJson)
+            val goodResult = cache.saveFromSourceValidated(validSource) { candidateFile ->
+                val text = candidateFile.readText(Charsets.UTF_8)
+                text.takeIf { it.trimEnd().endsWith("}") }
+            }
+
+            assertEquals(updatedJson, goodResult)
+            assertEquals(updatedJson, tempFile.readText(Charsets.UTF_8))
+        } finally {
+            tempFile.delete()
+        }
+    }
 }
 
 

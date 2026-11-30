@@ -7,6 +7,7 @@ import android.graphics.Color as AndroidColor
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -45,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +92,7 @@ import com.google.android.gms.ads.nativead.MediaView
 import com.google.android.gms.ads.nativead.NativeAd
 import com.google.android.gms.ads.nativead.NativeAdOptions
 import com.google.android.gms.ads.nativead.NativeAdView
+import java.util.UUID
 import kotlinx.coroutines.delay
 
 enum class NativeAdStyle {
@@ -372,10 +375,8 @@ fun AdaptiveBannerAd(
                         }
                     }
 
-                    LaunchedEffect(adView, isAdFailed) {
-                        if (!isAdFailed) {
-                            adView.loadAd(AdRequest.Builder().build())
-                        }
+                    LaunchedEffect(adView) {
+                        adView.loadAd(AdRequest.Builder().build())
                     }
 
                     DisposableEffect(lifecycleOwner, adView) {
@@ -425,6 +426,7 @@ private class ManagedNativeAdHolder(
     initialAd: NativeAd?,
     isPreview: Boolean,
     private val managedBySlotCache: Boolean,
+    private val onReleaseOwner: () -> Unit = {},
 ) : RememberObserver {
     var heldAd: NativeAd? = initialAd
         private set
@@ -464,6 +466,7 @@ private class ManagedNativeAdHolder(
     fun release() {
         val toDestroy = heldAd
         heldAd = null
+        onReleaseOwner()
         if (!managedBySlotCache) {
             toDestroy?.destroy()
         }
@@ -532,13 +535,16 @@ private fun rememberManagedNativeAd(
     val context = LocalContext.current
     val isPreview = LocalInspectionMode.current
     val useSlotCache = !isPreview && adManager != null && adUnitId == adManager.adUnitId && slotKey.isNotBlank()
+    val ownerToken = remember(adUnitId, slotKey) { Any() }
 
-    val holder = remember(adUnitId, slotKey, adManager, isPreview, canRequestAds) {
+    val holder = remember(adUnitId, slotKey, adManager, isPreview, canRequestAds, ownerToken) {
         val initial = if (!isPreview && canRequestAds && adManager != null && adUnitId == adManager.adUnitId) {
-            adManager.getCachedSlotAd(slotKey)
+            adManager.getCachedSlotAd(slotKey, ownerToken)
                 ?: if (requestEnabled) {
                     adManager.popAd()?.also { popped ->
-                        if (slotKey.isNotBlank()) adManager.putCachedSlotAd(slotKey, popped)
+                        if (slotKey.isNotBlank()) {
+                            adManager.putCachedSlotAd(slotKey, popped, ownerToken)
+                        }
                     }
                 } else {
                     null
@@ -550,18 +556,23 @@ private fun rememberManagedNativeAd(
             initialAd = initial,
             isPreview = isPreview,
             managedBySlotCache = useSlotCache,
+            onReleaseOwner = {
+                if (useSlotCache) {
+                    adManager?.releaseSlotOwner(slotKey, ownerToken)
+                }
+            },
         )
     }
 
     if (isPreview || !canRequestAds || !requestEnabled) return holder.state
 
-    DisposableEffect(adUnitId, slotKey, adManager, holder, canRequestAds, requestEnabled) {
+    DisposableEffect(adUnitId, slotKey, adManager, holder, canRequestAds, requestEnabled, ownerToken) {
         var disposed = false
         var cancelPendingRequest: (() -> Unit)? = null
 
         if (holder.heldAd == null) {
             val cached = if (adManager != null && adUnitId == adManager.adUnitId) {
-                adManager.getCachedSlotAd(slotKey)
+                adManager.getCachedSlotAd(slotKey, ownerToken)
             } else {
                 null
             }
@@ -572,13 +583,13 @@ private fun rememberManagedNativeAd(
                     onLoaded = { loadedAd ->
                         if (disposed) {
                             if (slotKey.isNotBlank()) {
-                                adManager.putCachedSlotAd(slotKey, loadedAd)
+                                adManager.putCachedSlotAd(slotKey, loadedAd, ownerToken = null)
                             } else {
                                 loadedAd.destroy()
                             }
                         } else {
                             if (slotKey.isNotBlank()) {
-                                adManager.putCachedSlotAd(slotKey, loadedAd)
+                                adManager.putCachedSlotAd(slotKey, loadedAd, ownerToken = ownerToken)
                             }
                             holder.replaceAd(loadedAd)
                         }
@@ -637,10 +648,19 @@ fun NativeAdCard(
     requestEnabled: Boolean = true,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val isPreview = LocalInspectionMode.current
+    val instanceScopeId = rememberSaveable { UUID.randomUUID().toString() }
+    val effectiveSlotKey = remember(slotKey, instanceScopeId) {
+        if (slotKey.isBlank()) "" else "$slotKey::$instanceScopeId"
+    }
     val resolvedManager = remember(context, nativeAdManager) {
         nativeAdManager ?: (context.applicationContext as? KuroWallApplication)?.container?.nativeAdManager
     }
+    val isSlotCached = !isPreview &&
+        resolvedManager != null &&
+        adUnitId == resolvedManager.adUnitId &&
+        effectiveSlotKey.isNotBlank()
     val consentManager = remember(context) {
         (context.applicationContext as? KuroWallApplication)?.container?.consentManager
     }
@@ -651,7 +671,7 @@ fun NativeAdCard(
     }
     val adState = rememberManagedNativeAd(
         adUnitId = adUnitId,
-        slotKey = slotKey,
+        slotKey = effectiveSlotKey,
         adManager = resolvedManager,
         canRequestAds = canRequestAds,
         requestEnabled = requestEnabled,
@@ -757,6 +777,56 @@ fun NativeAdCard(
                 val ad = adState.nativeAd
                 val adLabelText = stringResource(id = R.string.ad_badge_label)
                 val ctaFallbackText = stringResource(id = R.string.ad_cta_fallback)
+                var nativeAdViewRef by remember { mutableStateOf<NativeAdView?>(null) }
+
+                DisposableEffect(lifecycleOwner, ad) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        when (event) {
+                            Lifecycle.Event.ON_PAUSE -> {
+                                if (BuildConfig.DEBUG) {
+                                    runCatching {
+                                        Log.d("KuroLifecycle", "NativeAdCard ON_PAUSE slot=$slotKey style=$style")
+                                    }
+                                }
+                                runCatching {
+                                    ad.mediaContent?.videoController?.pause()
+                                }
+                            }
+
+                            Lifecycle.Event.ON_RESUME -> {
+                                if (BuildConfig.DEBUG) {
+                                    runCatching {
+                                        Log.d(
+                                            "KuroLifecycle",
+                                            "NativeAdCard ON_RESUME slot=$slotKey style=$style hasVideo=${ad.mediaContent?.hasVideoContent()}",
+                                        )
+                                    }
+                                }
+                                val view = nativeAdViewRef
+                                view?.post {
+                                    view.findViewWithTag<MediaView>(TAG_MEDIA)?.let { mv ->
+                                        mv.invalidate()
+                                        mv.requestLayout()
+                                    }
+                                    view.invalidate()
+                                    view.requestLayout()
+                                }
+                                runCatching {
+                                    if (ad.mediaContent?.hasVideoContent() == true) {
+                                        ad.mediaContent?.videoController?.play()
+                                    }
+                                }
+                            }
+
+                            else -> Unit
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose {
+                        lifecycleOwner.lifecycle.removeObserver(observer)
+                    }
+                }
+
                 AndroidView(
                     factory = { ctx ->
                         buildNativeAdView(
@@ -764,17 +834,26 @@ fun NativeAdCard(
                             style = style,
                             adBadgeText = adLabelText,
                             ctaFallback = ctaFallbackText,
-                        )
+                        ).also { createdView ->
+                            nativeAdViewRef = createdView
+                        }
                     },
                     update = { view ->
+                        nativeAdViewRef = view
                         if (view.getTag(R.id.tag_bound_native_ad) !== ad) {
                             view.setTag(R.id.tag_bound_native_ad, ad)
                             bindNativeAd(view, ad, ctaFallbackText)
                         }
                     },
                     onRelease = { view ->
+                        if (nativeAdViewRef === view) {
+                            nativeAdViewRef = null
+                        }
                         view.setTag(R.id.tag_bound_native_ad, null)
-                        view.destroy()
+                        view.findViewWithTag<MediaView>(TAG_MEDIA)?.mediaContent = null
+                        if (!isSlotCached) {
+                            view.destroy()
+                        }
                     },
                     modifier = if (style == NativeAdStyle.DETAIL_BOTTOM || style == NativeAdStyle.SEARCH_BANNER) {
                         Modifier.fillMaxWidth().wrapContentHeight()

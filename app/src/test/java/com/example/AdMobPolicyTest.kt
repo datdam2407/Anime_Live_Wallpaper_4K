@@ -408,4 +408,38 @@ class AdMobPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun `native ad slot cache enforces owner-token exclusivity and prunes expired unbound slots`() {
+        var fakeNow = 10_000L
+        val destroyed = mutableListOf<String>()
+        val slotCache = com.example.ads.NativeAdSlotCache<String>(
+            maxEntries = 4,
+            maxAgeMs = 50L * 60L * 1000L,
+            clockMillis = { fakeNow },
+            onDestroy = { destroyed += it },
+        )
+
+        val ownerA = Any()
+        val ownerB = Any()
+
+        slotCache.put("grid_slot_6", "native_ad_1", ownerToken = ownerA)
+        assertEquals("native_ad_1", slotCache.get("grid_slot_6", ownerToken = ownerA))
+
+        // Competing mounted view with different ownerToken must NOT steal the live NativeAd
+        assertNull(slotCache.get("grid_slot_6", ownerToken = ownerB))
+
+        // Once ownerA releases the slot, ownerB can safely bind it
+        slotCache.releaseOwner("grid_slot_6", ownerA)
+        assertEquals("native_ad_1", slotCache.get("grid_slot_6", ownerToken = ownerB))
+
+        // Unbound slot expires after 50 minutes and is destroyed on subsequent put()
+        slotCache.releaseOwner("grid_slot_6", ownerB)
+        fakeNow += 51L * 60L * 1000L
+        slotCache.put("grid_slot_12", "native_ad_2", ownerToken = ownerA)
+
+        assertTrue(destroyed.contains("native_ad_1"))
+        assertEquals(1, slotCache.size)
+        assertEquals("native_ad_2", slotCache.get("grid_slot_12", ownerToken = ownerA))
+    }
 }

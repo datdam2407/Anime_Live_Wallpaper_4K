@@ -15,6 +15,7 @@ import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 /**
@@ -36,6 +37,7 @@ object NetworkClient {
 
     @Volatile
     private var cachedCatalogHttpClient: OkHttpClient? = null
+    private val registeredHttpCaches = CopyOnWriteArrayList< Pair<String, Cache> >()
 
     /**
      * Single shared HTTP/2 + ConnectionPool OkHttpClient derived from [NetworkModule.rootOkHttpClient]
@@ -58,8 +60,10 @@ object NetworkClient {
     }
 
     /**
-     * Returns a singleton HTTP-cached catalog [OkHttpClient] backed by `cacheDir/http_catalog_cache` (20 MB)
-     * so jsDelivr `ETag` / `If-None-Match` conditional requests return lightweight `304 Not Modified`.
+     * Returns a singleton HTTP-cached catalog [OkHttpClient] backed by `cacheDir/http_catalog_cache` (20 MB).
+     * Rewrites `Cache-Control: no-cache` on 2xx responses while preserving `ETag` / `Last-Modified` so
+     * OkHttp always performs lightweight conditional `If-None-Match` (`304 Not Modified`) checks instead
+     * of serving 7-day stale `max-age=604800` jsDelivr responses without contacting the CDN.
      */
     fun getCatalogOkHttpClient(context: Context): OkHttpClient {
         cachedCatalogHttpClient?.let { return it }
@@ -67,10 +71,41 @@ object NetworkClient {
             cachedCatalogHttpClient ?: run {
                 val appContext = context.applicationContext
                 val httpCache = Cache(File(appContext.cacheDir, "http_catalog_cache"), CATALOG_HTTP_CACHE_BYTES)
+                registeredHttpCaches.add("http_catalog_cache" to httpCache)
+                val conditionalRevalidateInterceptor = Interceptor { chain ->
+                    val response = chain.proceed(chain.request())
+                    if (!response.isSuccessful) {
+                        return@Interceptor response
+                    }
+                    response.newBuilder()
+                        .removeHeader("Pragma")
+                        .removeHeader("Expires")
+                        .header("Cache-Control", "no-cache")
+                        .build()
+                }
                 sharedCatalogOkHttpClient.newBuilder()
                     .cache(httpCache)
+                    .addNetworkInterceptor(conditionalRevalidateInterceptor)
                     .build()
                     .also { cachedCatalogHttpClient = it }
+            }
+        }
+    }
+
+    /**
+     * Safely evicts entries from all open OkHttp [Cache] instances via `Cache.evictAll()` so
+     * `DiskLruCache` journal state stays consistent, and cleans unmounted cache directories.
+     */
+    fun evictAllHttpCaches(context: Context) {
+        val appContext = context.applicationContext
+        val mountedNames = mutableSetOf<String>()
+        registeredHttpCaches.forEach { (folderName, cache) ->
+            mountedNames += folderName
+            runCatching { cache.evictAll() }
+        }
+        listOf("http_catalog_cache", "live_catalog_cache").forEach { folderName ->
+            if (folderName !in mountedNames) {
+                runCatching { File(appContext.cacheDir, folderName).deleteRecursively() }
             }
         }
     }
@@ -107,6 +142,7 @@ object NetworkClient {
         val appContext = context.applicationContext
         val cacheDir = File(appContext.cacheDir, cacheFolderName)
         val cache = Cache(cacheDir, DISK_CACHE_SIZE_BYTES)
+        registeredHttpCaches.add(cacheFolderName to cache)
 
         val headerInterceptor = Interceptor { chain ->
             val builder = chain.request().newBuilder()

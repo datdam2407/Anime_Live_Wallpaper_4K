@@ -62,8 +62,161 @@ class MediaDownloadManager(
 
         private val cachedServiceSlots = ConcurrentHashMap<String, Pair<String, Long>>()
 
+        @Volatile
+        private var pendingPickerVideoPath: String? = null
+
+        @Volatile
+        private var pendingPickerTitle: String? = null
+
+        private data class StagedSlotBackup(
+            val previousInMemory: Pair<String, Long>?,
+            val previousPersistedPath: String?,
+            val previousPersistedUpdatedAt: Long,
+            val candidatePath: String,
+            val candidateTitle: String?,
+            val candidateUpdatedAt: Long,
+        )
+
+        private val stagedSlotBackups = ConcurrentHashMap<String, StagedSlotBackup>()
+
         private fun serviceKeySuffix(serviceClassName: String): String {
             return serviceClassName.substringAfterLast('.').replace(SAFE_ID_REGEX, "_")
+        }
+
+        /**
+         * Stages a newly downloaded live video as the candidate for the upcoming system Live Wallpaper
+         * Picker WITHOUT overwriting active Home/Lock slots or broadcasting a premature reload.
+         */
+        fun stagePendingPickerVideo(
+            file: File,
+            title: String? = null,
+        ) {
+            pendingPickerVideoPath = file.absolutePath
+            pendingPickerTitle = title
+        }
+
+        /**
+         * Synchronously stages [serviceClassName]'s slot in memory (plus async `apply()`, zero fsync,
+         * zero broadcast) BEFORE `liveWallpaperLauncher.launch(changeIntent)` so the Picker's preview
+         * engine reads the exact candidate video on first `prepare()` without disturbing active Home/Lock
+         * wallpaper engines. Can be rolled back cleanly via [rollbackStagedServiceSlot] if cancelled.
+         */
+        fun stageServiceSlotForPicker(
+            context: Context,
+            serviceClassName: String,
+        ): File? {
+            if (serviceClassName.isBlank()) return null
+            val appCtx = context.applicationContext ?: context
+            val candidateFile = pendingPickerVideoPath
+                ?.let { raw ->
+                    resolveValidInternalFile(raw, appCtx.filesDir, appCtx.cacheDir, appCtx.externalCacheDir)
+                        ?: File(raw).takeIf { it.exists() && it.length() > 0L }
+                }
+                ?: getActiveLiveVideoFile(appCtx)
+            if (!candidateFile.exists() || candidateFile.length() <= 0L) return null
+
+            val suffix = serviceKeySuffix(serviceClassName)
+            val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val absPath = candidateFile.absolutePath
+
+            stagedSlotBackups.putIfAbsent(
+                suffix,
+                StagedSlotBackup(
+                    previousInMemory = cachedServiceSlots[suffix],
+                    previousPersistedPath = prefs.getString("$PREFIX_SERVICE_PATH$suffix", null),
+                    previousPersistedUpdatedAt = prefs.getLong("$PREFIX_SERVICE_UPDATED_AT$suffix", 0L),
+                    candidatePath = absPath,
+                    candidateTitle = pendingPickerTitle,
+                    candidateUpdatedAt = now,
+                ),
+            )
+            cachedServiceSlots[suffix] = absPath to now
+            prefs.edit()
+                .putString("$PREFIX_SERVICE_PATH$suffix", absPath)
+                .putLong("$PREFIX_SERVICE_UPDATED_AT$suffix", now)
+                .apply()
+            return candidateFile
+        }
+
+        /**
+         * Commits a staged Live Wallpaper slot after the user confirms "Set wallpaper" in the system
+         * Picker and broadcasts [ACTION_RELOAD_WALLPAPER] only for [serviceClassName].
+         * Returns `(committedFilePath, committedTitle)` if available.
+         */
+        fun confirmStagedServiceSlot(
+            context: Context,
+            serviceClassName: String?,
+        ): Pair<String, String?>? {
+            val appCtx = context.applicationContext ?: context
+            val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+
+            val suffix = serviceClassName?.takeIf { it.isNotBlank() }?.let(::serviceKeySuffix)
+            val backup = if (suffix != null) stagedSlotBackups.remove(suffix) else null
+            val committedPath = backup?.candidatePath
+                ?: pendingPickerVideoPath
+                ?: (if (suffix != null) cachedServiceSlots[suffix]?.first else null)
+                ?: cachedActiveFilePath
+            val committedTitle = backup?.candidateTitle ?: pendingPickerTitle
+            pendingPickerVideoPath = null
+            pendingPickerTitle = null
+
+            if (committedPath.isNullOrBlank()) return null
+
+            cachedActiveFilePath = committedPath
+            cachedActiveUpdatedAt = now
+            val editor = prefs.edit()
+                .putString(KEY_ACTIVE_FILE_PATH, committedPath)
+                .putLong(KEY_ACTIVE_UPDATED_AT, now)
+            if (suffix != null) {
+                cachedServiceSlots[suffix] = committedPath to now
+                editor.putString("$PREFIX_SERVICE_PATH$suffix", committedPath)
+                editor.putLong("$PREFIX_SERVICE_UPDATED_AT$suffix", now)
+            }
+            editor.apply()
+
+            val reloadIntent = Intent(ACTION_RELOAD_WALLPAPER).setPackage(appCtx.packageName).apply {
+                if (!serviceClassName.isNullOrBlank()) {
+                    putExtra(EXTRA_TARGET_SERVICE_CLASS, serviceClassName)
+                }
+            }
+            appCtx.sendBroadcast(reloadIntent)
+            return committedPath to committedTitle
+        }
+
+        /**
+         * Rolls back a staged Live Wallpaper slot when the user cancels out of the system Picker
+         * so previously running Home/Lock live wallpapers remain completely intact.
+         */
+        fun rollbackStagedServiceSlot(
+            context: Context,
+            serviceClassName: String?,
+        ) {
+            pendingPickerVideoPath = null
+            pendingPickerTitle = null
+            if (serviceClassName.isNullOrBlank()) return
+            val suffix = serviceKeySuffix(serviceClassName)
+            val backup = stagedSlotBackups.remove(suffix) ?: return
+            if (backup.previousInMemory != null) {
+                cachedServiceSlots[suffix] = backup.previousInMemory
+            } else if (!backup.previousPersistedPath.isNullOrBlank()) {
+                cachedServiceSlots[suffix] = backup.previousPersistedPath to backup.previousPersistedUpdatedAt
+            } else {
+                cachedServiceSlots.remove(suffix)
+            }
+
+            val appCtx = context.applicationContext ?: context
+            val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+            if (backup.previousPersistedPath.isNullOrBlank()) {
+                editor.remove("$PREFIX_SERVICE_PATH$suffix")
+                editor.remove("$PREFIX_SERVICE_UPDATED_AT$suffix")
+            } else {
+                editor.putString("$PREFIX_SERVICE_PATH$suffix", backup.previousPersistedPath)
+                editor.putLong("$PREFIX_SERVICE_UPDATED_AT$suffix", backup.previousPersistedUpdatedAt)
+            }
+            editor.apply()
         }
 
         /**
@@ -107,23 +260,16 @@ class MediaDownloadManager(
          * other alternating service (Android 14+ independent Home vs Lock live wallpapers).
          */
         fun bindActiveLiveVideoToService(context: Context, serviceClassName: String) {
-            if (serviceClassName.isBlank()) return
-            val activeFile = getActiveLiveVideoFile(context)
-            if (!activeFile.exists() || activeFile.length() <= 0L) return
-            val now = System.currentTimeMillis()
-            val absPath = activeFile.absolutePath
-            val suffix = serviceKeySuffix(serviceClassName)
-            cachedServiceSlots[suffix] = absPath to now
-            val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            prefs.edit()
-                .putString("$PREFIX_SERVICE_PATH$suffix", absPath)
-                .putLong("$PREFIX_SERVICE_UPDATED_AT$suffix", now)
-                .apply()
-            context.sendBroadcast(
-                Intent(ACTION_RELOAD_WALLPAPER)
-                    .setPackage(context.packageName)
-                    .putExtra(EXTRA_TARGET_SERVICE_CLASS, serviceClassName),
-            )
+            stageServiceSlotForPicker(context = context, serviceClassName = serviceClassName)
+        }
+
+        internal fun clearInMemorySlotStateForTest() {
+            cachedActiveFilePath = null
+            cachedActiveUpdatedAt = -1L
+            cachedServiceSlots.clear()
+            stagedSlotBackups.clear()
+            pendingPickerVideoPath = null
+            pendingPickerTitle = null
         }
 
         fun hasBoundServiceSlot(

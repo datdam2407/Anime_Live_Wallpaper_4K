@@ -138,6 +138,7 @@ class AppContainer(context: Context) {
     fun prefetchCatalogsOnStartup() {
         if (!startupPrefetchTriggered.compareAndSet(false, true)) return
         startupIoScope.launch {
+            runCatching { fullScreenAdGate.warmUp() }
             staticCatalogRepository.prefetchCatalog(startupIoScope)
             liveWallpaperRepository.prefetchCatalog(startupIoScope)
 

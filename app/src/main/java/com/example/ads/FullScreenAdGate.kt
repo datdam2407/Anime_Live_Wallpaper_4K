@@ -22,16 +22,43 @@ class FullScreenAdGate(
         private const val KEY_LAST_FULLSCREEN_EPOCH_MS = "last_fullscreen_epoch_ms"
     }
 
-    private val prefs = appContext?.applicationContext?.getSharedPreferences(
-        PREFS_NAME,
-        Context.MODE_PRIVATE,
-    )
+    private val applicationContext: Context? = appContext?.applicationContext
+
+    private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        applicationContext?.getSharedPreferences(
+            PREFS_NAME,
+            Context.MODE_PRIVATE,
+        )
+    }
+
+    @Volatile
+    private var prefsLoaded: Boolean = appContext == null
 
     @Volatile
     private var lastShownElapsedMs: Long? = null
 
     @Volatile
-    private var lastShownEpochMs: Long = prefs?.getLong(KEY_LAST_FULLSCREEN_EPOCH_MS, 0L) ?: 0L
+    private var lastShownEpochMs: Long = 0L
+
+    /**
+     * Preloads SharedPreferences off the Main thread during startup so subsequent checks on Main
+     * are pure memory reads with zero disk I/O.
+     */
+    fun warmUp() {
+        ensurePrefsLoaded()
+    }
+
+    private fun ensurePrefsLoaded() {
+        if (prefsLoaded) return
+        synchronized(this) {
+            if (prefsLoaded) return
+            val persisted = prefs?.getLong(KEY_LAST_FULLSCREEN_EPOCH_MS, 0L) ?: 0L
+            if (lastShownEpochMs == 0L && persisted > 0L) {
+                lastShownEpochMs = persisted
+            }
+            prefsLoaded = true
+        }
+    }
 
     fun recordFullScreenAdShown(
         nowElapsedMs: Long = elapsedClockMillis(),
@@ -39,6 +66,7 @@ class FullScreenAdGate(
     ) {
         lastShownElapsedMs = nowElapsedMs
         lastShownEpochMs = nowEpochMs
+        prefsLoaded = true
         prefs?.edit()?.putLong(KEY_LAST_FULLSCREEN_EPOCH_MS, nowEpochMs)?.apply()
     }
 
@@ -50,6 +78,7 @@ class FullScreenAdGate(
         if (elapsedAnchor != null) {
             return (nowElapsedMs - elapsedAnchor) >= minGapMillis
         }
+        ensurePrefsLoaded()
         val epochAnchor = lastShownEpochMs
         if (epochAnchor > 0L && nowEpochMs >= epochAnchor) {
             return (nowEpochMs - epochAnchor) >= minGapMillis
@@ -66,6 +95,7 @@ class FullScreenAdGate(
             val remainingMs = (minGapMillis - (nowElapsedMs - elapsedAnchor)).coerceAtLeast(0L)
             return (remainingMs + 999L) / 1000L
         }
+        ensurePrefsLoaded()
         val epochAnchor = lastShownEpochMs
         if (epochAnchor > 0L && nowEpochMs >= epochAnchor) {
             val remainingMs = (minGapMillis - (nowEpochMs - epochAnchor)).coerceAtLeast(0L)

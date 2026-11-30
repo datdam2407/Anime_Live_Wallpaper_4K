@@ -3,31 +3,32 @@
 -keepattributes SourceFile,LineNumberTable
 -keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
 
-# Moshi & Retrofit remote DTOs (Wallhaven, Reddit, LiveCatalogApi)
+# Moshi codegen adapters & DTOs
 -keep class com.example.data.remote.** { *; }
+-keep class **JsonAdapter {
+    public <init>(com.squareup.moshi.Moshi);
+}
+-keepclasseswithmembers class * {
+    @com.squareup.moshi.Json <fields>;
+}
 
 # Type-safe Navigation Compose @Serializable routes
 -keep class com.example.ui.navigation.** { *; }
 
 # Kotlinx Serialization runtime serializers & @SerialName fields
 -keep,includedescriptorclasses class com.example.**$$serializer { *; }
--keepclassmembers class com.example.** {
+-keepclassmembers class com.example.ui.navigation.** {
     *** Companion;
 }
--keepclasseswithmembers class com.example.** {
+-keepclasseswithmembers class com.example.ui.navigation.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keepclassmembers class * {
     @kotlinx.serialization.SerialName <fields>;
 }
 
-# Moshi reflection / generated adapters safety
--keepclasseswithmembers class * {
-    @com.squareup.moshi.Json <fields>;
-}
--keep class com.squareup.moshi.** { *; }
-
-# Keep Live Wallpaper Services, MediaCodec selectors, and Media3 renderers under R8
--keep class com.example.service.** { *; }
--keep class androidx.media3.exoplayer.** { *; }
+# Keep only Android Manifest-registered WallpaperService entry points (allow R8 to shrink internals & Media3)
+-keep public class com.example.service.AnimeLiveWallpaperService { public <init>(); }
+-keep public class com.example.service.AnimeLiveWallpaperAlternateService { public <init>(); }
+-keep public class com.example.service.SpatialLiveWallpaperService { public <init>(); }
 -dontwarn androidx.media3.decoder.**

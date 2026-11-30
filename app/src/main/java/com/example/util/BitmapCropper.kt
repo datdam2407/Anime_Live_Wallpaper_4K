@@ -667,19 +667,36 @@ class BitmapCropper(
             return targetFile
         }
 
-        // Fast-path: reuse Coil's diskCache snapshot if DetailPreviewScreen / SetupScreen already fetched this URL
-        val reusedFromCoil = runCatching {
+        // Fast-path: reuse Coil's diskCache snapshot atomically via a temp file so interrupted copies
+        // never leave a truncated targetFile in applyCacheDir.
+        val coilTempFile = File(applyCacheDir, "${targetFile.name}.coil.tmp")
+        val reusedFromCoil = try {
             context.imageLoader.diskCache?.openSnapshot(url)?.use { snapshot ->
                 val cachedFile = snapshot.data.toFile()
                 if (cachedFile.exists() && cachedFile.length() > MIN_VALID_IMAGE_BYTES) {
-                    cachedFile.copyTo(targetFile, overwrite = true)
-                    targetFile.setLastModified(System.currentTimeMillis())
-                    true
+                    cachedFile.copyTo(coilTempFile, overwrite = true)
+                    if (coilTempFile.length() > MIN_VALID_IMAGE_BYTES) {
+                        if (!coilTempFile.renameTo(targetFile)) {
+                            coilTempFile.copyTo(targetFile, overwrite = true)
+                            coilTempFile.delete()
+                        }
+                        targetFile.setLastModified(System.currentTimeMillis())
+                        true
+                    } else {
+                        coilTempFile.delete()
+                        false
+                    }
                 } else {
                     false
                 }
             } ?: false
-        }.getOrDefault(false)
+        } catch (ce: CancellationException) {
+            runCatching { coilTempFile.delete() }
+            throw ce
+        } catch (_: Throwable) {
+            runCatching { coilTempFile.delete() }
+            false
+        }
         if (reusedFromCoil) {
             onDownloadPercent(100)
             pruneApplyCacheDir(keepFile = targetFile)
@@ -728,9 +745,6 @@ class BitmapCropper(
                     throw IOException("Downloaded wallpaper file is incomplete")
                 }
 
-                if (targetFile.exists()) {
-                    targetFile.delete()
-                }
                 if (!tempFile.renameTo(targetFile)) {
                     tempFile.copyTo(targetFile, overwrite = true)
                     tempFile.delete()

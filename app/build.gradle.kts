@@ -22,13 +22,21 @@ val testAdMobRewardedId = "ca-app-pub-3940256099942544/5224354917"
 val useProductionAdMob = readEnvConfig("ADMOB_USE_PRODUCTION_IDS").equals("true", ignoreCase = true)
 val adMobTestDeviceIds = readEnvConfig("ADMOB_TEST_DEVICE_IDS").orEmpty().replace("\"", "")
 val umpDebugGeographyEea = readEnvConfig("UMP_DEBUG_GEOGRAPHY_EEA").equals("true", ignoreCase = true)
-val isRunningReleaseTask = gradle.startParameter.taskNames.any {
-  it.contains("Release", ignoreCase = true)
-}
-if (isRunningReleaseTask && !useProductionAdMob) {
-  throw GradleException(
-    "Release build requires ADMOB_USE_PRODUCTION_IDS=true and production AdMob IDs in .env or environment variables.",
-  )
+val releaseArtifactTaskPaths = setOf(
+  ":app:assembleRelease",
+  ":app:bundleRelease",
+  ":app:packageRelease",
+  ":app:packageReleaseBundle",
+)
+gradle.taskGraph.whenReady {
+  val isPackagingRelease = allTasks.any { task ->
+    task.path in releaseArtifactTaskPaths
+  }
+  if (isPackagingRelease && !useProductionAdMob) {
+    throw GradleException(
+      "Release build requires ADMOB_USE_PRODUCTION_IDS=true and production AdMob IDs in .env or environment variables.",
+    )
+  }
 }
 fun requireProdAdMobId(key: String): String {
   return readEnvConfig(key)
@@ -113,7 +121,7 @@ android {
       buildConfigField("String", "ADMOB_INTERSTITIAL_AD_UNIT_ID", "\"$releaseAdMobInterstitialId\"")
       buildConfigField("String", "ADMOB_NATIVE_AD_UNIT_ID", "\"$releaseAdMobNativeId\"")
       buildConfigField("String", "ADMOB_REWARDED_AD_UNIT_ID", "\"$releaseAdMobRewardedId\"")
-      buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", "\"\"")
+      buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", "\"$adMobTestDeviceIds\"")
       buildConfigField("boolean", "UMP_DEBUG_GEOGRAPHY_EEA", "false")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.

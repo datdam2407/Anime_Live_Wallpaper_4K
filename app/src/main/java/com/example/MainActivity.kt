@@ -230,19 +230,39 @@ private fun KuroWallAppRoot(
             .getOrDefault(WallpaperTarget.BOTH)
         pendingLiveWallpaperComponent = null
         pendingLiveWallpaperTarget = WallpaperTarget.BOTH.name
+        val isSpatialComponent = expectedComponent?.className ==
+            LiveWallpaperHelper.getSpatialLiveWallpaperComponent(context).className
         val applied = LiveWallpaperHelper.wasLiveWallpaperApplied(
             context = context,
             resultCode = result.resultCode,
             expectedComponent = expectedComponent,
         )
         if (applied) {
+            val committed = if (!isSpatialComponent) {
+                com.example.util.MediaDownloadManager.confirmStagedServiceSlot(
+                    context = context,
+                    serviceClassName = expectedComponent?.className,
+                )
+            } else {
+                null
+            }
             interstitialAdManager.markWallpaperApplied()
-            viewModel.onLiveWallpaperAppliedSuccess(target)
+            viewModel.onLiveWallpaperAppliedSuccess(
+                target = target,
+                committedFilePath = committed?.first,
+                committedTitle = committed?.second,
+            )
+        } else if (!isSpatialComponent) {
+            com.example.util.MediaDownloadManager.rollbackStagedServiceSlot(
+                context = context,
+                serviceClassName = expectedComponent?.className,
+            )
         }
     }
 
     fun launchAlternatingLiveWallpaperPicker(target: WallpaperTarget = WallpaperTarget.BOTH) {
         if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_LIVE_WALLPAPER)) {
+            com.example.util.MediaDownloadManager.rollbackStagedServiceSlot(context, null)
             coroutineScope.launch {
                 snackbarHostState.currentSnackbarData?.dismiss()
                 snackbarHostState.showSnackbar(
@@ -253,12 +273,12 @@ private fun KuroWallAppRoot(
             return
         }
         val targetComponent = LiveWallpaperHelper.getNextLiveWallpaperComponent(context)
-        coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            com.example.util.MediaDownloadManager.bindActiveLiveVideoToService(
-                context = context,
-                serviceClassName = targetComponent.className,
-            )
-        }
+        // Synchronously stage candidate slot in memory + async apply() BEFORE launching Picker so
+        // preview reads the new video immediately without sending premature reload broadcasts.
+        com.example.util.MediaDownloadManager.stageServiceSlotForPicker(
+            context = context,
+            serviceClassName = targetComponent.className,
+        )
         pendingLiveWallpaperComponent = targetComponent.flattenToString()
         pendingLiveWallpaperTarget = target.name
         val changeIntent = LiveWallpaperHelper.createChangeLiveWallpaperIntent(targetComponent)
@@ -268,6 +288,10 @@ private fun KuroWallAppRoot(
             runCatching {
                 liveWallpaperLauncher.launch(LiveWallpaperHelper.createLiveWallpaperChooserIntent())
             }.onFailure {
+                com.example.util.MediaDownloadManager.rollbackStagedServiceSlot(
+                    context = context,
+                    serviceClassName = targetComponent.className,
+                )
                 pendingLiveWallpaperComponent = null
                 pendingLiveWallpaperTarget = WallpaperTarget.BOTH.name
                 coroutineScope.launch {
@@ -505,7 +529,7 @@ private fun KuroWallAppRoot(
     val drawerCategories by viewModel.sidebarCategories.collectAsStateWithLifecycle()
     val drawerSelectedTab by remember(viewModel) {
         viewModel.homeState.map { it.selectedTab }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(HomeTab.DISCOVER)
+    }.collectAsStateWithLifecycle(initialValue = viewModel.homeState.value.selectedTab)
 
     val configuration = LocalConfiguration.current
     val useNavigationRail = configuration.screenWidthDp >= 600 && !isFullScreenRoute

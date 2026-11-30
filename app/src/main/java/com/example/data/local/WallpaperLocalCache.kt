@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -139,7 +140,7 @@ class FileWallpaperLocalCache(
     override suspend fun saveJson(json: String) {
         if (json.isBlank()) return
         withContext(Dispatchers.IO) {
-            runCatching {
+            try {
                 file.parentFile?.mkdirs()
                 val tmp = File(file.parentFile, "${file.name}.tmp")
                 tmp.sink().buffer().use { sink -> sink.writeUtf8(json) }
@@ -147,15 +148,23 @@ class FileWallpaperLocalCache(
                     file.sink().buffer().use { sink -> sink.writeUtf8(json) }
                     tmp.delete()
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
             }
         }
     }
 
     /**
-     * Streams a network [BufferedSource] directly to a temporary file on disk (validating leading `{`)
-     * and atomically renames onto [file], avoiding 6–12 MB UTF-16 `String` heap spikes on 2GB RAM devices.
+     * Streams a network [BufferedSource] directly to a temporary file on disk (validating leading `{`),
+     * runs [validator] against the temporary file BEFORE touching [file], and atomically renames onto
+     * [file] ONLY if [validator] returns non-null. Preserves any existing good [file] on corrupt or
+     * truncated mid-stream failures, and always rethrows [CancellationException].
      */
-    suspend fun saveFromSource(source: BufferedSource): Boolean = withContext(Dispatchers.IO) {
+    suspend fun <T : Any> saveFromSourceValidated(
+        source: BufferedSource,
+        validator: (File) -> T?,
+    ): T? = withContext(Dispatchers.IO) {
         val tmp = File(file.parentFile ?: File("."), "${file.name}.stream.tmp")
         try {
             file.parentFile?.mkdirs()
@@ -172,24 +181,40 @@ class FileWallpaperLocalCache(
                 break
             }
             if (!checkedLeadingNonWhitespace || !sawLeadingBrace) {
-                return@withContext false
+                return@withContext null
             }
             val bytesWritten = tmp.sink().buffer().use { sink ->
                 sink.writeAll(source)
             }
             if (bytesWritten <= 2L) {
                 tmp.delete()
-                return@withContext false
+                return@withContext null
+            }
+            val validated = validator(tmp)
+            if (validated == null) {
+                tmp.delete()
+                return@withContext null
             }
             if (!tmp.renameTo(file)) {
                 tmp.copyTo(file, overwrite = true)
                 tmp.delete()
             }
-            true
+            validated
+        } catch (ce: CancellationException) {
+            runCatching { tmp.delete() }
+            throw ce
         } catch (_: Throwable) {
             runCatching { tmp.delete() }
-            false
+            null
         }
+    }
+
+    /**
+     * Streams a network [BufferedSource] directly to a temporary file on disk (validating leading `{`)
+     * and atomically renames onto [file].
+     */
+    suspend fun saveFromSource(source: BufferedSource): Boolean {
+        return saveFromSourceValidated(source) { true } == true
     }
 
     override suspend fun getLastUpdatedAtMs(): Long = withContext(Dispatchers.IO) {

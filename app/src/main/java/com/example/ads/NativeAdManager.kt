@@ -238,11 +238,133 @@ class NativeAdBuffer<T>(
 }
 
 /**
+ * Thread-safe LRU slot cache for [NativeAd] instances with:
+ * - Active view owner-token exclusivity so two simultaneously mounted [NativeAdView]s never bind
+ *   the same [NativeAd] instance (preventing blank/stolen MediaView surfaces across NavBackStack entries)
+ * - Automatic pruning of expired (> [maxAgeMs]) unbound entries on read/write
+ * - Lock-free `onDestroy` invocation outside synchronized sections
+ */
+class NativeAdSlotCache<T : Any>(
+    private val maxEntries: Int = 12,
+    private val maxAgeMs: Long = AdMobConstants.NATIVE_AD_MAX_AGE_MS,
+    private val clockMillis: () -> Long = { System.currentTimeMillis() },
+    private val onDestroy: (T) -> Unit,
+) {
+    private data class SlotEntry<T : Any>(
+        val ad: T,
+        val cachedAtMs: Long,
+        var boundOwnerToken: Any? = null,
+    )
+
+    private val lock = Any()
+    private val pendingLruEvictions = mutableListOf<T>()
+    private val map = object : LinkedHashMap<String, SlotEntry<T>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SlotEntry<T>>?): Boolean {
+            if (size > maxEntries && eldest != null) {
+                pendingLruEvictions += eldest.value.ad
+                return true
+            }
+            return false
+        }
+    }
+
+    val size: Int
+        get() = synchronized(lock) { map.size }
+
+    fun get(slotKey: String, ownerToken: Any? = null): T? {
+        if (slotKey.isBlank()) return null
+        val now = clockMillis()
+        var toDestroy: MutableList<T>? = null
+        val result: T? = synchronized(lock) {
+            val entry = map[slotKey] ?: return@synchronized null
+            val isExpired = now - entry.cachedAtMs >= maxAgeMs
+            if (isExpired) {
+                if (entry.boundOwnerToken == null || entry.boundOwnerToken === ownerToken) {
+                    map.remove(slotKey)
+                    toDestroy = mutableListOf(entry.ad)
+                }
+                return@synchronized null
+            }
+            if (entry.boundOwnerToken != null && entry.boundOwnerToken !== ownerToken) {
+                // Already bound to another live view — caller must request a distinct NativeAd
+                return@synchronized null
+            }
+            if (ownerToken != null) {
+                entry.boundOwnerToken = ownerToken
+            }
+            entry.ad
+        }
+        toDestroy?.forEach(onDestroy)
+        return result
+    }
+
+    fun put(slotKey: String, ad: T, ownerToken: Any? = null) {
+        if (slotKey.isBlank()) return
+        val now = clockMillis()
+        val toDestroy = mutableListOf<T>()
+        synchronized(lock) {
+            val iter = map.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next().value
+                if (entry.boundOwnerToken == null && now - entry.cachedAtMs >= maxAgeMs) {
+                    if (entry.ad !== ad) {
+                        toDestroy += entry.ad
+                    }
+                    iter.remove()
+                }
+            }
+            val previous = map.put(
+                slotKey,
+                SlotEntry(ad = ad, cachedAtMs = now, boundOwnerToken = ownerToken),
+            )
+            if (previous != null && previous.ad !== ad) {
+                toDestroy += previous.ad
+            }
+            if (pendingLruEvictions.isNotEmpty()) {
+                pendingLruEvictions.forEach { evicted ->
+                    if (evicted !== ad && toDestroy.none { it === evicted }) {
+                        toDestroy += evicted
+                    }
+                }
+                pendingLruEvictions.clear()
+            }
+        }
+        toDestroy.forEach(onDestroy)
+    }
+
+    fun releaseOwner(slotKey: String, ownerToken: Any) {
+        if (slotKey.isBlank()) return
+        val now = clockMillis()
+        var expiredToDestroy: T? = null
+        synchronized(lock) {
+            val entry = map[slotKey] ?: return@synchronized
+            if (entry.boundOwnerToken === ownerToken) {
+                entry.boundOwnerToken = null
+                if (now - entry.cachedAtMs >= maxAgeMs) {
+                    map.remove(slotKey)
+                    expiredToDestroy = entry.ad
+                }
+            }
+        }
+        expiredToDestroy?.let(onDestroy)
+    }
+
+    fun clear() {
+        val toDestroy: List<T> = synchronized(lock) {
+            val list = ArrayList<T>(map.size + pendingLruEvictions.size)
+            map.values.forEach { list += it.ad }
+            list.addAll(pendingLruEvictions)
+            map.clear()
+            pendingLruEvictions.clear()
+            list
+        }
+        toDestroy.forEach(onDestroy)
+    }
+}
+
+/**
  * Application-scoped Native Ad Manager maintaining a 1-2 [NativeAd] preload queue/buffer
  * for smooth display in grids & pagers while keeping AdMob Show Rate healthy.
- *
- * Callers MUST still call `nativeAd.destroy()` inside Compose `DisposableEffect` when the
- * displayed ad item leaves composition or scrolls off-screen.
  */
 class NativeAdManager(
     appContext: Context,
@@ -253,22 +375,12 @@ class NativeAdManager(
         private const val MAX_CACHED_SLOTS = 12
     }
 
-    private data class CachedSlotAd(
-        val ad: NativeAd,
-        val cachedAtMs: Long,
-    )
-
     private val context = appContext.applicationContext
-    private val slotLock = Any()
-    private val slotCache = object : LinkedHashMap<String, CachedSlotAd>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSlotAd>?): Boolean {
-            if (size > MAX_CACHED_SLOTS && eldest != null) {
-                eldest.value.ad.destroy()
-                return true
-            }
-            return false
-        }
-    }
+    private val slotCache = NativeAdSlotCache<NativeAd>(
+        maxEntries = MAX_CACHED_SLOTS,
+        maxAgeMs = AdMobConstants.NATIVE_AD_MAX_AGE_MS,
+        onDestroy = { ad -> ad.destroy() },
+    )
 
     private val buffer = NativeAdBuffer<NativeAd>(
         bufferSize = bufferSize.coerceIn(1, 2),
@@ -285,34 +397,15 @@ class NativeAdManager(
 
     fun popAd(): NativeAd? = buffer.popAd()
 
-    fun getCachedSlotAd(slotKey: String): NativeAd? {
-        if (slotKey.isBlank()) return null
-        val now = System.currentTimeMillis()
-        var expiredAd: NativeAd? = null
-        val valid = synchronized(slotLock) {
-            val entry = slotCache[slotKey] ?: return@synchronized null
-            if (now - entry.cachedAtMs >= AdMobConstants.NATIVE_AD_MAX_AGE_MS) {
-                slotCache.remove(slotKey)
-                expiredAd = entry.ad
-                null
-            } else {
-                entry.ad
-            }
-        }
-        expiredAd?.destroy()
-        return valid
+    fun getCachedSlotAd(slotKey: String, ownerToken: Any? = null): NativeAd? =
+        slotCache.get(slotKey = slotKey, ownerToken = ownerToken)
+
+    fun putCachedSlotAd(slotKey: String, ad: NativeAd, ownerToken: Any? = null) {
+        slotCache.put(slotKey = slotKey, ad = ad, ownerToken = ownerToken)
     }
 
-    fun putCachedSlotAd(slotKey: String, ad: NativeAd) {
-        if (slotKey.isBlank()) return
-        var displaced: NativeAd? = null
-        synchronized(slotLock) {
-            val previous = slotCache.put(slotKey, CachedSlotAd(ad = ad, cachedAtMs = System.currentTimeMillis()))
-            if (previous != null && previous.ad !== ad) {
-                displaced = previous.ad
-            }
-        }
-        displaced?.destroy()
+    fun releaseSlotOwner(slotKey: String, ownerToken: Any) {
+        slotCache.releaseOwner(slotKey = slotKey, ownerToken = ownerToken)
     }
 
     fun requestAd(
@@ -321,12 +414,7 @@ class NativeAdManager(
     ): () -> Unit = buffer.requestAd(onLoaded = onLoaded, onFailed = onFailed)
 
     fun clearBuffer() {
-        val cachedToDestroy: List<NativeAd> = synchronized(slotLock) {
-            val list = slotCache.values.map { it.ad }
-            slotCache.clear()
-            list
-        }
-        cachedToDestroy.forEach { it.destroy() }
+        slotCache.clear()
         buffer.clear()
     }
 
