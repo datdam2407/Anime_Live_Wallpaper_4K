@@ -1,17 +1,7 @@
 package com.example.ui.screens
 
-import android.Manifest
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
-import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.app.ActivityCompat
-import androidx.core.app.NotificationManagerCompat
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,7 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.Wallpaper
@@ -55,13 +45,11 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,10 +61,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.local.UserSettings
 import com.example.ui.theme.CrimsonBlade
 import com.example.ui.theme.CyberCyan
@@ -91,6 +75,7 @@ import com.example.ui.theme.ObsidianVoid
 import com.kuroanimelivewallpapers.app.R
 
 private val EMAIL_REGEX = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
+private const val DMCA_CONTACT_EMAIL = "datdam2407@gmail.com"
 
 @Composable
 fun SettingsScreen(
@@ -99,8 +84,8 @@ fun SettingsScreen(
     onOpenSaved: () -> Unit = {},
     onWifiOnlyDownloadsChanged: (Boolean) -> Unit = {},
     onUseKuroDirectInstallerChanged: (Boolean) -> Unit = {},
-    onPushNotificationsChanged: (Boolean) -> Unit = {},
-    onPushNotificationPermissionDenied: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onPushNotificationsChanged: (Boolean) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onPushNotificationPermissionDenied: () -> Unit = {},
     onClearCache: () -> Unit = {},
     onSubmitWallpaperRequest: (email: String, content: String) -> Unit = { _, _ -> },
     showPrivacyOptionsButton: Boolean = false,
@@ -109,62 +94,10 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     var showRequestDialog by remember { mutableStateOf(false) }
+    var showDmcaDialog by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
     var lastHandledScrollTick by rememberSaveable { mutableIntStateOf(scrollToTopTick) }
-    var hasRequestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
-    val latestPushEnabled by rememberUpdatedState(settings.pushNotificationsEnabled)
-    val latestOnPushChanged by rememberUpdatedState(onPushNotificationsChanged)
-
-    fun areSystemNotificationsAllowed(): Boolean {
-        val managerEnabled = runCatching {
-            NotificationManagerCompat.from(context).areNotificationsEnabled()
-        }.getOrDefault(true)
-        if (!managerEnabled) return false
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
-    }
-
-    fun openAppNotificationSettings() {
-        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { context.startActivity(intent) }
-    }
-
-    DisposableEffect(lifecycleOwner, context) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                if (latestPushEnabled && !areSystemNotificationsAllowed()) {
-                    latestOnPushChanged(false)
-                }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        hasRequestedNotificationPermission = true
-        if (granted && areSystemNotificationsAllowed()) {
-            onPushNotificationsChanged(true)
-        } else {
-            onPushNotificationsChanged(false)
-            onPushNotificationPermissionDenied()
-        }
-    }
 
     LaunchedEffect(scrollToTopTick) {
         if (scrollToTopTick != lastHandledScrollTick) {
@@ -181,6 +114,66 @@ fun SettingsScreen(
             onSubmit = { email, content ->
                 showRequestDialog = false
                 onSubmitWallpaperRequest(email, content)
+            },
+        )
+    }
+
+    if (showDmcaDialog) {
+        AlertDialog(
+            onDismissRequest = { showDmcaDialog = false },
+            containerColor = ObsidianSurface,
+            titleContentColor = InkWhite,
+            textContentColor = InkMuted,
+            modifier = Modifier.testTag("dmca_copyright_dialog"),
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Gavel,
+                        contentDescription = null,
+                        tint = ElectricViolet,
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Copyright & DMCA",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = InkWhite,
+                    )
+                }
+            },
+            text = {
+                Text(
+                    text = "All fan artworks and live loops remain the intellectual property of their respective creators. " +
+                        "If you are a copyright holder and would like proper artist credit added or content removed, " +
+                        "please send a DMCA/attribution notice to $DMCA_CONTACT_EMAIL and we will process it promptly.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = InkMuted,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDmcaDialog = false
+                        val mailto = Uri.parse(
+                            "mailto:${Uri.encode(DMCA_CONTACT_EMAIL)}?subject=${Uri.encode("DMCA / Copyright Takedown Request")}",
+                        )
+                        val intent = Intent(Intent.ACTION_SENDTO, mailto).apply {
+                            putExtra(Intent.EXTRA_EMAIL, arrayOf(DMCA_CONTACT_EMAIL))
+                            putExtra(Intent.EXTRA_SUBJECT, "DMCA / Copyright Takedown Request")
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        runCatching { context.startActivity(intent) }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonBlade),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("dmca_send_email_button"),
+                ) {
+                    Text("Send DMCA Email", color = InkWhite)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDmcaDialog = false }) {
+                    Text("Close", color = InkMuted)
+                }
             },
         )
     }
@@ -303,57 +296,7 @@ fun SettingsScreen(
                 testTag = "settings_direct_installer_switch",
             )
 
-            // 4. Notifications group: Push-notifications Switch (Android 13+ runtime POST_NOTIFICATIONS)
-            SettingsSwitchGroupCard(
-                sectionTitle = stringResource(id = R.string.settings_notifications_section),
-                icon = Icons.Rounded.NotificationsActive,
-                iconTint = ElectricViolet,
-                title = stringResource(id = R.string.settings_push_notifications_title),
-                subtitle = stringResource(id = R.string.settings_push_notifications_subtitle),
-                checked = settings.pushNotificationsEnabled && areSystemNotificationsAllowed(),
-                onCheckedChange = { enable ->
-                    if (!enable) {
-                        onPushNotificationsChanged(false)
-                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        val granted = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.POST_NOTIFICATIONS,
-                        ) == PackageManager.PERMISSION_GRANTED
-                        val managerEnabled = runCatching {
-                            NotificationManagerCompat.from(context).areNotificationsEnabled()
-                        }.getOrDefault(true)
-                        if (granted && managerEnabled) {
-                            onPushNotificationsChanged(true)
-                        } else if (granted && !managerEnabled) {
-                            openAppNotificationSettings()
-                        } else {
-                            val activity = context.findSettingsActivity()
-                            val shouldShowRationale = activity != null &&
-                                ActivityCompat.shouldShowRequestPermissionRationale(
-                                    activity,
-                                    Manifest.permission.POST_NOTIFICATIONS,
-                                )
-                            if (hasRequestedNotificationPermission && !shouldShowRationale) {
-                                openAppNotificationSettings()
-                            } else {
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                        }
-                    } else {
-                        val managerEnabled = runCatching {
-                            NotificationManagerCompat.from(context).areNotificationsEnabled()
-                        }.getOrDefault(true)
-                        if (managerEnabled) {
-                            onPushNotificationsChanged(true)
-                        } else {
-                            openAppNotificationSettings()
-                        }
-                    }
-                },
-                testTag = "settings_push_notifications_switch",
-            )
-
-            // 5. Storage, Community & Privacy Card (Clear Cache, Request Wallpapers, Ad Privacy)
+            // 4. Storage, Community & Copyright Card (Clear Cache, Request Wallpapers, DMCA Notice)
             Surface(
                 color = ObsidianSurfaceElevated,
                 shape = RoundedCornerShape(20.dp),
@@ -463,6 +406,49 @@ fun SettingsScreen(
                         )
                     }
 
+                    HorizontalDivider(color = HairlineBorder)
+
+                    // Copyright & DMCA Takedown Contact row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .clickable { showDmcaDialog = true }
+                            .padding(vertical = 8.dp)
+                            .testTag("settings_dmca_copyright_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Gavel,
+                                contentDescription = null,
+                                tint = ElectricViolet,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "Copyright & DMCA",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = InkWhite,
+                                )
+                                Text(
+                                    text = "Artist attribution & copyright removal requests",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = InkMuted,
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "Copyright and DMCA policy",
+                            tint = InkMuted,
+                        )
+                    }
                 }
             }
 
@@ -716,10 +702,4 @@ private fun RequestWallpapersDialog(
             }
         },
     )
-}
-
-private tailrec fun Context.findSettingsActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findSettingsActivity()
-    else -> null
 }

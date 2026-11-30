@@ -249,7 +249,26 @@ class NativeAdManager(
     val adUnitId: String = BuildConfig.ADMOB_NATIVE_AD_UNIT_ID,
     val bufferSize: Int = AdMobConstants.NATIVE_AD_BUFFER_SIZE,
 ) {
+    companion object {
+        private const val MAX_CACHED_SLOTS = 12
+    }
+
+    private data class CachedSlotAd(
+        val ad: NativeAd,
+        val cachedAtMs: Long,
+    )
+
     private val context = appContext.applicationContext
+    private val slotLock = Any()
+    private val slotCache = object : LinkedHashMap<String, CachedSlotAd>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSlotAd>?): Boolean {
+            if (size > MAX_CACHED_SLOTS && eldest != null) {
+                eldest.value.ad.destroy()
+                return true
+            }
+            return false
+        }
+    }
 
     private val buffer = NativeAdBuffer<NativeAd>(
         bufferSize = bufferSize.coerceIn(1, 2),
@@ -266,12 +285,48 @@ class NativeAdManager(
 
     fun popAd(): NativeAd? = buffer.popAd()
 
+    fun getCachedSlotAd(slotKey: String): NativeAd? {
+        if (slotKey.isBlank()) return null
+        val now = System.currentTimeMillis()
+        var expiredAd: NativeAd? = null
+        val valid = synchronized(slotLock) {
+            val entry = slotCache[slotKey] ?: return@synchronized null
+            if (now - entry.cachedAtMs >= AdMobConstants.NATIVE_AD_MAX_AGE_MS) {
+                slotCache.remove(slotKey)
+                expiredAd = entry.ad
+                null
+            } else {
+                entry.ad
+            }
+        }
+        expiredAd?.destroy()
+        return valid
+    }
+
+    fun putCachedSlotAd(slotKey: String, ad: NativeAd) {
+        if (slotKey.isBlank()) return
+        var displaced: NativeAd? = null
+        synchronized(slotLock) {
+            val previous = slotCache.put(slotKey, CachedSlotAd(ad = ad, cachedAtMs = System.currentTimeMillis()))
+            if (previous != null && previous.ad !== ad) {
+                displaced = previous.ad
+            }
+        }
+        displaced?.destroy()
+    }
+
     fun requestAd(
         onLoaded: (NativeAd) -> Unit,
         onFailed: () -> Unit,
     ): () -> Unit = buffer.requestAd(onLoaded = onLoaded, onFailed = onFailed)
 
     fun clearBuffer() {
+        val cachedToDestroy: List<NativeAd> = synchronized(slotLock) {
+            val list = slotCache.values.map { it.ad }
+            slotCache.clear()
+            list
+        }
+        cachedToDestroy.forEach { it.destroy() }
         buffer.clear()
     }
 

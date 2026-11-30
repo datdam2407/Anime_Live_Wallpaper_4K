@@ -443,7 +443,7 @@ object LiveWallpaperStaticFallback {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(videoFile.absolutePath)
-            val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            val unscaledOrScaled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 retriever.getScaledFrameAtTime(
                     0L,
                     MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
@@ -452,8 +452,29 @@ object LiveWallpaperStaticFallback {
                 ) ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             } else {
                 retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } ?: return null
+
+            val raw = if (unscaledOrScaled.width > maxW || unscaledOrScaled.height > maxH) {
+                val scale = minOf(
+                    maxW.toFloat() / unscaledOrScaled.width.coerceAtLeast(1).toFloat(),
+                    maxH.toFloat() / unscaledOrScaled.height.coerceAtLeast(1).toFloat(),
+                ).coerceAtMost(1f)
+                val targetW = (unscaledOrScaled.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (unscaledOrScaled.height * scale).toInt().coerceAtLeast(1)
+                val scaled = runCatching {
+                    Bitmap.createScaledBitmap(unscaledOrScaled, targetW, targetH, true)
+                }.getOrNull()
+                if (scaled != null && scaled !== unscaledOrScaled) {
+                    unscaledOrScaled.recycle()
+                    scaled
+                } else {
+                    unscaledOrScaled
+                }
+            } else {
+                unscaledOrScaled
             }
-            if (raw != null && isLowRam && raw.config != Bitmap.Config.RGB_565) {
+
+            if (isLowRam && raw.config != Bitmap.Config.RGB_565) {
                 val compact = raw.copy(Bitmap.Config.RGB_565, false)
                 if (compact != null) {
                     raw.recycle()

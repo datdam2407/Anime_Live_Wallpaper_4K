@@ -15,7 +15,6 @@ import com.example.domain.model.LiveSearchSuggestion
 import com.example.domain.model.LiveTagChip
 import com.example.domain.model.SearchSuggestionType
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +28,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okio.buffer
+import okio.sink
+import okio.source
 import java.io.File
 import java.text.Normalizer
 import java.util.concurrent.ConcurrentHashMap
@@ -137,9 +139,7 @@ class LiveWallpaperRepository(
         const val DEFAULT_FALLBACK_HEAD_START_MS = 800L
 
         private val catalogMoshi: Moshi by lazy {
-            Moshi.Builder()
-                .addLast(KotlinJsonAdapterFactory())
-                .build()
+            Moshi.Builder().build()
         }
         private val catalogJsonAdapter by lazy {
             catalogMoshi.adapter(LiveCatalogResponse::class.java)
@@ -213,8 +213,9 @@ class LiveWallpaperRepository(
         }
         if (!cacheFile.exists() || cacheFile.length() <= 0L) return@withContext false
         val parsedItems = runCatching {
-            val rawJson = cacheFile.readText(Charsets.UTF_8)
-            val parsed = catalogJsonAdapter.fromJson(rawJson)
+            val parsed = cacheFile.source().buffer().use { source ->
+                catalogJsonAdapter.fromJson(source)
+            }
             sanitizeCatalogItems(parsed?.wallpapers.orEmpty())
         }.getOrElse { err ->
             runCatching { Log.w(DEBUG_TAG, "Failed to hydrate live catalog disk cache: ${err.message}") }
@@ -233,7 +234,7 @@ class LiveWallpaperRepository(
     private fun sanitizeCatalogItems(rawList: List<LiveWallpaperItem>): List<LiveWallpaperItem> {
         return rawList.filter { item ->
             !item.id.isNullOrBlank() &&
-                (!item.thumbUrl.isNullOrBlank() || !item.previewUrl.isNullOrBlank()) &&
+                !item.thumbUrl.isNullOrBlank() &&
                 !item.fullUrl.isNullOrBlank()
         }
     }
@@ -265,11 +266,14 @@ class LiveWallpaperRepository(
         val targetFile = catalogCacheFile ?: return
         runCatching {
             targetFile.parentFile?.mkdirs()
-            val serialized = catalogJsonAdapter.toJson(response)
             val tempFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
-            tempFile.writeText(serialized, Charsets.UTF_8)
+            tempFile.sink().buffer().use { sink ->
+                catalogJsonAdapter.toJson(sink, response)
+            }
             if (!tempFile.renameTo(targetFile)) {
-                targetFile.writeText(serialized, Charsets.UTF_8)
+                targetFile.sink().buffer().use { sink ->
+                    catalogJsonAdapter.toJson(sink, response)
+                }
                 tempFile.delete()
             }
         }.onFailure { err ->

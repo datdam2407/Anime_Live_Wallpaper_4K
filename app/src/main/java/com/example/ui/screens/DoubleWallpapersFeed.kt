@@ -280,6 +280,7 @@ fun DoubleWallpapersFeed(
                         DoubleWallpaperShowcaseCard(
                             item = item,
                             isCentered = isCentered,
+                            isActivePage = isActivePage,
                             clockTime = clockSnapshot.first,
                             clockDate = clockSnapshot.second,
                             onClick = { onItemClick(item) },
@@ -352,6 +353,7 @@ private fun DoubleFilterBar(
 private fun DoubleWallpaperShowcaseCard(
     item: DoubleWallpaperItem,
     isCentered: Boolean,
+    isActivePage: Boolean,
     clockTime: String,
     clockDate: String,
     onClick: () -> Unit,
@@ -359,10 +361,9 @@ private fun DoubleWallpaperShowcaseCard(
     val context = LocalContext.current
     var isHomeScreen by remember(item.id) { mutableStateOf(false) }
 
-    // Only cycle Lockscreen <-> Homescreen on the single card closest to viewport center.
-    // When scrolled away (!isCentered), keep the current state to avoid triggering redundant animations while scrolling.
-    LaunchedEffect(isCentered, item.id) {
-        if (!isCentered) return@LaunchedEffect
+    // Only cycle Lockscreen <-> Homescreen on the single card closest to viewport center when tab is active.
+    LaunchedEffect(isCentered, isActivePage, item.id) {
+        if (!isCentered || !isActivePage) return@LaunchedEffect
         while (true) {
             delay(DOUBLE_CYCLE_INTERVAL_MS)
             isHomeScreen = !isHomeScreen

@@ -7,6 +7,7 @@ import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.os.Build
+import android.util.LruCache
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import java.io.File
@@ -60,25 +61,12 @@ data class DeviceHardwareProfile(
             } else {
                 ""
             }
-            val combinedHw = buildString {
-                append(Build.HARDWARE.orEmpty()).append(' ')
-                append(Build.BOARD.orEmpty()).append(' ')
-                append(socManufacturer).append(' ')
-                append(socModel)
-            }.lowercase()
-
-            val highRiskSoc = combinedHw.contains("mt") ||
-                combinedHw.contains("mediatek") ||
-                combinedHw.contains("unisoc") ||
-                combinedHw.contains("spreadtrum") ||
-                combinedHw.contains("ums") ||
-                combinedHw.contains("sp9") ||
-                combinedHw.contains("sc9") ||
-                combinedHw.contains("allwinner") ||
-                combinedHw.contains("sun") ||
-                combinedHw.contains("rockchip") ||
-                combinedHw.contains("rk3") ||
-                combinedHw.contains("powervr")
+            val highRiskSoc = isHighRiskDecoderHardware(
+                hardware = Build.HARDWARE.orEmpty(),
+                board = Build.BOARD.orEmpty(),
+                socManufacturer = socManufacturer,
+                socModel = socModel,
+            )
 
             val abis = Build.SUPPORTED_64_BIT_ABIS
             val is32BitOnly = abis == null || abis.isEmpty()
@@ -91,6 +79,46 @@ data class DeviceHardwareProfile(
                 isHighRiskDecoderSoc = highRiskSoc,
                 is32BitOnlyAbi = is32BitOnly,
             )
+        }
+
+        private val MTK_MODEL_TOKEN_REGEX = Regex("\\bmt\\d{4}[a-z0-9]*\\b")
+        private val ALLWINNER_SUNXI_REGEX = Regex("\\bsun\\d+i\\b")
+        private val UNISOC_CHIP_REGEX = Regex("\\b(ums\\d+|sp9\\d+|sc9\\d+|t6\\d{2}|t7\\d{2})\\b")
+        private val ROCKCHIP_CHIP_REGEX = Regex("\\brk3\\d{3}[a-z0-9]*\\b")
+        private val HIGH_RISK_SOC_VENDORS = setOf(
+            "mediatek",
+            "unisoc",
+            "spreadtrum",
+            "allwinner",
+            "rockchip",
+        )
+
+        internal fun isHighRiskDecoderHardware(
+            hardware: String,
+            board: String,
+            socManufacturer: String,
+            socModel: String,
+        ): Boolean {
+            val vendorLower = socManufacturer.trim().lowercase()
+            if (vendorLower in HIGH_RISK_SOC_VENDORS) return true
+
+            val combinedHw = buildString {
+                append(hardware).append(' ')
+                append(board).append(' ')
+                append(socManufacturer).append(' ')
+                append(socModel)
+            }.lowercase()
+
+            return combinedHw.contains("mediatek") ||
+                combinedHw.contains("unisoc") ||
+                combinedHw.contains("spreadtrum") ||
+                combinedHw.contains("allwinner") ||
+                combinedHw.contains("rockchip") ||
+                combinedHw.contains("powervr") ||
+                MTK_MODEL_TOKEN_REGEX.containsMatchIn(combinedHw) ||
+                ALLWINNER_SUNXI_REGEX.containsMatchIn(combinedHw) ||
+                UNISOC_CHIP_REGEX.containsMatchIn(combinedHw) ||
+                ROCKCHIP_CHIP_REGEX.containsMatchIn(combinedHw)
         }
     }
 }
@@ -170,6 +198,8 @@ object VideoCompatibilityInspector {
         "pdin",
     )
 
+    private val reportCache = LruCache<String, VideoCompatibilityReport>(16)
+
     /**
      * Ensures [file] exists, is non-empty, is NOT stored inside OS-purgeable `cacheDir` or
      * `externalCacheDir`, and is not a captive-portal HTML/XML/JSON error page.
@@ -236,6 +266,10 @@ object VideoCompatibilityInspector {
      */
     fun inspectVideoFile(file: File): VideoCompatibilityReport? {
         if (!file.exists() || file.length() <= 0L) return null
+        val cacheKey = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+        synchronized(reportCache) {
+            reportCache.get(cacheKey)?.let { return it }
+        }
         val extractor = MediaExtractor()
         return try {
             extractor.setDataSource(file.absolutePath)
@@ -275,7 +309,11 @@ object VideoCompatibilityInspector {
                 isTenBitOrHdr = isHdrTransfer || isTenBitProfile,
                 hasHardwareDecoderSupport = hwSupported,
                 hasAnyDecoderSupport = anySupported,
-            )
+            ).also { report ->
+                synchronized(reportCache) {
+                    reportCache.put(cacheKey, report)
+                }
+            }
         } catch (_: Throwable) {
             null
         } finally {
@@ -300,10 +338,13 @@ object VideoCompatibilityInspector {
                 val caps = runCatching { info.getCapabilitiesForType(supportedType) }.getOrNull()
                     ?: continue
                 val videoCaps = caps.videoCapabilities ?: continue
-                val sizeOk = videoCaps.areSizeAndRateSupported(width, height, fps.toDouble()) ||
-                    videoCaps.areSizeAndRateSupported(height, width, fps.toDouble()) ||
+                val sizeOk = if (fps > 0) {
+                    videoCaps.areSizeAndRateSupported(width, height, fps.toDouble()) ||
+                        videoCaps.areSizeAndRateSupported(height, width, fps.toDouble())
+                } else {
                     videoCaps.isSizeSupported(width, height) ||
-                    videoCaps.isSizeSupported(height, width)
+                        videoCaps.isSizeSupported(height, width)
+                }
                 if (sizeOk) {
                     anySupported = true
                     if (!isSoftwareCodecName(info.name, info)) {

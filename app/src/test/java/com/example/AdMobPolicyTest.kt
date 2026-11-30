@@ -335,4 +335,77 @@ class AdMobPolicyTest {
         assertEquals(1, fallbackCount)
         assertEquals(0, dismissedWithoutRewardCount)
     }
+
+    @Test
+    fun `fullscreen ad gate blocks interstitial within 75s after rewarded ad and allows after gap`() {
+        var fakeElapsedMs = 50_000L
+        var fakeEpochMs = 1_700_000_000_000L
+        val gate = com.example.ads.FullScreenAdGate(
+            appContext = null,
+            minGapMillis = AdMobConstants.FULL_SCREEN_AD_MIN_GAP_MS,
+            elapsedClockMillis = { fakeElapsedMs },
+            wallClockMillis = { fakeEpochMs },
+        )
+        val interstitialManager = InterstitialAdManager(
+            appContext = null,
+            cooldownMillis = AdMobConstants.INTERSTITIAL_COOLDOWN_MS,
+            clockMillis = { fakeElapsedMs },
+            fullScreenAdGate = gate,
+        )
+
+        assertTrue(interstitialManager.canShowAd())
+
+        // Simulate a Rewarded Ad closing at T = 50s
+        gate.recordFullScreenAdShown(nowElapsedMs = fakeElapsedMs, nowEpochMs = fakeEpochMs)
+        assertFalse(interstitialManager.canShowAd())
+        assertEquals(75L, interstitialManager.remainingCooldownSeconds())
+
+        // 74.999s later -> still blocked by cross-format gate
+        fakeElapsedMs += 74_999L
+        fakeEpochMs += 74_999L
+        assertFalse(interstitialManager.canShowAd())
+        assertEquals(1L, interstitialManager.remainingCooldownSeconds())
+
+        // At 75.000s -> allowed again
+        fakeElapsedMs += 1L
+        fakeEpochMs += 1L
+        assertTrue(interstitialManager.canShowAd())
+        assertEquals(0L, interstitialManager.remainingCooldownSeconds())
+    }
+
+    @Test
+    fun `soc hardware detector does not misclassify Samsung devices as Allwinner sunxi`() {
+        assertFalse(
+            com.example.service.DeviceHardwareProfile.isHighRiskDecoderHardware(
+                hardware = "exynos2100",
+                board = "universal2100",
+                socManufacturer = "Samsung",
+                socModel = "S5E9840",
+            ),
+        )
+        assertFalse(
+            com.example.service.DeviceHardwareProfile.isHighRiskDecoderHardware(
+                hardware = "qcom",
+                board = "kalama",
+                socManufacturer = "QTI",
+                socModel = "SM8550",
+            ),
+        )
+        assertTrue(
+            com.example.service.DeviceHardwareProfile.isHighRiskDecoderHardware(
+                hardware = "mt6768",
+                board = "k68v1_64",
+                socManufacturer = "Mediatek",
+                socModel = "MT6768V/CA",
+            ),
+        )
+        assertTrue(
+            com.example.service.DeviceHardwareProfile.isHighRiskDecoderHardware(
+                hardware = "sun50iw1",
+                board = "tulip",
+                socManufacturer = "Allwinner",
+                socModel = "A64",
+            ),
+        )
+    }
 }

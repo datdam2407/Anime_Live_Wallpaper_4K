@@ -6,14 +6,10 @@ import android.net.NetworkCapabilities
 import android.util.Log
 import com.kuroanimelivewallpapers.app.BuildConfig
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.Cache
 import okhttp3.CacheControl
-import okhttp3.ConnectionPool
-import okhttp3.ConnectionSpec
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
@@ -24,25 +20,26 @@ import java.util.concurrent.TimeUnit
 /**
  * Provides Disk-Cached OkHttpClients and Retrofit services with Offline Fallback:
  * - jsDelivr Live Catalog: 2-hour online cache, 7-day offline stale fallback.
- * - Wallhaven API: 6-hour online disk cache, 7-day offline stale fallback (protects 45 req/min limit).
+ * - CDN Catalog HTTP Cache: 20 MB disk cache enabling ETag / If-None-Match 304 conditional requests.
  */
 object NetworkClient {
     private const val TAG = "LIVE_DEBUG"
     private const val JSDELIVR_BASE_URL = "https://cdn.jsdelivr.net/"
     private const val DISK_CACHE_SIZE_BYTES = 30L * 1024L * 1024L // 30 MB
+    private const val CATALOG_HTTP_CACHE_BYTES = 20L * 1024L * 1024L // 20 MB
     private val APP_USER_AGENT =
         "android:com.kuroanimelivewallpapers.app:v${BuildConfig.VERSION_NAME} (by /u/kurowall_engine)"
 
     private val moshi: Moshi by lazy {
-        Moshi.Builder()
-            .addLast(KotlinJsonAdapterFactory())
-            .build()
+        Moshi.Builder().build()
     }
 
+    @Volatile
+    private var cachedCatalogHttpClient: OkHttpClient? = null
+
     /**
-     * Single shared HTTP/2 + ConnectionPool OkHttpClient reused across all 5 CDN catalog
-     * repositories (Static, Live, Double, Matching, 3D Spatial) to share TLS sessions and
-     * multiplexed HTTP/2 streams to cdn.jsdelivr.net & raw.githubusercontent.com.
+     * Single shared HTTP/2 + ConnectionPool OkHttpClient derived from [NetworkModule.rootOkHttpClient]
+     * and reused across all CDN catalog repositories (Static, Live, Double, Matching, 3D Spatial, Rating).
      */
     val sharedCatalogOkHttpClient: OkHttpClient by lazy {
         val headerInterceptor = Interceptor { chain ->
@@ -52,17 +49,30 @@ object NetworkClient {
                 .build()
             chain.proceed(request)
         }
-        OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .dns(NetworkModule.Ipv4PreferredDns)
-            .connectionSpecs(NetworkModule.tlsConnectionSpecs)
-            .retryOnConnectionFailure(true)
+        NetworkModule.rootOkHttpClient.newBuilder()
             .connectTimeout(5L, TimeUnit.SECONDS)
             .readTimeout(15L, TimeUnit.SECONDS)
             .writeTimeout(10L, TimeUnit.SECONDS)
             .addInterceptor(headerInterceptor)
             .build()
+    }
+
+    /**
+     * Returns a singleton HTTP-cached catalog [OkHttpClient] backed by `cacheDir/http_catalog_cache` (20 MB)
+     * so jsDelivr `ETag` / `If-None-Match` conditional requests return lightweight `304 Not Modified`.
+     */
+    fun getCatalogOkHttpClient(context: Context): OkHttpClient {
+        cachedCatalogHttpClient?.let { return it }
+        return synchronized(this) {
+            cachedCatalogHttpClient ?: run {
+                val appContext = context.applicationContext
+                val httpCache = Cache(File(appContext.cacheDir, "http_catalog_cache"), CATALOG_HTTP_CACHE_BYTES)
+                sharedCatalogOkHttpClient.newBuilder()
+                    .cache(httpCache)
+                    .build()
+                    .also { cachedCatalogHttpClient = it }
+            }
+        }
     }
 
     /**

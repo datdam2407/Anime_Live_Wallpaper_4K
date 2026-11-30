@@ -1105,7 +1105,12 @@ class StaticCatalogRepository(
         }
 
         val succeeded = try {
-            fetchWallpapersJson(forceRefresh = forceNetwork && !silentRevalidate)
+            val useForcedNetwork = forceNetwork && !silentRevalidate
+            if (api == null && localCache is FileWallpaperLocalCache) {
+                streamFetchWallpapersToDiskCache(forceNetwork = useForcedNetwork)
+            } else {
+                fetchWallpapersJson(forceRefresh = useForcedNetwork)
+            }
             true
         } catch (e: CancellationException) {
             throw e
@@ -1133,6 +1138,64 @@ class StaticCatalogRepository(
             )
         }
         true
+    }
+
+    private suspend fun streamFetchWallpapersToDiskCache(forceNetwork: Boolean) = withContext(Dispatchers.IO) {
+        val fileCache = localCache as FileWallpaperLocalCache
+        val saved = try {
+            executeStreamToCache(url = CDN_URL, forceNetwork = forceNetwork, fileCache = fileCache)
+        } catch (cdnErr: CancellationException) {
+            throw cdnErr
+        } catch (cdnErr: Exception) {
+            runCatching {
+                Log.w(TAG, "jsDelivr CDN stream failed (${cdnErr.message}), failing over to GitHub Raw")
+            }
+            val fallback = if (forceNetwork) "$FALLBACK_URL?t=${clock()}" else FALLBACK_URL
+            executeStreamToCache(url = fallback, forceNetwork = forceNetwork, fileCache = fileCache)
+        }
+        if (!saved) {
+            throw IOException("Failed streaming static catalog JSON to disk cache")
+        }
+        val payload = withContext(Dispatchers.Default) {
+            fileCache.openBufferedSource()?.use { source ->
+                parseValidatedResponse(source)
+            }
+        } ?: throw IOException("Streamed static wallpaper JSON contained 0 valid wallpaper items.")
+
+        val now = clock()
+        lastFetchedAtMs = now
+        diskLastModifiedAtMs = now
+        publishCatalog(
+            parsed = payload.items,
+            responsePopularSeries = payload.popularSeries,
+            responsePopularTags = payload.popularTags,
+        )
+    }
+
+    private suspend fun executeStreamToCache(
+        url: String,
+        forceNetwork: Boolean,
+        fileCache: FileWallpaperLocalCache,
+    ): Boolean {
+        val requestBuilder = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json, text/plain, */*")
+            .header("User-Agent", NetworkModule.MEDIA_USER_AGENT)
+        if (forceNetwork) {
+            requestBuilder.cacheControl(CacheControl.FORCE_NETWORK)
+        }
+        val response = okHttpClient.newCall(requestBuilder.build()).execute()
+        return response.use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("HTTP Error: ${resp.code}")
+            }
+            val source = resp.body?.source() ?: throw IOException("Empty response body")
+            val ok = fileCache.saveFromSource(source)
+            if (!ok) {
+                throw IOException("Response body is not valid JSON")
+            }
+            true
+        }
     }
 
     private suspend fun fetchViaRetrofitCdnThenRaw(): StaticCatalogResponse? {
@@ -1306,23 +1369,24 @@ class StaticCatalogRepository(
                 responsePopularTags = responsePopularTags,
             )
 
-            // Backfill HSV colorMask in background for O(1) color search without delaying Page 1.
-            val maskById = HashMap<String, Int>(parsed.size)
+            // Backfill HSV colorMask in background for O(1) color search without delaying Page 1,
+            // sharing exact AppWallpaper instances between memoryItems and dailyInterleavedItems.
+            val updatedById = HashMap<String, AppWallpaper>(parsed.size)
             val withColorMasks = parsed.map { wp ->
                 val computedMask = if (wp.colorMask != 0) {
                     wp.colorMask
                 } else {
                     ColorBucketMask.fromHexAndTone(wp.dominantColor, wp.tone)
                 }
-                maskById[wp.id] = computedMask
-                if (computedMask != wp.colorMask) wp.copy(colorMask = computedMask) else wp
+                val updated = if (computedMask != wp.colorMask) wp.copy(colorMask = computedMask) else wp
+                updatedById[wp.id] = updated
+                updated
             }
             if (memoryItems === parsed) {
                 memoryItems = withColorMasks
                 if (dailyInterleavedItems === interleaved) {
                     dailyInterleavedItems = interleaved.map { wp ->
-                        val computedMask = maskById[wp.id] ?: 0
-                        if (computedMask != wp.colorMask) wp.copy(colorMask = computedMask) else wp
+                        updatedById[wp.id] ?: wp
                     }
                 }
             }

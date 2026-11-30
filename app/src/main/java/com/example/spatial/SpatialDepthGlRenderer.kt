@@ -420,11 +420,8 @@ class SpatialDepthGlRenderer(
                 glProgram.uploadTextures(color, depth)
             }
         }
-        val elapsedSec = (System.nanoTime() - startTimeNs) / 1_000_000_000.0
-        val breathingX = (kotlin.math.sin(elapsedSec * 1.15) * SpatialDepthGlProgram.AUTO_BREATHING_AMPLITUDE).toFloat()
-        val breathingY = (kotlin.math.cos(elapsedSec * 0.85) * SpatialDepthGlProgram.AUTO_BREATHING_AMPLITUDE * 0.78).toFloat()
-        val finalTiltX = (tiltX + breathingX).coerceIn(-1f, 1f)
-        val finalTiltY = (tiltY + breathingY).coerceIn(-1f, 1f)
+        val finalTiltX = tiltX.coerceIn(-1f, 1f)
+        val finalTiltY = tiltY.coerceIn(-1f, 1f)
         glProgram.drawFrame(tiltX = finalTiltX, tiltY = finalTiltY)
     }
 }

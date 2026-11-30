@@ -22,6 +22,8 @@ import android.provider.MediaStore
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
+import coil.annotation.ExperimentalCoilApi
+import coil.imageLoader
 import com.example.core.util.UserFacingErrorMapper
 import com.example.data.remote.NetworkModule
 import com.example.domain.model.WallpaperScaleMode
@@ -653,6 +655,7 @@ class BitmapCropper(
         )
     }
 
+    @OptIn(ExperimentalCoilApi::class)
     private fun downloadToCache(
         url: String,
         onDownloadPercent: (Int) -> Unit,
@@ -661,6 +664,25 @@ class BitmapCropper(
         if (targetFile.exists() && targetFile.length() > MIN_VALID_IMAGE_BYTES) {
             targetFile.setLastModified(System.currentTimeMillis())
             onDownloadPercent(100)
+            return targetFile
+        }
+
+        // Fast-path: reuse Coil's diskCache snapshot if DetailPreviewScreen / SetupScreen already fetched this URL
+        val reusedFromCoil = runCatching {
+            context.imageLoader.diskCache?.openSnapshot(url)?.use { snapshot ->
+                val cachedFile = snapshot.data.toFile()
+                if (cachedFile.exists() && cachedFile.length() > MIN_VALID_IMAGE_BYTES) {
+                    cachedFile.copyTo(targetFile, overwrite = true)
+                    targetFile.setLastModified(System.currentTimeMillis())
+                    true
+                } else {
+                    false
+                }
+            } ?: false
+        }.getOrDefault(false)
+        if (reusedFromCoil) {
+            onDownloadPercent(100)
+            pruneApplyCacheDir(keepFile = targetFile)
             return targetFile
         }
 

@@ -66,7 +66,14 @@ class WebpImageDecoder(
         val bitmap = runCatching {
             val imageSource = ImageDecoder.createSource(file)
             ImageDecoder.decodeBitmap(imageSource) { decoder, info, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.allocator = if (options.config == Bitmap.Config.HARDWARE) {
+                    ImageDecoder.ALLOCATOR_DEFAULT
+                } else {
+                    ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+                if (options.allowRgb565) {
+                    decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_LOW_RAM
+                }
                 decoder.isMutableRequired = false
 
                 val srcW = info.size.width

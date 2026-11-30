@@ -264,7 +264,7 @@ tailrec fun Context.findActivity(): Activity? = when (this) {
 @Composable
 fun AdaptiveBannerAd(
     adUnitId: String = BuildConfig.ADMOB_BANNER_AD_UNIT_ID,
-    topSafeMargin: Dp = 10.dp,
+    topSafeMargin: Dp = 24.dp,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -274,10 +274,10 @@ fun AdaptiveBannerAd(
     val consentManager = remember(context) {
         (context.applicationContext as? KuroWallApplication)?.container?.consentManager
     }
-    val canRequestAds = if (isPreview || consentManager == null) {
+    val canRequestAds = if (isPreview) {
         true
     } else {
-        consentManager.canRequestAds.collectAsStateWithLifecycle().value
+        consentManager?.canRequestAds?.collectAsStateWithLifecycle()?.value ?: false
     }
 
     var isAdFailed by remember(adUnitId) { mutableStateOf(false) }
@@ -299,7 +299,7 @@ fun AdaptiveBannerAd(
         }
     }
 
-    if (isAdFailed || (!isPreview && !canRequestAds)) return
+    if (!isPreview && !canRequestAds) return
 
     BoxWithConstraints(
         modifier = modifier
@@ -319,12 +319,24 @@ fun AdaptiveBannerAd(
 
         Column(modifier = Modifier.fillMaxWidth()) {
             if (topSafeMargin > 0.dp) {
-                Spacer(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(topSafeMargin)
-                        .background(ObsidianVoid),
-                )
+                        .background(ObsidianVoid)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.BottomStart,
+                ) {
+                    Text(
+                        text = stringResource(id = R.string.ad_badge_label),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = InkMuted.copy(alpha = 0.72f),
+                        modifier = Modifier.padding(bottom = 2.dp),
+                    )
+                }
             }
             HorizontalDivider(thickness = 1.dp, color = HairlineBorder)
             Box(
@@ -360,8 +372,10 @@ fun AdaptiveBannerAd(
                         }
                     }
 
-                    LaunchedEffect(adView) {
-                        adView.loadAd(AdRequest.Builder().build())
+                    LaunchedEffect(adView, isAdFailed) {
+                        if (!isAdFailed) {
+                            adView.loadAd(AdRequest.Builder().build())
+                        }
                     }
 
                     DisposableEffect(lifecycleOwner, adView) {
@@ -379,20 +393,22 @@ fun AdaptiveBannerAd(
                         }
                     }
 
-                    if (!isAdLoaded) {
+                    if (!isAdLoaded || isAdFailed) {
                         Text(
-                            text = "Sponsored",
+                            text = stringResource(id = R.string.ad_sponsored_label),
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             color = InkMuted.copy(alpha = 0.6f),
                         )
                     }
 
-                    AndroidView(
-                        factory = { adView },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(bannerHeightDp),
-                    )
+                    if (!isAdFailed) {
+                        AndroidView(
+                            factory = { adView },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(bannerHeightDp),
+                        )
+                    }
                 }
             }
         }
@@ -408,6 +424,7 @@ private data class ManagedNativeAdState(
 private class ManagedNativeAdHolder(
     initialAd: NativeAd?,
     isPreview: Boolean,
+    private val managedBySlotCache: Boolean,
 ) : RememberObserver {
     var heldAd: NativeAd? = initialAd
         private set
@@ -423,7 +440,9 @@ private class ManagedNativeAdHolder(
 
     fun replaceAd(newAd: NativeAd) {
         if (heldAd === newAd) return
-        heldAd?.destroy()
+        if (!managedBySlotCache) {
+            heldAd?.destroy()
+        }
         heldAd = newAd
         state = ManagedNativeAdState(
             nativeAd = newAd,
@@ -445,7 +464,9 @@ private class ManagedNativeAdHolder(
     fun release() {
         val toDestroy = heldAd
         heldAd = null
-        toDestroy?.destroy()
+        if (!managedBySlotCache) {
+            toDestroy?.destroy()
+        }
     }
 
     override fun onRemembered() = Unit
@@ -506,35 +527,59 @@ private fun rememberManagedNativeAd(
     slotKey: String,
     adManager: NativeAdManager?,
     canRequestAds: Boolean,
+    requestEnabled: Boolean,
 ): ManagedNativeAdState {
     val context = LocalContext.current
     val isPreview = LocalInspectionMode.current
+    val useSlotCache = !isPreview && adManager != null && adUnitId == adManager.adUnitId && slotKey.isNotBlank()
 
     val holder = remember(adUnitId, slotKey, adManager, isPreview, canRequestAds) {
-        val preloaded = if (!isPreview && canRequestAds && adManager != null && adUnitId == adManager.adUnitId) {
-            adManager.popAd()
+        val initial = if (!isPreview && canRequestAds && adManager != null && adUnitId == adManager.adUnitId) {
+            adManager.getCachedSlotAd(slotKey)
+                ?: if (requestEnabled) {
+                    adManager.popAd()?.also { popped ->
+                        if (slotKey.isNotBlank()) adManager.putCachedSlotAd(slotKey, popped)
+                    }
+                } else {
+                    null
+                }
         } else {
             null
         }
         ManagedNativeAdHolder(
-            initialAd = preloaded,
+            initialAd = initial,
             isPreview = isPreview,
+            managedBySlotCache = useSlotCache,
         )
     }
 
-    if (isPreview || !canRequestAds) return holder.state
+    if (isPreview || !canRequestAds || !requestEnabled) return holder.state
 
-    DisposableEffect(adUnitId, slotKey, adManager, holder, canRequestAds) {
+    DisposableEffect(adUnitId, slotKey, adManager, holder, canRequestAds, requestEnabled) {
         var disposed = false
         var cancelPendingRequest: (() -> Unit)? = null
 
         if (holder.heldAd == null) {
-            if (adManager != null && adUnitId == adManager.adUnitId) {
+            val cached = if (adManager != null && adUnitId == adManager.adUnitId) {
+                adManager.getCachedSlotAd(slotKey)
+            } else {
+                null
+            }
+            if (cached != null) {
+                holder.replaceAd(cached)
+            } else if (adManager != null && adUnitId == adManager.adUnitId) {
                 cancelPendingRequest = adManager.requestAd(
                     onLoaded = { loadedAd ->
                         if (disposed) {
-                            loadedAd.destroy()
+                            if (slotKey.isNotBlank()) {
+                                adManager.putCachedSlotAd(slotKey, loadedAd)
+                            } else {
+                                loadedAd.destroy()
+                            }
                         } else {
+                            if (slotKey.isNotBlank()) {
+                                adManager.putCachedSlotAd(slotKey, loadedAd)
+                            }
                             holder.replaceAd(loadedAd)
                         }
                     },
@@ -577,10 +622,10 @@ private fun rememberManagedNativeAd(
 
 /**
  * Policy-compliant Reusable Compose NativeAdView Wrapper:
- * - Pulls preloaded ads instantaneously from [NativeAdManager]'s buffer queue
+ * - Pulls preloaded ads instantaneously from [NativeAdManager]'s buffer queue & LRU slot cache
+ * - Fixed slot heights so loading/failure/tab-switching NEVER shifts adjacent content under user touch
  * - Distinct background (#1F1A2E) and ElectricViolet border separating ad from wallpaper cards
  * - High-contrast "Ad" label (>= 10sp) + Google AdChoicesView in the top-right corner
- * - Full memory-safe NativeAd.destroy() lifecycle management when scrolled off-screen
  */
 @Composable
 fun NativeAdCard(
@@ -589,6 +634,7 @@ fun NativeAdCard(
     modifier: Modifier = Modifier,
     adUnitId: String = BuildConfig.ADMOB_NATIVE_AD_UNIT_ID,
     nativeAdManager: NativeAdManager? = null,
+    requestEnabled: Boolean = true,
 ) {
     val context = LocalContext.current
     val isPreview = LocalInspectionMode.current
@@ -598,19 +644,22 @@ fun NativeAdCard(
     val consentManager = remember(context) {
         (context.applicationContext as? KuroWallApplication)?.container?.consentManager
     }
-    val canRequestAds = if (isPreview || consentManager == null) {
+    val canRequestAds = if (isPreview) {
         true
     } else {
-        consentManager.canRequestAds.collectAsStateWithLifecycle().value
+        consentManager?.canRequestAds?.collectAsStateWithLifecycle()?.value ?: false
     }
     val adState = rememberManagedNativeAd(
         adUnitId = adUnitId,
         slotKey = slotKey,
         adManager = resolvedManager,
         canRequestAds = canRequestAds,
+        requestEnabled = requestEnabled,
     )
 
-    if ((!isPreview && !canRequestAds) || (adState.isFailed && style != NativeAdStyle.FULL_PAGER)) {
+    // Only hide entirely when UMP consent forbids ads; NEVER collapse on load failure so neighboring
+    // cards/buttons never jump under the user's finger (Accidental Click prevention).
+    if (!isPreview && !canRequestAds) {
         return
     }
 
@@ -625,10 +674,10 @@ fun NativeAdCard(
     val shape = RoundedCornerShape(cornerRadius)
 
     val containerHeightModifier = when (style) {
-        NativeAdStyle.GRID_CARD -> Modifier.fillMaxWidth().heightIn(min = 216.dp)
+        NativeAdStyle.GRID_CARD -> Modifier.fillMaxWidth().height(216.dp)
         NativeAdStyle.FULL_PAGER -> Modifier.fillMaxSize()
-        NativeAdStyle.DETAIL_BOTTOM -> Modifier.fillMaxWidth().wrapContentHeight()
-        NativeAdStyle.SEARCH_BANNER -> Modifier.fillMaxWidth().wrapContentHeight()
+        NativeAdStyle.DETAIL_BOTTOM -> Modifier.fillMaxWidth().heightIn(min = 116.dp)
+        NativeAdStyle.SEARCH_BANNER -> Modifier.fillMaxWidth().heightIn(min = 76.dp)
     }
 
     Surface(
@@ -670,27 +719,36 @@ fun NativeAdCard(
             }
 
             adState.isFailed -> {
-                // Only reached for FULL_PAGER when offline so user doesn't see a blank page
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
+                        .fillMaxWidth()
+                        .height(
+                            when (style) {
+                                NativeAdStyle.GRID_CARD -> 216.dp
+                                NativeAdStyle.FULL_PAGER -> 420.dp
+                                NativeAdStyle.DETAIL_BOTTOM -> 116.dp
+                                NativeAdStyle.SEARCH_BANNER -> 76.dp
+                            },
+                        )
+                        .padding(14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     AdBadgeChip(modifier = Modifier.align(Alignment.TopStart))
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = stringResource(id = R.string.ad_sponsored_label),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = InkWhite,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = InkWhite.copy(alpha = 0.85f),
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Swipe left or right to continue exploring wallpapers",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = InkMuted,
-                            textAlign = TextAlign.Center,
-                        )
+                        if (style == NativeAdStyle.FULL_PAGER) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Swipe left or right to continue exploring wallpapers",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = InkMuted,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                 }
             }
@@ -840,13 +898,12 @@ private fun buildNativeAdView(
         clipToOutline = true
     }
 
-    // AdMob Native Policy: Do NOT truncate headline (>= 25 chars) or body (>= 90 chars)
     val headlineView = TextView(context).apply {
         tag = TAG_HEADLINE
         setTextColor(AndroidColor.parseColor("#F5F4FA"))
         setTypeface(Typeface.DEFAULT_BOLD)
         maxLines = 3
-        ellipsize = null
+        ellipsize = TextUtils.TruncateAt.END
         setTextSize(TypedValue.COMPLEX_UNIT_SP, if (style == NativeAdStyle.DETAIL_BOTTOM) 14f else 15f)
     }
 
@@ -854,7 +911,7 @@ private fun buildNativeAdView(
         tag = TAG_BODY
         setTextColor(AndroidColor.parseColor("#B6B1C9"))
         maxLines = 5
-        ellipsize = null
+        ellipsize = TextUtils.TruncateAt.END
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
     }
 

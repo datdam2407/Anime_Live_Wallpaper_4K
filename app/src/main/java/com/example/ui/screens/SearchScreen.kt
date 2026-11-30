@@ -416,7 +416,7 @@ fun SearchScreen(
     val consentManager = remember(context) {
         (context.applicationContext as? KuroWallApplication)?.container?.consentManager
     }
-    val canRequestAds = consentManager?.canRequestAds?.collectAsStateWithLifecycle()?.value ?: true
+    val canRequestAds = consentManager?.canRequestAds?.collectAsStateWithLifecycle()?.value ?: false
     // Defer mounting NativeAdCard (which instantiates AndroidView/NativeAdView & triggers AdLoader
     // on Main thread) until after the NavHost fade-in finishes so SearchScreen renders on Frame 1 (<16ms).
     var showInlineAd by remember { mutableStateOf(false) }
@@ -530,7 +530,11 @@ fun SearchScreen(
                     .testTag("search_screen_grid"),
             ) {
                 // Section 1: Trending color (2-row horizontal scroll of color orb capsules)
-                item(span = { GridItemSpan(maxLineSpan) }, key = "section_trending_color") {
+                item(
+                    span = { GridItemSpan(maxLineSpan) },
+                    key = "section_trending_color",
+                    contentType = "header_trending_color",
+                ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = stringResource(id = R.string.search_trending_color),
@@ -552,7 +556,11 @@ fun SearchScreen(
 
                 // Inline Ad Banner (between Trending color and Popular #Tags)
                 if (canRequestAds) {
-                    item(span = { GridItemSpan(maxLineSpan) }, key = "section_search_inline_ad") {
+                    item(
+                        span = { GridItemSpan(maxLineSpan) },
+                        key = "section_search_inline_ad",
+                        contentType = "search_inline_ad",
+                    ) {
                         Box(modifier = Modifier.padding(vertical = 4.dp)) {
                             if (showInlineAd) {
                                 NativeAdCard(
@@ -576,7 +584,11 @@ fun SearchScreen(
 
                 // Section 2: Popular #Tags quick selector (positioned ABOVE Trending Categories)
                 if (popularTags.isNotEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }, key = "section_popular_tags") {
+                    item(
+                        span = { GridItemSpan(maxLineSpan) },
+                        key = "section_popular_tags",
+                        contentType = "header_popular_tags",
+                    ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -633,7 +645,11 @@ fun SearchScreen(
 
                 // Section 2B: Popular Series from live_wallpapers_v1.json (above Trending Categories)
                 if (popularSeries.isNotEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }, key = "section_popular_series") {
+                    item(
+                        span = { GridItemSpan(maxLineSpan) },
+                        key = "section_popular_series",
+                        contentType = "header_popular_series",
+                    ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -669,6 +685,7 @@ fun SearchScreen(
                                 items(
                                     items = safePopularSeries,
                                     key = { "search_series_${it.query.lowercase()}" },
+                                    contentType = { "series_chip" },
                                 ) { seriesChip ->
                                     SearchSeriesChip(
                                         chip = seriesChip,
@@ -684,7 +701,11 @@ fun SearchScreen(
                 }
 
                 // Section 3 Header: Trending Categories
-                item(span = { GridItemSpan(maxLineSpan) }, key = "section_trending_categories_header") {
+                item(
+                    span = { GridItemSpan(maxLineSpan) },
+                    key = "section_trending_categories_header",
+                    contentType = "header_trending_categories",
+                ) {
                     Text(
                         text = stringResource(id = R.string.search_trending_categories),
                         style = MaterialTheme.typography.titleMedium.copy(
@@ -700,6 +721,7 @@ fun SearchScreen(
                 items(
                     items = safeCategoryCards,
                     key = { "cat_card_${it.id}" },
+                    contentType = { "trending_category_card" },
                 ) { card ->
                     TrendingCategoryCard(
                         card = card,

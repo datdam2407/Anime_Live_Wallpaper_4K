@@ -97,6 +97,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -107,7 +108,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -299,11 +299,6 @@ fun HomeScreen(
                         }
                     },
             ) {
-                val headerAlpha = if (headerHeightPx > 0f) {
-                    (1f + (headerOffsetPx / headerHeightPx)).coerceIn(0f, 1f)
-                } else {
-                    1f
-                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -314,7 +309,11 @@ fun HomeScreen(
                             }
                         }
                         .graphicsLayer {
-                            alpha = headerAlpha
+                            alpha = if (headerHeightPx > 0f) {
+                                (1f + (headerOffsetPx / headerHeightPx)).coerceIn(0f, 1f)
+                            } else {
+                                1f
+                            }
                         },
                 ) {
                     HomeSearchHeader(
@@ -346,9 +345,10 @@ fun HomeScreen(
             )
 
             // Horizontal scrollable 8-tab bar highlighted immediately via tabPagerState.currentPage (0ms lag)
-            val activeBarTab = allTabs.getOrElse(tabPagerState.currentPage) { uiState.selectedTab }
             HomeTabBar(
-                selectedTab = activeBarTab,
+                selectedTabProvider = {
+                    allTabs.getOrElse(tabPagerState.currentPage) { uiState.selectedTab }
+                },
                 onSelectTab = onSelectHomeTab,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -524,13 +524,14 @@ private fun HomeGridTabPage(
     val pageItems = remember(rawPageItems) {
         rawPageItems.distinctBy { it.id }
     }
-    val pageGridEntries = remember(pageItems) {
+    val adInterval = if (columnCount == 5) 10 else AdMobConstants.GRID_NATIVE_AD_INTERVAL
+    val pageGridEntries = remember(pageItems, adInterval) {
         if (pageItems.isEmpty()) {
             emptyList()
         } else {
             buildFeedWithNativeAds(
                 wallpapers = pageItems,
-                interval = AdMobConstants.GRID_NATIVE_AD_INTERVAL,
+                interval = adInterval,
             )
         }
     }
@@ -663,7 +664,11 @@ private fun HomeGridTabPage(
             ) {
                 // 5 vertical highlight cards on ONE single row (ONLY on Discover tab)
                 if (isDiscoverTab) {
-                    item(key = "home_highlight_strip", span = { GridItemSpan(maxLineSpan) }) {
+                    item(
+                        key = "home_highlight_strip",
+                        contentType = "header_highlight",
+                        span = { GridItemSpan(maxLineSpan) },
+                    ) {
                         val effectiveDoubleList = uiState.doubleWallpapers.ifEmpty { doubleWallpapers }
                         val effectiveSpatialList = uiState.spatialWallpapers.ifEmpty { spatialWallpapers }
                         val artworksCover = remember(staticFacets.featuredCarousel, uiState.trendingBanners) {
@@ -714,6 +719,7 @@ private fun HomeGridTabPage(
                         }
                         HomeHighlightStrip(
                             items = highlightCards,
+                            isActivePage = isActivePage,
                             onSelectTab = onSelectHomeTab,
                         )
                     }
@@ -721,7 +727,11 @@ private fun HomeGridTabPage(
 
                 // Artworks tab: Popular Series pill strip + Refresh button
                 if (pageTab == HomeTab.ARTWORKS) {
-                    item(key = "home_artworks_popular_series_bar", span = { GridItemSpan(maxLineSpan) }) {
+                    item(
+                        key = "home_artworks_popular_series_bar",
+                        contentType = "header_series",
+                        span = { GridItemSpan(maxLineSpan) },
+                    ) {
                         ArtworksPopularSeriesBar(
                             popularSeries = staticFacets.popularSeries,
                             selectedSeriesKey = uiState.selectedPopularSeriesKey,
@@ -736,7 +746,11 @@ private fun HomeGridTabPage(
 
                 // Live tab: preserve existing LiveCatalogFilterSection untouched
                 if (isLivePage) {
-                    item(key = "home_catalog_filter_section", span = { GridItemSpan(maxLineSpan) }) {
+                    item(
+                        key = "home_catalog_filter_section",
+                        contentType = "header_live_filter",
+                        span = { GridItemSpan(maxLineSpan) },
+                    ) {
                         val currentResultCount = if (isActivePage) {
                             (uiState.feedStatus as? FeedStatus.Success)?.items?.size
                         } else {
@@ -764,7 +778,11 @@ private fun HomeGridTabPage(
                 }
 
                 if (isActivePage && !uiState.bannerMessage.isNullOrBlank()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    item(
+                        key = "home_rate_limit_banner",
+                        contentType = "banner",
+                        span = { GridItemSpan(maxLineSpan) },
+                    ) {
                         RateLimitBanner(
                             message = UserFacingErrorMapper.sanitizeMessage(uiState.bannerMessage),
                         )
@@ -780,7 +798,11 @@ private fun HomeGridTabPage(
                 when (val status = effectiveStatus) {
                     FeedStatus.Loading -> {
                         val shimmerCount = if (isThreeColumnTab) 12 else 8
-                        items(shimmerCount) {
+                        items(
+                            count = shimmerCount,
+                            key = { idx -> "shimmer_${pageTab.name}_$idx" },
+                            contentType = { "shimmer" },
+                        ) {
                             ShimmerBox(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -791,7 +813,11 @@ private fun HomeGridTabPage(
                     }
 
                     is FeedStatus.Error -> {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
+                        item(
+                            key = "home_error_card_${pageTab.name}",
+                            contentType = "empty_or_error",
+                            span = { GridItemSpan(maxLineSpan) },
+                        ) {
                             EmptyFeedCard(
                                 message = UserFacingErrorMapper.sanitizeMessage(status.message),
                                 isLive = isLivePage,
@@ -809,7 +835,11 @@ private fun HomeGridTabPage(
 
                     is FeedStatus.Success -> {
                         if (pageGridEntries.isEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
+                            item(
+                                key = "home_empty_card_${pageTab.name}",
+                                contentType = "empty_or_error",
+                                span = { GridItemSpan(maxLineSpan) },
+                            ) {
                                 if (pageTab.isComingSoonPlaceholder) {
                                     ComingSoonTabCard(
                                         tab = pageTab,
@@ -834,7 +864,13 @@ private fun HomeGridTabPage(
                                 key = { _, entry ->
                                     when (entry) {
                                         is WallpaperGridEntry.WallpaperItem -> entry.wallpaper.id
-                                        is WallpaperGridEntry.NativeAdSlot -> entry.slotKey
+                                        is WallpaperGridEntry.NativeAdSlot -> "${pageTab.name}_${entry.slotKey}"
+                                    }
+                                },
+                                contentType = { _, entry ->
+                                    when (entry) {
+                                        is WallpaperGridEntry.NativeAdSlot -> "native_ad"
+                                        is WallpaperGridEntry.WallpaperItem -> "wallpaper"
                                     }
                                 },
                                 span = { _, entry ->
@@ -846,11 +882,17 @@ private fun HomeGridTabPage(
                             ) { _, entry ->
                                 when (entry) {
                                     is WallpaperGridEntry.NativeAdSlot -> {
-                                        if (isActivePage) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 12.dp)
+                                                .height(216.dp),
+                                        ) {
                                             NativeAdCard(
                                                 style = NativeAdStyle.GRID_CARD,
-                                                slotKey = entry.slotKey,
-                                                modifier = Modifier.fillMaxWidth(),
+                                                slotKey = "${pageTab.name}_${entry.slotKey}",
+                                                requestEnabled = isActivePage,
+                                                modifier = Modifier.fillMaxSize(),
                                             )
                                         }
                                     }
@@ -880,7 +922,11 @@ private fun HomeGridTabPage(
                             }
 
                             if (isActivePage && (uiState.isLoadingMore || uiState.hasMore)) {
-                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                item(
+                                    key = "home_load_more_${pageTab.name}",
+                                    contentType = "footer",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                ) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1135,12 +1181,15 @@ private fun pickBrightestSpatialCover(items: List<SpatialWallpaperItem>): String
     return best?.let { it.thumbUrl.ifBlank { it.fullUrl } }
 }
 
+private val CardPlaceholderPainter = ColorPainter(ObsidianSurfaceElevated)
+
 @Composable
 private fun HomeTabBar(
-    selectedTab: HomeTab,
+    selectedTabProvider: () -> HomeTab,
     onSelectTab: (HomeTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val selectedTab by remember(selectedTabProvider) { derivedStateOf(selectedTabProvider) }
     val tabs = remember { HomeTab.entries }
     val listState = rememberLazyListState()
 
@@ -1163,6 +1212,7 @@ private fun HomeTabBar(
         lazyRowItemsIndexed(
             items = tabs,
             key = { _, tab -> tab.name },
+            contentType = { _, _ -> "home_tab" },
         ) { _, tab ->
             val selected = tab == selectedTab
             Column(
@@ -1209,6 +1259,7 @@ private fun HomeTabBar(
 @Composable
 private fun HomeHighlightStrip(
     items: List<HomeHighlightItem>,
+    isActivePage: Boolean = true,
     onSelectTab: (HomeTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1242,7 +1293,8 @@ private fun HomeHighlightStrip(
                 if (item.tab == HomeTab.DOUBLE && url != null && secondaryUrl != null) {
                     // GPU-accelerated Lockscreen <-> Homescreen crossfade directly on the Double highlight card
                     var showHome by remember(url, secondaryUrl) { mutableStateOf(false) }
-                    LaunchedEffect(url, secondaryUrl) {
+                    LaunchedEffect(url, secondaryUrl, isActivePage) {
+                        if (!isActivePage) return@LaunchedEffect
                         while (true) {
                             delay(1_800L)
                             showHome = !showHome
@@ -1283,8 +1335,8 @@ private fun HomeHighlightStrip(
                         contentDescription = "${item.tab.label} wallpapers",
                         contentScale = ContentScale.Crop,
                         filterQuality = FilterQuality.Medium,
-                        placeholder = painterResource(id = R.drawable.img_splash_bg),
-                        error = painterResource(id = R.drawable.img_splash_bg),
+                        placeholder = CardPlaceholderPainter,
+                        error = CardPlaceholderPainter,
                         modifier = Modifier.fillMaxSize(),
                     )
                     AsyncImage(
@@ -1315,16 +1367,15 @@ private fun HomeHighlightStrip(
                         contentDescription = "${item.tab.label} wallpapers",
                         contentScale = ContentScale.Crop,
                         filterQuality = FilterQuality.Medium,
-                        placeholder = painterResource(id = R.drawable.img_splash_bg),
-                        error = painterResource(id = R.drawable.img_splash_bg),
+                        placeholder = CardPlaceholderPainter,
+                        error = CardPlaceholderPainter,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_splash_bg),
-                        contentDescription = "${item.tab.label} wallpapers",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(ObsidianSurfaceElevated),
                     )
                 }
 
@@ -1410,7 +1461,7 @@ private fun ArtworksPopularSeriesBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            item(key = "popular_series_all") {
+            item(key = "popular_series_all", contentType = "series_chip") {
                 val allSelected = selectedSeriesKey == null
                 Surface(
                     onClick = { onSelectSeries(null) },
@@ -1441,6 +1492,7 @@ private fun ArtworksPopularSeriesBar(
             items(
                 items = safePopularSeries,
                 key = { it.normalizedKey },
+                contentType = { "series_chip" },
             ) { series ->
                 val isSelected = selectedSeriesKey.equals(series.normalizedKey, ignoreCase = true)
                 val thumbRequest = remember(series.thumbnailUrl, thumbSizePx) {
@@ -1471,8 +1523,8 @@ private fun ArtworksPopularSeriesBar(
                             model = thumbRequest,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
-                            placeholder = painterResource(id = R.drawable.img_splash_bg),
-                            error = painterResource(id = R.drawable.img_splash_bg),
+                            placeholder = CardPlaceholderPainter,
+                            error = CardPlaceholderPainter,
                             modifier = Modifier
                                 .size(20.dp)
                                 .clip(CircleShape)

@@ -27,6 +27,7 @@ class InterstitialAdManager(
     private val adUnitId: String = BuildConfig.ADMOB_INTERSTITIAL_AD_UNIT_ID,
     private val cooldownMillis: Long = AdMobConstants.INTERSTITIAL_COOLDOWN_MS,
     private val clockMillis: () -> Long = { SystemClock.elapsedRealtime() },
+    private val fullScreenAdGate: FullScreenAdGate? = null,
 ) {
     companion object {
         private const val TAG = "InterstitialAdManager"
@@ -80,17 +81,24 @@ class InterstitialAdManager(
     }
 
     /**
-     * Returns true strictly if no ad has been shown yet OR >= 200 seconds have passed since last ad.
+     * Returns true strictly if:
+     * 1. No interstitial has been shown yet OR >= 200 seconds have passed since last interstitial, AND
+     * 2. No other full-screen ad (e.g. Rewarded) has been shown within [FullScreenAdGate] minGapMillis.
      */
     fun canShowAd(nowMs: Long = clockMillis()): Boolean {
+        if (fullScreenAdGate != null && !fullScreenAdGate.canShowInterstitialAfterAnyFullScreen(nowElapsedMs = nowMs)) {
+            return false
+        }
         val lastShown = lastAdShownAtMs ?: return true
         return (nowMs - lastShown) >= cooldownMillis
     }
 
     fun remainingCooldownSeconds(nowMs: Long = clockMillis()): Long {
-        val lastShown = lastAdShownAtMs ?: return 0L
+        val gateRemaining = fullScreenAdGate?.remainingGapSeconds(nowElapsedMs = nowMs) ?: 0L
+        val lastShown = lastAdShownAtMs ?: return gateRemaining
         val elapsed = nowMs - lastShown
-        return ((cooldownMillis - elapsed).coerceAtLeast(0L) + 999L) / 1000L
+        val selfRemaining = ((cooldownMillis - elapsed).coerceAtLeast(0L) + 999L) / 1000L
+        return maxOf(selfRemaining, gateRemaining)
     }
 
     /**
@@ -168,6 +176,7 @@ class InterstitialAdManager(
 
         interstitialAd = null
         lastAdShownAtMs = nowMs
+        fullScreenAdGate?.recordFullScreenAdShown(nowElapsedMs = nowMs)
 
         val completionFired = AtomicBoolean(false)
         val completeOnce = {
@@ -178,12 +187,16 @@ class InterstitialAdManager(
 
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdShowedFullScreenContent() {
-                lastAdShownAtMs = clockMillis()
+                val shownAt = clockMillis()
+                lastAdShownAtMs = shownAt
+                fullScreenAdGate?.recordFullScreenAdShown(nowElapsedMs = shownAt)
             }
 
             override fun onAdDismissedFullScreenContent() {
                 ad.fullScreenContentCallback = null
-                lastAdShownAtMs = clockMillis()
+                val dismissedAt = clockMillis()
+                lastAdShownAtMs = dismissedAt
+                fullScreenAdGate?.recordFullScreenAdShown(nowElapsedMs = dismissedAt)
                 preload(appContext)
                 completeOnce()
             }
@@ -216,6 +229,8 @@ class InterstitialAdManager(
     }
 
     internal fun markShownNowForTest() {
-        lastAdShownAtMs = clockMillis()
+        val now = clockMillis()
+        lastAdShownAtMs = now
+        fullScreenAdGate?.recordFullScreenAdShown(nowElapsedMs = now)
     }
 }

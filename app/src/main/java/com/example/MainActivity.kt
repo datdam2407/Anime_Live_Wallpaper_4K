@@ -118,6 +118,8 @@ import com.example.ui.screens.SplashScreen
 import com.example.ui.state.FeedStatus
 import com.example.ui.state.MainViewModel
 import com.example.ui.state.UiEvent
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import com.example.ui.theme.CrimsonBlade
 import com.example.ui.theme.CrimsonContainer
@@ -251,6 +253,12 @@ private fun KuroWallAppRoot(
             return
         }
         val targetComponent = LiveWallpaperHelper.getNextLiveWallpaperComponent(context)
+        coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.example.util.MediaDownloadManager.bindActiveLiveVideoToService(
+                context = context,
+                serviceClassName = targetComponent.className,
+            )
+        }
         pendingLiveWallpaperComponent = targetComponent.flattenToString()
         pendingLiveWallpaperTarget = target.name
         val changeIntent = LiveWallpaperHelper.createChangeLiveWallpaperIntent(targetComponent)
@@ -495,7 +503,9 @@ private fun KuroWallAppRoot(
 
     var isSideDrawerOpen by rememberSaveable { mutableStateOf(false) }
     val drawerCategories by viewModel.sidebarCategories.collectAsStateWithLifecycle()
-    val drawerHomeState by viewModel.homeState.collectAsStateWithLifecycle()
+    val drawerSelectedTab by remember(viewModel) {
+        viewModel.homeState.map { it.selectedTab }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(HomeTab.DISCOVER)
 
     val configuration = LocalConfiguration.current
     val useNavigationRail = configuration.screenWidthDp >= 600 && !isFullScreenRoute
@@ -574,7 +584,7 @@ private fun KuroWallAppRoot(
                         if (canRequestAds) {
                             AdaptiveBannerAd(
                                 adUnitId = BuildConfig.ADMOB_BANNER_AD_UNIT_ID,
-                                topSafeMargin = 16.dp,
+                                topSafeMargin = 24.dp,
                             )
                         }
                     }
@@ -1467,7 +1477,7 @@ private fun KuroWallAppRoot(
                     if (!isFullScreenRoute && useNavigationRail && canRequestAds) {
                         AdaptiveBannerAd(
                             adUnitId = BuildConfig.ADMOB_BANNER_AD_UNIT_ID,
-                            topSafeMargin = 10.dp,
+                            topSafeMargin = 24.dp,
                         )
                     }
                 }
@@ -1477,7 +1487,7 @@ private fun KuroWallAppRoot(
         // Right-to-Left Sidebar Overlay (Edge-to-Edge above Scaffold & BottomBar)
         KuroSideDrawer(
             isOpen = isSideDrawerOpen,
-            selectedTab = drawerHomeState.selectedTab,
+            selectedTab = drawerSelectedTab,
             categories = drawerCategories,
             onDismiss = { isSideDrawerOpen = false },
             onSelectHomeTab = { tab ->

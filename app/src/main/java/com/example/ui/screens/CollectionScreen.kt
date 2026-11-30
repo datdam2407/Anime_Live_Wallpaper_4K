@@ -161,7 +161,7 @@ fun CollectionScreen(
                 .testTag("collection_screen_grid"),
         ) {
             // Screen Title
-            item(key = "collection_title", span = { GridItemSpan(maxLineSpan) }) {
+            item(key = "collection_title", contentType = "header", span = { GridItemSpan(maxLineSpan) }) {
                 Text(
                     text = stringResource(id = R.string.nav_categories),
                     style = MaterialTheme.typography.headlineLarge,
@@ -173,7 +173,7 @@ fun CollectionScreen(
 
             // Block 1: Live wallpapers + "View all →"
             if (safeLiveWallpapers.isNotEmpty()) {
-                item(key = "collection_live_block", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "collection_live_block", contentType = "live_section", span = { GridItemSpan(maxLineSpan) }) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         CollectionSectionHeader(
                             title = stringResource(id = R.string.collection_live_wallpapers),
@@ -189,6 +189,7 @@ fun CollectionScreen(
                             items(
                                 items = safeLiveWallpapers,
                                 key = { "col_live_${it.id}" },
+                                contentType = { "live_card" },
                             ) { liveItem ->
                                 val isFav by remember(liveItem.id, favoriteIdsState) {
                                     derivedStateOf { liveItem.id in favoriteIdsState.value }
@@ -207,7 +208,7 @@ fun CollectionScreen(
 
             // Block 2: Anime Series (2x2 grid of Top 4 series) + "View all →"
             if (resolvedTopFourSeries.isNotEmpty()) {
-                item(key = "collection_anime_series_block", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "collection_anime_series_block", contentType = "series_section", span = { GridItemSpan(maxLineSpan) }) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.padding(top = 6.dp),
@@ -246,7 +247,7 @@ fun CollectionScreen(
 
             // Block 3: Matching + "View all →"
             if (safeMatchingWallpapers.isNotEmpty()) {
-                item(key = "collection_matching_block", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "collection_matching_block", contentType = "matching_section", span = { GridItemSpan(maxLineSpan) }) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.padding(top = 6.dp),
@@ -265,6 +266,7 @@ fun CollectionScreen(
                             items(
                                 items = safeMatchingWallpapers,
                                 key = { "col_matching_${it.id}" },
+                                contentType = { "matching_card" },
                             ) { matchingItem ->
                                 CollectionCompactMatchingCard(
                                     item = matchingItem,
@@ -278,7 +280,7 @@ fun CollectionScreen(
 
             // Block 4: Popular tags & series (FlowRow pill chips)
             if (resolvedPopularChips.isNotEmpty()) {
-                item(key = "collection_popular_chips_block", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "collection_popular_chips_block", contentType = "chips_section", span = { GridItemSpan(maxLineSpan) }) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.padding(top = 6.dp),
@@ -324,7 +326,7 @@ fun CollectionScreen(
 
             // Block 5: More wallpapers header + uniform 9:16 grid
             if (safeMoreWallpapers.isNotEmpty()) {
-                item(key = "collection_more_header", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "collection_more_header", contentType = "header", span = { GridItemSpan(maxLineSpan) }) {
                     Text(
                         text = stringResource(id = R.string.collection_more_wallpapers),
                         style = MaterialTheme.typography.titleMedium,
@@ -337,6 +339,7 @@ fun CollectionScreen(
                 itemsIndexed(
                     items = safeMoreWallpapers,
                     key = { _, wp -> "col_more_${wp.id}" },
+                    contentType = { _, _ -> "wallpaper" },
                 ) { _, wallpaper ->
                     val isFav by remember(wallpaper.id, favoriteIdsState) {
                         derivedStateOf { wallpaper.id in favoriteIdsState.value }

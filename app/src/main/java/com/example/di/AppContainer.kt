@@ -6,7 +6,6 @@ import android.util.Log
 import coil.EventListener
 import coil.ImageLoader
 import com.kuroanimelivewallpapers.app.BuildConfig
-import coil.decode.VideoFrameDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
@@ -14,6 +13,7 @@ import coil.request.ErrorResult
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Scale
+import com.example.ads.FullScreenAdGate
 import com.example.ads.GoogleMobileAdsConsentManager
 import com.example.ads.InterstitialAdManager
 import com.example.ads.NativeAdManager
@@ -35,10 +35,10 @@ import com.example.data.repository.StaticCatalogRepository
 import com.example.data.repository.WallpaperRepository
 import com.example.util.BitmapCropper
 import com.example.util.MediaDownloadManager
-import com.example.util.WebpImageDecoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
@@ -89,78 +89,87 @@ class AppContainer(context: Context) {
         )
     }
 
+    private val catalogHttpClient by lazy {
+        NetworkClient.getCatalogOkHttpClient(appContext)
+    }
+
     val staticCatalogRepository: StaticCatalogRepository by lazy {
         StaticCatalogRepository(
             localCache = wallpaperLocalCache,
-            okHttpClient = NetworkClient.sharedCatalogOkHttpClient,
+            okHttpClient = catalogHttpClient,
         )
     }
 
     val doubleWallpaperRepository: DoubleWallpaperRepository by lazy {
         DoubleWallpaperRepository(
             cacheFile = File(appContext.filesDir, DoubleWallpaperRepository.DEFAULT_DISK_CACHE_FILE_NAME),
-            okHttpClient = NetworkClient.sharedCatalogOkHttpClient,
+            okHttpClient = catalogHttpClient,
         )
     }
 
     val matchingWallpaperRepository: MatchingWallpaperRepository by lazy {
         MatchingWallpaperRepository(
             cacheFile = File(appContext.filesDir, MatchingWallpaperRepository.DEFAULT_DISK_CACHE_FILE_NAME),
-            okHttpClient = NetworkClient.sharedCatalogOkHttpClient,
+            okHttpClient = catalogHttpClient,
         )
     }
 
     val spatialWallpaperRepository: SpatialWallpaperRepository by lazy {
         SpatialWallpaperRepository(
             cacheFile = File(appContext.filesDir, SpatialWallpaperRepository.DEFAULT_DISK_CACHE_FILE_NAME),
-            okHttpClient = NetworkClient.sharedCatalogOkHttpClient,
+            okHttpClient = catalogHttpClient,
         )
     }
 
     val ratingWallpaperRepository: RatingWallpaperRepository by lazy {
         RatingWallpaperRepository(
             cacheFile = File(appContext.filesDir, RatingWallpaperRepository.DEFAULT_DISK_CACHE_FILE_NAME),
-            okHttpClient = NetworkClient.sharedCatalogOkHttpClient,
+            okHttpClient = catalogHttpClient,
         )
     }
 
     /**
-     * Startup CDN prefetch triggered once from MainActivity.onCreate() (never from background WallpaperService):
-     * - Prioritizes StaticCatalogRepository first so Discover hydrates immediately during Splash.
-     * - Simultaneously prefetches Live, 3D Spatial, Double, Matching, and Rating/Hot catalogs without delay.
-     * - Enqueues Coil preloads for the first 12 Discover thumbnails while SplashScreen is visible.
+     * Startup CDN prefetch triggered once from MainActivity.onCreate() completely off the Main thread:
+     * - Prioritizes Static + Live catalogs first so Discover hydrates immediately during Splash.
+     * - Enqueues Coil preloads for the first 12 Discover 360x640 thumbnails as soon as Static emits.
+     * - Staggers secondary tab catalogs (Spatial, Double, Matching, Rating) after 350ms to prevent
+     *   cold-start CPU/GC/disk spikes on 2GB RAM devices.
      */
     fun prefetchCatalogsOnStartup() {
         if (!startupPrefetchTriggered.compareAndSet(false, true)) return
-        staticCatalogRepository.prefetchCatalog(startupIoScope)
-        liveWallpaperRepository.prefetchCatalog(startupIoScope)
-        spatialWallpaperRepository.prefetchCatalog(startupIoScope)
-        doubleWallpaperRepository.prefetchCatalog(startupIoScope)
-        matchingWallpaperRepository.prefetchCatalog(startupIoScope)
-        ratingWallpaperRepository.prefetchCatalog(startupIoScope)
-
         startupIoScope.launch {
-            runCatching {
-                val firstBatch = staticCatalogRepository.catalogUpdates.first { it.isNotEmpty() }
-                if (discoverThumbnailsPrefetched.compareAndSet(false, true)) {
-                    firstBatch.take(12).forEach { wallpaper ->
-                        val url = wallpaper.thumbnailUrl.ifBlank { wallpaper.imageUrl }.trim()
-                        if (url.isNotEmpty()) {
-                            imageLoader.enqueue(
-                                ImageRequest.Builder(appContext)
-                                    .data(url)
-                                    .size(360, 640)
-                                    .precision(Precision.INEXACT)
-                                    .scale(Scale.FILL)
-                                    .memoryCachePolicy(CachePolicy.ENABLED)
-                                    .diskCachePolicy(CachePolicy.ENABLED)
-                                    .crossfade(false)
-                                    .build(),
-                            )
+            staticCatalogRepository.prefetchCatalog(startupIoScope)
+            liveWallpaperRepository.prefetchCatalog(startupIoScope)
+
+            launch {
+                runCatching {
+                    val firstBatch = staticCatalogRepository.catalogUpdates.first { it.isNotEmpty() }
+                    if (discoverThumbnailsPrefetched.compareAndSet(false, true)) {
+                        firstBatch.take(12).forEach { wallpaper ->
+                            val url = wallpaper.thumbnailUrl.ifBlank { wallpaper.imageUrl }.trim()
+                            if (url.isNotEmpty()) {
+                                imageLoader.enqueue(
+                                    ImageRequest.Builder(appContext)
+                                        .data(url)
+                                        .size(360, 640)
+                                        .precision(Precision.INEXACT)
+                                        .scale(Scale.FILL)
+                                        .memoryCachePolicy(CachePolicy.ENABLED)
+                                        .diskCachePolicy(CachePolicy.ENABLED)
+                                        .crossfade(false)
+                                        .build(),
+                                )
+                            }
                         }
                     }
                 }
             }
+
+            delay(350L)
+            spatialWallpaperRepository.prefetchCatalog(startupIoScope)
+            doubleWallpaperRepository.prefetchCatalog(startupIoScope)
+            matchingWallpaperRepository.prefetchCatalog(startupIoScope)
+            ratingWallpaperRepository.prefetchCatalog(startupIoScope)
         }
     }
 
@@ -177,10 +186,6 @@ class AppContainer(context: Context) {
         val isLowRamDevice = am?.isLowRamDevice == true
         ImageLoader.Builder(appContext)
             .okHttpClient { NetworkModule.mediaOkHttpClient }
-            .components {
-                add(WebpImageDecoder.Factory())
-                add(VideoFrameDecoder.Factory())
-            }
             .eventListener(
                 object : EventListener {
                     override fun onError(request: ImageRequest, result: ErrorResult) {
@@ -242,8 +247,15 @@ class AppContainer(context: Context) {
         GoogleMobileAdsConsentManager(appContext)
     }
 
+    val fullScreenAdGate: FullScreenAdGate by lazy {
+        FullScreenAdGate(appContext)
+    }
+
     val interstitialAdManager: InterstitialAdManager by lazy {
-        InterstitialAdManager(appContext = appContext)
+        InterstitialAdManager(
+            appContext = appContext,
+            fullScreenAdGate = fullScreenAdGate,
+        )
     }
 
     val nativeAdManager: NativeAdManager by lazy {
@@ -251,6 +263,9 @@ class AppContainer(context: Context) {
     }
 
     val rewardedAdManager: RewardedAdManager by lazy {
-        RewardedAdManager(appContext = appContext)
+        RewardedAdManager(
+            appContext = appContext,
+            fullScreenAdGate = fullScreenAdGate,
+        )
     }
 }

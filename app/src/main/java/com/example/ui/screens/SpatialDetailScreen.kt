@@ -185,26 +185,23 @@ fun SpatialDetailScreen(
     var glSurfaceViewRef by remember(item.id) { mutableStateOf<GLSurfaceView?>(null) }
 
     // Forward animated drag + sensor tilt straight to OpenGL renderer without recomposing the screen
-    LaunchedEffect(glRenderer) {
+    LaunchedEffect(glRenderer, glSurfaceViewRef) {
         snapshotFlow {
             val tx = (sensorTiltXState.floatValue + animatedDragXState.value).coerceIn(-1f, 1f)
             val ty = (sensorTiltYState.floatValue + animatedDragYState.value).coerceIn(-1f, 1f)
             tx to ty
         }.collectLatest { (tx, ty) ->
             glRenderer.updateTilt(tx, ty)
+            glSurfaceViewRef?.requestRender()
         }
     }
 
     // Lifecycle-aware SensorManager + GLSurfaceView pause/resume (prevents background battery drain)
     DisposableEffect(context, lifecycleOwner, glSurfaceViewRef) {
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val rotationSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        val accelSensor = if (rotationSensor == null) {
-            sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        } else {
-            null
-        }
-        val activeSensor = rotationSensor ?: accelSensor
+        val activeSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+            ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         val rotationMatrix = FloatArray(9)
         val orientationAngles = FloatArray(3)
         var basePitch = 0f
@@ -219,6 +216,7 @@ fun SpatialDetailScreen(
                 val targetX: Float
                 val targetY: Float
                 when (event.sensor.type) {
+                    Sensor.TYPE_GAME_ROTATION_VECTOR,
                     Sensor.TYPE_ROTATION_VECTOR -> {
                         SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
                         SensorManager.getOrientation(rotationMatrix, orientationAngles)
@@ -247,14 +245,21 @@ fun SpatialDetailScreen(
                     else -> return
                 }
                 val alpha = SpatialDepthGlProgram.SMOOTHING_ALPHA
-                smoothedX += (targetX - smoothedX) * alpha
-                smoothedY += (targetY - smoothedY) * alpha
-                sensorTiltXState.floatValue = smoothedX
-                sensorTiltYState.floatValue = smoothedY
-                glRenderer.updateTilt(
-                    (smoothedX + animatedDragXState.value).coerceIn(-1f, 1f),
-                    (smoothedY + animatedDragYState.value).coerceIn(-1f, 1f),
-                )
+                val nextX = smoothedX + (targetX - smoothedX) * alpha
+                val nextY = smoothedY + (targetY - smoothedY) * alpha
+                val moved = kotlin.math.abs(nextX - smoothedX) > 0.001f ||
+                    kotlin.math.abs(nextY - smoothedY) > 0.001f
+                smoothedX = nextX
+                smoothedY = nextY
+                if (moved) {
+                    sensorTiltXState.floatValue = smoothedX
+                    sensorTiltYState.floatValue = smoothedY
+                    glRenderer.updateTilt(
+                        (smoothedX + animatedDragXState.value).coerceIn(-1f, 1f),
+                        (smoothedY + animatedDragYState.value).coerceIn(-1f, 1f),
+                    )
+                    glSurfaceViewRef?.requestRender()
+                }
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -264,7 +269,7 @@ fun SpatialDetailScreen(
             if (!sensorRegistered && sensorManager != null && activeSensor != null) {
                 calibrated = false
                 sensorRegistered = runCatching {
-                    sensorManager.registerListener(listener, activeSensor, SensorManager.SENSOR_DELAY_GAME)
+                    sensorManager.registerListener(listener, activeSensor, 33_333, 66_000)
                 }.getOrDefault(false)
             }
         }
@@ -320,6 +325,7 @@ fun SpatialDetailScreen(
         if (colorBmp != null) {
             glRenderer.setBitmaps(colorBmp, depthBmp)
             glTexturesReady = true
+            glSurfaceViewRef?.requestRender()
         }
     }
 
@@ -388,8 +394,9 @@ fun SpatialDetailScreen(
                             GLSurfaceView(ctx).apply {
                                 setEGLContextClientVersion(2)
                                 setRenderer(glRenderer)
-                                renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
                                 glSurfaceViewRef = this
+                                requestRender()
                             }
                         },
                         onRelease = { view ->

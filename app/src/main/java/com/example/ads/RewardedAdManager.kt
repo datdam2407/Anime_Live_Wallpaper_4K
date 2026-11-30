@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class RewardedAdManager(
     private val appContext: Context?,
     private val adUnitId: String = BuildConfig.ADMOB_REWARDED_AD_UNIT_ID,
+    private val fullScreenAdGate: FullScreenAdGate? = null,
 ) {
     private var rewardedAd: RewardedAd? = null
     private var isLoading: Boolean = false
@@ -103,7 +104,12 @@ class RewardedAdManager(
         }
 
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+            override fun onAdShowedFullScreenContent() {
+                fullScreenAdGate?.recordFullScreenAdShown()
+            }
+
             override fun onAdDismissedFullScreenContent() {
+                fullScreenAdGate?.recordFullScreenAdShown()
                 preload(appContext)
                 if (rewardEarned.get()) {
                     dispatchRewardOnce()

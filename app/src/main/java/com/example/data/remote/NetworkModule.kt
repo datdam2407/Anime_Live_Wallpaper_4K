@@ -2,7 +2,6 @@ package com.example.data.remote
 
 import com.kuroanimelivewallpapers.app.BuildConfig
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.ConnectionPool
 import okhttp3.ConnectionSpec
 import okhttp3.Dispatcher
@@ -51,9 +50,7 @@ object NetworkModule {
     )
 
     private val moshi: Moshi by lazy {
-        Moshi.Builder()
-            .addLast(KotlinJsonAdapterFactory())
-            .build()
+        Moshi.Builder().build()
     }
 
     private fun createLoggingInterceptor(): HttpLoggingInterceptor {
@@ -67,7 +64,28 @@ object NetworkModule {
     }
 
     /**
-     * Dedicated client for REST/JSON endpoints (Wallhaven & Reddit APIs).
+     * Process-wide root [OkHttpClient] sharing a single thread-pool [Dispatcher], HTTP/2
+     * [ConnectionPool], TLS session cache, and IPv4-preferred DNS across API, CDN catalog, and R2 media clients.
+     */
+    val rootOkHttpClient: OkHttpClient by lazy {
+        val sharedDispatcher = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 10
+        }
+        OkHttpClient.Builder()
+            .dispatcher(sharedDispatcher)
+            .connectionPool(ConnectionPool(16, 60, TimeUnit.SECONDS))
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .dns(Ipv4PreferredDns)
+            .connectionSpecs(tlsConnectionSpecs)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    /**
+     * Dedicated client for REST/JSON endpoints (Reddit API), derived from [rootOkHttpClient].
      */
     val apiOkHttpClient: OkHttpClient by lazy {
         val apiHeaderInterceptor = Interceptor { chain ->
@@ -77,10 +95,7 @@ object NetworkModule {
                 .build()
             chain.proceed(request)
         }
-        OkHttpClient.Builder()
-            .dns(Ipv4PreferredDns)
-            .connectionSpecs(tlsConnectionSpecs)
-            .retryOnConnectionFailure(true)
+        rootOkHttpClient.newBuilder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
@@ -90,15 +105,10 @@ object NetworkModule {
     }
 
     /**
-     * Dedicated client for binary media (Coil images, Media3/ExoPlayer streams, MP4 downloads).
-     * Uses a standard mobile User-Agent, IPv4-first DNS, higher per-host concurrency, and
-     * omits "Accept: application/json" so Cloudflare R2 & CDNs serve images/videos cleanly.
+     * Dedicated client for binary media (Coil images, Media3/ExoPlayer streams, MP4 downloads),
+     * derived from [rootOkHttpClient] to share TLS sessions and connection pools.
      */
     val mediaOkHttpClient: OkHttpClient by lazy {
-        val mediaDispatcher = Dispatcher().apply {
-            maxRequests = 64
-            maxRequestsPerHost = 10
-        }
         val mediaHeaderInterceptor = Interceptor { chain ->
             val original = chain.request()
             val builder = original.newBuilder()
@@ -131,15 +141,7 @@ object NetworkModule {
             }
             throw lastError ?: IOException("Media request failed")
         }
-        OkHttpClient.Builder()
-            .dispatcher(mediaDispatcher)
-            .connectionPool(ConnectionPool(16, 30, TimeUnit.SECONDS))
-            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .dns(Ipv4PreferredDns)
-            .connectionSpecs(tlsConnectionSpecs)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .retryOnConnectionFailure(true)
+        rootOkHttpClient.newBuilder()
             .connectTimeout(25, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)

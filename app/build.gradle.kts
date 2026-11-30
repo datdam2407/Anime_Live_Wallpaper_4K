@@ -20,28 +20,42 @@ val testAdMobNativeId = "ca-app-pub-3940256099942544/2247696110"
 val testAdMobRewardedId = "ca-app-pub-3940256099942544/5224354917"
 
 val useProductionAdMob = readEnvConfig("ADMOB_USE_PRODUCTION_IDS").equals("true", ignoreCase = true)
+val adMobTestDeviceIds = readEnvConfig("ADMOB_TEST_DEVICE_IDS").orEmpty().replace("\"", "")
+val umpDebugGeographyEea = readEnvConfig("UMP_DEBUG_GEOGRAPHY_EEA").equals("true", ignoreCase = true)
+val isRunningReleaseTask = gradle.startParameter.taskNames.any {
+  it.contains("Release", ignoreCase = true)
+}
+if (isRunningReleaseTask && !useProductionAdMob) {
+  throw GradleException(
+    "Release build requires ADMOB_USE_PRODUCTION_IDS=true and production AdMob IDs in .env or environment variables.",
+  )
+}
+fun requireProdAdMobId(key: String): String {
+  return readEnvConfig(key)
+    ?: error("ADMOB_USE_PRODUCTION_IDS=true but required production key '$key' is missing.")
+}
 val releaseAdMobAppId = if (useProductionAdMob) {
-  readEnvConfig("ADMOB_PROD_APP_ID") ?: testAdMobAppId
+  requireProdAdMobId("ADMOB_PROD_APP_ID")
 } else {
   testAdMobAppId
 }
 val releaseAdMobBannerId = if (useProductionAdMob) {
-  readEnvConfig("ADMOB_PROD_BANNER_AD_UNIT_ID") ?: testAdMobBannerId
+  requireProdAdMobId("ADMOB_PROD_BANNER_AD_UNIT_ID")
 } else {
   testAdMobBannerId
 }
 val releaseAdMobInterstitialId = if (useProductionAdMob) {
-  readEnvConfig("ADMOB_PROD_INTERSTITIAL_AD_UNIT_ID") ?: testAdMobInterstitialId
+  requireProdAdMobId("ADMOB_PROD_INTERSTITIAL_AD_UNIT_ID")
 } else {
   testAdMobInterstitialId
 }
 val releaseAdMobNativeId = if (useProductionAdMob) {
-  readEnvConfig("ADMOB_PROD_NATIVE_AD_UNIT_ID") ?: testAdMobNativeId
+  requireProdAdMobId("ADMOB_PROD_NATIVE_AD_UNIT_ID")
 } else {
   testAdMobNativeId
 }
 val releaseAdMobRewardedId = if (useProductionAdMob) {
-  readEnvConfig("ADMOB_PROD_REWARDED_AD_UNIT_ID") ?: testAdMobRewardedId
+  requireProdAdMobId("ADMOB_PROD_REWARDED_AD_UNIT_ID")
 } else {
   testAdMobRewardedId
 }
@@ -99,6 +113,8 @@ android {
       buildConfigField("String", "ADMOB_INTERSTITIAL_AD_UNIT_ID", "\"$releaseAdMobInterstitialId\"")
       buildConfigField("String", "ADMOB_NATIVE_AD_UNIT_ID", "\"$releaseAdMobNativeId\"")
       buildConfigField("String", "ADMOB_REWARDED_AD_UNIT_ID", "\"$releaseAdMobRewardedId\"")
+      buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", "\"\"")
+      buildConfigField("boolean", "UMP_DEBUG_GEOGRAPHY_EEA", "false")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
@@ -110,9 +126,11 @@ android {
       buildConfigField("String", "ADMOB_INTERSTITIAL_AD_UNIT_ID", "\"$testAdMobInterstitialId\"")
       buildConfigField("String", "ADMOB_NATIVE_AD_UNIT_ID", "\"$testAdMobNativeId\"")
       buildConfigField("String", "ADMOB_REWARDED_AD_UNIT_ID", "\"$testAdMobRewardedId\"")
+      buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", "\"$adMobTestDeviceIds\"")
+      buildConfigField("boolean", "UMP_DEBUG_GEOGRAPHY_EEA", "$umpDebugGeographyEea")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
-   //   signingConfig = signingConfigs.getByName("debugConfig")
+    //  signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
   compileOptions {
@@ -168,7 +186,7 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
-  implementation(libs.coil.video)
+  // implementation(libs.coil.video)
   implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:
@@ -186,12 +204,12 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.logging.interceptor)
-  implementation(libs.moshi.kotlin)
+  // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
   implementation(libs.androidx.media3.exoplayer)
-  implementation(libs.androidx.media3.effect)
+  // implementation(libs.androidx.media3.effect)
   implementation(libs.androidx.media3.ui)
   implementation(libs.play.services.ads)
   implementation(libs.user.messaging.platform)
@@ -200,6 +218,7 @@ dependencies {
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
+  testImplementation(libs.moshi.kotlin)
   testImplementation(libs.robolectric)
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)

@@ -1080,7 +1080,7 @@ class LiveWallpaperR2Test {
         assertEquals("https://w.wallhaven.cc/full/01/sharp1.jpg", staticCandidates[3].first)
         assertTrue(staticCandidates[3].second)
 
-        // Live wallpaper card keeps R2 thumbnailUrl first and video frame fallbacks after
+        // Live wallpaper card uses R2 static thumbnailUrl exclusively and never falls back to MP4 video extraction
         val liveArtwork = com.example.domain.model.AppWallpaper(
             id = "kuro_live_1",
             title = "Luffy Gear 5 Live",
@@ -1096,6 +1096,6 @@ class LiveWallpaperR2Test {
         )
         val liveCandidates = com.example.ui.components.resolveCardImageCandidates(liveArtwork)
         assertEquals("https://cdn.example.r2.dev/live1/thumb.jpg", liveCandidates[0].first)
-        assertTrue(liveCandidates.any { it.first == "https://cdn.example.r2.dev/live1/preview.mp4" })
+        assertFalse(liveCandidates.any { it.first.endsWith(".mp4") })
     }
 }

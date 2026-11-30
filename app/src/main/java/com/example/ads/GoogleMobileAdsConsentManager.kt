@@ -6,10 +6,13 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.RequestConfiguration
+import com.google.android.ump.ConsentDebugSettings
 import com.google.android.ump.ConsentInformation
 import com.google.android.ump.ConsentRequestParameters
 import com.google.android.ump.FormError
 import com.google.android.ump.UserMessagingPlatform
+import com.kuroanimelivewallpapers.app.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,6 +40,17 @@ class GoogleMobileAdsConsentManager(
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val isMobileAdsInitializeStarted = AtomicBoolean(false)
 
+    private val debugTestDeviceIds: List<String> by lazy {
+        if (!BuildConfig.DEBUG) {
+            emptyList()
+        } else {
+            BuildConfig.ADMOB_TEST_DEVICE_IDS
+                .split(',', ';', ' ')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        }
+    }
+
     private val _canRequestAds = MutableStateFlow(false)
     val canRequestAds: StateFlow<Boolean> = _canRequestAds.asStateFlow()
 
@@ -61,7 +75,20 @@ class GoogleMobileAdsConsentManager(
         onAdsReady: () -> Unit = {},
         onConsentGatheringComplete: (FormError?) -> Unit = {},
     ) {
-        val params = ConsentRequestParameters.Builder().build()
+        val paramsBuilder = ConsentRequestParameters.Builder()
+        if (BuildConfig.DEBUG && (BuildConfig.UMP_DEBUG_GEOGRAPHY_EEA || debugTestDeviceIds.isNotEmpty())) {
+            val debugSettingsBuilder = ConsentDebugSettings.Builder(appContext)
+            if (BuildConfig.UMP_DEBUG_GEOGRAPHY_EEA) {
+                debugSettingsBuilder.setDebugGeography(
+                    ConsentDebugSettings.DebugGeography.DEBUG_GEOGRAPHY_EEA,
+                )
+            }
+            debugTestDeviceIds.forEach { hashedId ->
+                debugSettingsBuilder.addTestDeviceHashedId(hashedId)
+            }
+            paramsBuilder.setConsentDebugSettings(debugSettingsBuilder.build())
+        }
+        val params = paramsBuilder.build()
         refreshPrivacyOptionsStatus()
 
         // If consent was already satisfied in a prior session, we can start initializing right away.
@@ -106,7 +133,11 @@ class GoogleMobileAdsConsentManager(
     ) {
         UserMessagingPlatform.showPrivacyOptionsForm(activity) { formError ->
             refreshPrivacyOptionsStatus()
-            _canRequestAds.value = consentInformation.canRequestAds()
+            if (consentInformation.canRequestAds()) {
+                initializeMobileAdsIfAllowed {}
+            } else {
+                _canRequestAds.value = false
+            }
             onDismissed(formError)
         }
     }
@@ -123,6 +154,13 @@ class GoogleMobileAdsConsentManager(
 
         initScope.launch {
             runCatching {
+                if (BuildConfig.DEBUG && debugTestDeviceIds.isNotEmpty()) {
+                    MobileAds.setRequestConfiguration(
+                        RequestConfiguration.Builder()
+                            .setTestDeviceIds(debugTestDeviceIds)
+                            .build(),
+                    )
+                }
                 MobileAds.initialize(appContext) {
                     _canRequestAds.value = true
                     runOnMain(onAdsReady)

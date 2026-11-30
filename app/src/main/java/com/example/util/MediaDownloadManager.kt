@@ -22,6 +22,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 sealed interface LiveDownloadState {
@@ -45,41 +46,141 @@ class MediaDownloadManager(
         private const val KEY_ACTIVE_FILE = "active_video_filename"
         private const val KEY_ACTIVE_FILE_PATH = "active_video_filepath"
         private const val KEY_ACTIVE_UPDATED_AT = "active_video_updated_at"
+        private const val PREFIX_SERVICE_PATH = "service_video_path_"
+        private const val PREFIX_SERVICE_UPDATED_AT = "service_video_updated_at_"
         const val FILE_SLOT_A = "wallpaper_a.mp4"
         const val FILE_SLOT_B = "wallpaper_b.mp4"
         const val ACTION_RELOAD_WALLPAPER = "com.example.ACTION_RELOAD_WALLPAPER"
+        const val EXTRA_TARGET_SERVICE_CLASS = "extra_target_service_class"
         private val SAFE_ID_REGEX = Regex("[^A-Za-z0-9_-]")
 
+        @Volatile
+        private var cachedActiveFilePath: String? = null
+
+        @Volatile
+        private var cachedActiveUpdatedAt: Long = -1L
+
+        private val cachedServiceSlots = ConcurrentHashMap<String, Pair<String, Long>>()
+
+        private fun serviceKeySuffix(serviceClassName: String): String {
+            return serviceClassName.substringAfterLast('.').replace(SAFE_ID_REGEX, "_")
+        }
+
         /**
-         * Points [com.example.service.AnimeLiveWallpaperService] directly to a locally downloaded
-         * R2 live wallpaper file (e.g. `filesDir/live_wallpapers/kuro_0001.mp4`) and broadcasts
-         * an immediate reload without duplicating the MP4 on disk.
+         * Points [com.example.service.AnimeLiveWallpaperService] (or a specific [serviceClassName]
+         * such as `AnimeLiveWallpaperAlternateService`) to a locally downloaded R2 live wallpaper
+         * file without blocking the Main thread on `SharedPreferences.commit()` fsync.
          */
-        fun setActiveLiveVideoFile(context: Context, file: File) {
+        fun setActiveLiveVideoFile(
+            context: Context,
+            file: File,
+            serviceClassName: String? = null,
+        ) {
+            val now = System.currentTimeMillis()
+            val absPath = file.absolutePath
+            cachedActiveFilePath = absPath
+            cachedActiveUpdatedAt = now
+
+            val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+                .putString(KEY_ACTIVE_FILE_PATH, absPath)
+                .putLong(KEY_ACTIVE_UPDATED_AT, now)
+            if (!serviceClassName.isNullOrBlank()) {
+                val suffix = serviceKeySuffix(serviceClassName)
+                cachedServiceSlots[suffix] = absPath to now
+                editor.putString("$PREFIX_SERVICE_PATH$suffix", absPath)
+                editor.putLong("$PREFIX_SERVICE_UPDATED_AT$suffix", now)
+            }
+            editor.apply()
+
+            val reloadIntent = Intent(ACTION_RELOAD_WALLPAPER).setPackage(context.packageName).apply {
+                if (!serviceClassName.isNullOrBlank()) {
+                    putExtra(EXTRA_TARGET_SERVICE_CLASS, serviceClassName)
+                }
+            }
+            context.sendBroadcast(reloadIntent)
+        }
+
+        /**
+         * Binds the currently staged active live video exclusively to [serviceClassName] right before
+         * launching `ACTION_CHANGE_LIVE_WALLPAPER`, preserving any different video running on the
+         * other alternating service (Android 14+ independent Home vs Lock live wallpapers).
+         */
+        fun bindActiveLiveVideoToService(context: Context, serviceClassName: String) {
+            if (serviceClassName.isBlank()) return
+            val activeFile = getActiveLiveVideoFile(context)
+            if (!activeFile.exists() || activeFile.length() <= 0L) return
+            val now = System.currentTimeMillis()
+            val absPath = activeFile.absolutePath
+            val suffix = serviceKeySuffix(serviceClassName)
+            cachedServiceSlots[suffix] = absPath to now
             val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             prefs.edit()
-                .putString(KEY_ACTIVE_FILE_PATH, file.absolutePath)
-                .putLong(KEY_ACTIVE_UPDATED_AT, System.currentTimeMillis())
-                .commit()
+                .putString("$PREFIX_SERVICE_PATH$suffix", absPath)
+                .putLong("$PREFIX_SERVICE_UPDATED_AT$suffix", now)
+                .apply()
             context.sendBroadcast(
-                Intent(ACTION_RELOAD_WALLPAPER).setPackage(context.packageName),
+                Intent(ACTION_RELOAD_WALLPAPER)
+                    .setPackage(context.packageName)
+                    .putExtra(EXTRA_TARGET_SERVICE_CLASS, serviceClassName),
             )
         }
 
-        fun getActiveLiveUpdatedAt(context: Context): Long {
-            val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            return prefs.getLong(KEY_ACTIVE_UPDATED_AT, 0L)
+        fun hasBoundServiceSlot(
+            context: Context,
+            serviceClassName: String,
+        ): Boolean {
+            if (serviceClassName.isBlank()) return false
+            val suffix = serviceKeySuffix(serviceClassName)
+            if (cachedServiceSlots.containsKey(suffix)) return true
+            val appCtx = context.applicationContext ?: context
+            val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            return !prefs.getString("$PREFIX_SERVICE_PATH$suffix", null).isNullOrBlank()
         }
 
-        fun getActiveLiveVideoFile(context: Context): File {
+        fun getActiveLiveUpdatedAt(
+            context: Context,
+            serviceClassName: String? = null,
+        ): Long {
+            val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            if (!serviceClassName.isNullOrBlank()) {
+                val suffix = serviceKeySuffix(serviceClassName)
+                cachedServiceSlots[suffix]?.second?.takeIf { it > 0L }?.let { return it }
+                val perServiceTs = prefs.getLong("$PREFIX_SERVICE_UPDATED_AT$suffix", 0L)
+                if (perServiceTs > 0L) return perServiceTs
+            }
+            val inMem = cachedActiveUpdatedAt
+            if (inMem >= 0L) return inMem
+            return prefs.getLong(KEY_ACTIVE_UPDATED_AT, 0L).also { cachedActiveUpdatedAt = it }
+        }
+
+        fun getActiveLiveVideoFile(
+            context: Context,
+            serviceClassName: String? = null,
+        ): File {
             val appCtx = context.applicationContext ?: context
             val filesRoot = appCtx.filesDir
             val cacheDir = appCtx.cacheDir
             val externalCacheDir = appCtx.externalCacheDir
             val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            val directPath = prefs.getString(KEY_ACTIVE_FILE_PATH, null)?.trim().orEmpty()
+
+            if (!serviceClassName.isNullOrBlank()) {
+                val suffix = serviceKeySuffix(serviceClassName)
+                val servicePath = cachedServiceSlots[suffix]?.first
+                    ?: prefs.getString("$PREFIX_SERVICE_PATH$suffix", null)?.trim()
+                if (!servicePath.isNullOrEmpty()) {
+                    resolveValidInternalFile(servicePath, filesRoot, cacheDir, externalCacheDir)?.let {
+                        return it
+                    }
+                }
+            }
+
+            val directPath = (cachedActiveFilePath ?: prefs.getString(KEY_ACTIVE_FILE_PATH, null))
+                ?.trim()
+                .orEmpty()
             if (directPath.isNotEmpty()) {
                 resolveValidInternalFile(directPath, filesRoot, cacheDir, externalCacheDir)?.let {
+                    cachedActiveFilePath = it.absolutePath
                     return it
                 }
             }
@@ -388,12 +489,15 @@ class MediaDownloadManager(
                         createdTemp.copyTo(finalFile, overwrite = true)
                     }
 
-                    // Commit synchronously before broadcasting reload so WallpaperService reads the new slot.
+                    // Update volatile cache immediately and persist asynchronously via apply()
+                    val updatedNow = System.currentTimeMillis()
+                    cachedActiveFilePath = finalFile.absolutePath
+                    cachedActiveUpdatedAt = updatedNow
                     prefs.edit()
                         .putString(KEY_ACTIVE_FILE, nextFileName)
                         .putString(KEY_ACTIVE_FILE_PATH, finalFile.absolutePath)
-                        .putLong(KEY_ACTIVE_UPDATED_AT, System.currentTimeMillis())
-                        .commit()
+                        .putLong(KEY_ACTIVE_UPDATED_AT, updatedNow)
+                        .apply()
 
                     context.sendBroadcast(
                         Intent(ACTION_RELOAD_WALLPAPER).setPackage(context.packageName),

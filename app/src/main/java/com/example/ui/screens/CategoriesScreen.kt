@@ -175,7 +175,7 @@ fun CategoriesScreen(
     val consentManager = remember(context) {
         (context.applicationContext as? KuroWallApplication)?.container?.consentManager
     }
-    val canRequestAds = consentManager?.canRequestAds?.collectAsStateWithLifecycle()?.value ?: true
+    val canRequestAds = consentManager?.canRequestAds?.collectAsStateWithLifecycle()?.value ?: false
 
     LaunchedEffect(resolvedAdManager, canRequestAds, seriesCollections.isNotEmpty()) {
         if (canRequestAds && seriesCollections.isNotEmpty()) {

@@ -151,6 +151,47 @@ class FileWallpaperLocalCache(
         }
     }
 
+    /**
+     * Streams a network [BufferedSource] directly to a temporary file on disk (validating leading `{`)
+     * and atomically renames onto [file], avoiding 6–12 MB UTF-16 `String` heap spikes on 2GB RAM devices.
+     */
+    suspend fun saveFromSource(source: BufferedSource): Boolean = withContext(Dispatchers.IO) {
+        val tmp = File(file.parentFile ?: File("."), "${file.name}.stream.tmp")
+        try {
+            file.parentFile?.mkdirs()
+            var sawLeadingBrace = false
+            var checkedLeadingNonWhitespace = false
+            val peeked = source.peek()
+            while (!peeked.exhausted()) {
+                val b = peeked.readByte().toInt() and 0xFF
+                if (b == ' '.code || b == '\n'.code || b == '\r'.code || b == '\t'.code || b == 0xEF || b == 0xBB || b == 0xBF) {
+                    continue
+                }
+                checkedLeadingNonWhitespace = true
+                sawLeadingBrace = (b == '{'.code)
+                break
+            }
+            if (!checkedLeadingNonWhitespace || !sawLeadingBrace) {
+                return@withContext false
+            }
+            val bytesWritten = tmp.sink().buffer().use { sink ->
+                sink.writeAll(source)
+            }
+            if (bytesWritten <= 2L) {
+                tmp.delete()
+                return@withContext false
+            }
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+            true
+        } catch (_: Throwable) {
+            runCatching { tmp.delete() }
+            false
+        }
+    }
+
     override suspend fun getLastUpdatedAtMs(): Long = withContext(Dispatchers.IO) {
         if (!file.exists()) return@withContext Long.MIN_VALUE
         file.lastModified().takeIf { it > 0L } ?: clock()

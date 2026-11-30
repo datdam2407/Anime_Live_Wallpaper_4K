@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.os.Build
 import android.util.DisplayMetrics
 import android.util.Log
@@ -19,7 +20,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -71,6 +71,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -83,9 +84,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -103,8 +104,12 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -130,7 +135,6 @@ import com.example.data.remote.NetworkModule
 import com.example.domain.model.AppWallpaper
 import com.example.domain.model.WallpaperScaleMode
 import com.example.domain.model.WallpaperTarget
-import com.example.service.DelogoEffect
 import com.example.ui.components.PremiumGoldBorderBrush
 import com.example.ui.theme.CrimsonBlade
 import com.example.ui.theme.CyberCyan
@@ -143,7 +147,10 @@ import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.PremiumGoldLight
 import com.example.ui.theme.PremiumGoldSurface
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.absoluteValue
 
 
@@ -278,8 +285,10 @@ fun DetailPreviewScreen(
             isFullScreen = false
         }
 
-        // Pre-warm neighbor pages at exact 1080x1920 size matching fullRequest for 100% Coil MemoryCache hit
+        // Pre-warm neighbor pages at exact 360x640 thumb size, and skip full-res prefetch on metered networks.
         val loader = context.imageLoader
+        val isMeteredNetwork = (context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)
+            ?.isActiveNetworkMetered == true
         listOf(settledPage - 1, settledPage + 1).forEach { neighborIdx ->
             val neighbor = (pagerEntries.getOrNull(neighborIdx) as? DetailPagerEntry.WallpaperPage)?.wallpaper
             if (neighbor != null) {
@@ -293,7 +302,7 @@ fun DetailPreviewScreen(
                         .diskCachePolicy(CachePolicy.ENABLED)
                         .build(),
                 )
-                if (!neighbor.isLive) {
+                if (!neighbor.isLive && !isMeteredNetwork) {
                     loader.enqueue(
                         ImageRequest.Builder(context)
                             .data(neighbor.imageUrl)
@@ -544,7 +553,7 @@ fun DetailPreviewScreen(
                         }
                     },
                     contentPadding = PaddingValues(horizontal = 42.dp),
-                    pageSpacing = 14.dp,
+                    pageSpacing = 24.dp,
                     beyondViewportPageCount = 1,
                     modifier = Modifier
                         .weight(1f)
@@ -614,21 +623,44 @@ fun DetailPreviewScreen(
 
 
                         is DetailPagerEntry.NativeAdPage -> {
-                            NativeAdCard(
-                                style = NativeAdStyle.FULL_PAGER,
-                                slotKey = entry.slotKey,
-                                modifier = cardTransformModifier,
-                            )
+                            Box(modifier = cardTransformModifier) {
+                                NativeAdCard(
+                                    style = NativeAdStyle.FULL_PAGER,
+                                    slotKey = entry.slotKey,
+                                    requestEnabled = isCurrentPage,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                if (!isSettledPage) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .pointerInput(page) {
+                                                awaitPointerEventScope {
+                                                    while (true) {
+                                                        val event = awaitPointerEvent()
+                                                        event.changes.forEach { it.consume() }
+                                                    }
+                                                }
+                                            },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
 
-                val isNearFullPagerAd = currentEntry is DetailPagerEntry.NativeAdPage ||
-                    (pagerState.isScrollInProgress && (
-                        pagerEntries.getOrNull(currentPage - 1) is DetailPagerEntry.NativeAdPage ||
-                            pagerEntries.getOrNull(currentPage + 1) is DetailPagerEntry.NativeAdPage
-                        ))
+                val hideDock by remember(pagerState, pagerEntries) {
+                    derivedStateOf {
+                        val pageIdx = pagerState.currentPage
+                        val entryAtPage = pagerEntries.getOrNull(pageIdx)
+                        entryAtPage !is DetailPagerEntry.WallpaperPage ||
+                            (pagerState.isScrollInProgress && (
+                                pagerEntries.getOrNull(pageIdx - 1) is DetailPagerEntry.NativeAdPage ||
+                                    pagerEntries.getOrNull(pageIdx + 1) is DetailPagerEntry.NativeAdPage
+                                ))
+                    }
+                }
 
                 if (currentWallpaper != null) {
                     val showExploreMore = !fallbackCategory.isNullOrBlank() &&
@@ -665,53 +697,73 @@ fun DetailPreviewScreen(
                             )
                         }
                     }
+                }
 
-                    if (!isNearFullPagerAd) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                                .padding(top = 14.dp, bottom = if (currentWallpaper.isLive) 6.dp else 10.dp)
-                                .testTag("detail_bottom_dock"),
-                        ) {
-                            HorizontalDivider(
-                                thickness = 1.dp,
-                                color = HairlineBorder.copy(alpha = 0.6f),
-                                modifier = Modifier.padding(bottom = 10.dp),
-                            )
-                            NativeAdCard(
-                                style = NativeAdStyle.DETAIL_BOTTOM,
-                                slotKey = "detail_bottom_dock",
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                // Keep DETAIL_BOTTOM dock permanently mounted with fixed height and >=40.dp top safe margin
+                // so the pager/Apply button never shift vertically under the user's finger during swipes.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(top = 40.dp, bottom = if (currentWallpaper?.isLive == true) 6.dp else 10.dp)
+                        .heightIn(min = 150.dp)
+                        .graphicsLayer {
+                            alpha = if (hideDock) 0f else 1f
                         }
+                        .testTag("detail_bottom_dock"),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = HairlineBorder.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(bottom = 10.dp),
+                        )
+                        NativeAdCard(
+                            style = NativeAdStyle.DETAIL_BOTTOM,
+                            slotKey = "detail_bottom_dock",
+                            requestEnabled = !hideDock,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
-                    if (currentWallpaper.isLive) {
-                        Row(
+                    if (hideDock) {
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                                .padding(bottom = 10.dp)
-                                .testTag("live_wallpaper_install_note"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Info,
-                                contentDescription = null,
-                                tint = CyberCyan.copy(alpha = 0.85f),
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(id = R.string.live_wallpaper_keep_installed_note),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = InkMuted,
-                            )
-                        }
+                                .matchParentSize()
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                },
+                        )
                     }
-                } else {
-                    Spacer(modifier = Modifier.height(10.dp))
+                }
+
+                if (currentWallpaper?.isLive == true) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 10.dp)
+                            .testTag("live_wallpaper_install_note"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = null,
+                            tint = CyberCyan.copy(alpha = 0.85f),
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(id = R.string.live_wallpaper_keep_installed_note),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkMuted,
+                        )
+                    }
                 }
             }
         }
@@ -1021,55 +1073,57 @@ private fun CarouselWallpaperCard(
                 )
             }
 
-            Button(
-                onClick = onSetWallpaperClick,
-                enabled = isApplyEnabled,
-                shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
-                border = when {
-                    !isApplyEnabled -> BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.45f))
-                    item.isLive -> BorderStroke(1.dp, PremiumGoldBorderBrush)
-                    else -> null
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (item.isLive) Color(0xE63D196E) else Color(0xCC2A2836),
-                    contentColor = InkWhite,
-                    disabledContainerColor = Color(0xD91E1E26),
-                    disabledContentColor = InkMuted.copy(alpha = 0.52f),
-                ),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .testTag(if (isActive) "set_wallpaper_button" else "set_wallpaper_side_${item.id}"),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
+            if (isActive) {
+                Button(
+                    onClick = onSetWallpaperClick,
+                    enabled = isApplyEnabled,
+                    shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
+                    border = when {
+                        !isApplyEnabled -> BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.45f))
+                        item.isLive -> BorderStroke(1.dp, PremiumGoldBorderBrush)
+                        else -> null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (item.isLive) Color(0xE63D196E) else Color(0xCC2A2836),
+                        contentColor = InkWhite,
+                        disabledContainerColor = Color(0xD91E1E26),
+                        disabledContentColor = InkMuted.copy(alpha = 0.52f),
+                    ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("set_wallpaper_button"),
                 ) {
-                    if (item.isLive) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_premium_crown),
-                            contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .size(width = 21.dp, height = 15.dp)
-                                .alpha(if (isApplyEnabled) 1f else 0.38f),
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Wallpaper,
-                            contentDescription = null,
-                            tint = if (isApplyEnabled) InkWhite else InkMuted.copy(alpha = 0.52f),
-                            modifier = Modifier.size(18.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        if (item.isLive) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_premium_crown),
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .size(width = 21.dp, height = 15.dp)
+                                    .alpha(if (isApplyEnabled) 1f else 0.38f),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Wallpaper,
+                                contentDescription = null,
+                                tint = if (isApplyEnabled) InkWhite else InkMuted.copy(alpha = 0.52f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (item.isLive) "Apply Live Wallpaper" else "Apply Wallpaper",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (isApplyEnabled) InkWhite else InkMuted.copy(alpha = 0.52f),
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (item.isLive) "Apply Live Wallpaper" else "Apply Wallpaper",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (isApplyEnabled) InkWhite else InkMuted.copy(alpha = 0.52f),
-                    )
                 }
             }
         }
@@ -1089,21 +1143,30 @@ private fun WallpaperMediaContent(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val previewMediaUri = remember(item.id, item.previewVideoUrl, item.videoUrl, item.isLive, context) {
-        if (!item.isLive) {
+    val previewMediaUri by produceState<String?>(
+        initialValue = if (item.isLive) item.effectivePreviewVideoUrl else null,
+        item.id,
+        item.previewVideoUrl,
+        item.videoUrl,
+        item.isLive,
+    ) {
+        value = if (!item.isLive) {
             null
         } else {
-            val appContainer = (context.applicationContext as? com.example.KuroWallApplication)?.container
-            val downloader = appContainer?.liveWallpaperDownloader
-            val localFile = downloader?.getCompatLocalFile(item.id)?.takeIf { it.exists() && it.length() > 0L }
-                ?: downloader?.getLocalFile(item.id)?.takeIf { it.exists() && it.length() > 0L }
-            localFile?.let { android.net.Uri.fromFile(it).toString() }
-                ?: item.effectivePreviewVideoUrl
+            withContext(Dispatchers.IO) {
+                val appContainer = (context.applicationContext as? com.example.KuroWallApplication)?.container
+                val downloader = appContainer?.liveWallpaperDownloader
+                val localFile = downloader?.getCompatLocalFile(item.id)?.takeIf { it.exists() && it.length() > 0L }
+                    ?: downloader?.getLocalFile(item.id)?.takeIf { it.exists() && it.length() > 0L }
+                localFile?.let { android.net.Uri.fromFile(it).toString() }
+                    ?: item.effectivePreviewVideoUrl
+            }
         }
     }
-    if (item.isLive && !previewMediaUri.isNullOrBlank()) {
+    val resolvedPreviewUri = previewMediaUri
+    if (item.isLive && !resolvedPreviewUri.isNullOrBlank()) {
         LiveMp4FullScreenPlayer(
-            videoUrl = previewMediaUri,
+            videoUrl = resolvedPreviewUri,
             fallbackVideoUrl = item.videoUrl,
             thumbnailUrl = item.thumbnailUrl,
             isActive = isActive,
@@ -1219,6 +1282,27 @@ private fun WallpaperMediaContent(
 
 
 @OptIn(UnstableApi::class)
+private object DetailVideoPreviewCache {
+    private const val MAX_PREVIEW_CACHE_BYTES = 96L * 1024L * 1024L
+    @Volatile
+    private var simpleCache: SimpleCache? = null
+
+    fun get(context: Context): SimpleCache? {
+        simpleCache?.let { return it }
+        return synchronized(this) {
+            simpleCache ?: runCatching {
+                val cacheDir = File(context.applicationContext.cacheDir, "media3_preview_cache")
+                SimpleCache(
+                    cacheDir,
+                    LeastRecentlyUsedCacheEvictor(MAX_PREVIEW_CACHE_BYTES),
+                    StandaloneDatabaseProvider(context.applicationContext),
+                )
+            }.getOrNull()?.also { simpleCache = it }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
 private class SharedDetailExoPlayer(
     private val appContext: Context,
 ) {
@@ -1243,7 +1327,6 @@ private class SharedDetailExoPlayer(
     private var activePlayerView: PlayerView? = null
     private var activeListener: Player.Listener? = null
     private var activeVideoUrl: String? = null
-    private var activeUseEffects: Boolean? = null
 
     private fun getOrCreatePlayer(): ExoPlayer {
         internalPlayer?.let { return it }
@@ -1255,9 +1338,17 @@ private class SharedDetailExoPlayer(
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(20_000)
             .setReadTimeoutMs(30_000)
-        val mediaSourceFactory = DefaultMediaSourceFactory(
-            DefaultDataSource.Factory(appContext, httpDataSourceFactory),
-        )
+        val upstreamFactory = DefaultDataSource.Factory(appContext, httpDataSourceFactory)
+        val cache = DetailVideoPreviewCache.get(appContext)
+        val dataSourceFactory = if (cache != null) {
+            CacheDataSource.Factory()
+                .setCache(cache)
+                .setUpstreamDataSourceFactory(upstreamFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        } else {
+            upstreamFactory
+        }
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(1500, 3000, 500, 1000)
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -1279,7 +1370,6 @@ private class SharedDetailExoPlayer(
         playerView: PlayerView?,
         videoUrl: String,
         muted: Boolean,
-        useEffects: Boolean,
         listener: Player.Listener,
         onReadyStateSnapshot: (Boolean) -> Unit,
     ) {
@@ -1303,11 +1393,6 @@ private class SharedDetailExoPlayer(
         }
 
         updateAudioConfig(ownerToken, muted)
-
-        if (activeUseEffects != useEffects) {
-            player.setVideoEffects(if (useEffects) listOf(DelogoEffect()) else emptyList())
-            activeUseEffects = useEffects
-        }
 
         if (playerView != null && playerView.player !== player) {
             playerView.player = player
@@ -1383,7 +1468,6 @@ private class SharedDetailExoPlayer(
         activePlayerView = null
         activeOwnerToken = null
         activeVideoUrl = null
-        activeUseEffects = null
         player.playWhenReady = false
         player.clearVideoSurface()
         player.stop()
@@ -1404,7 +1488,6 @@ private fun LiveMp4FullScreenPlayer(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val density = LocalDensity.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var isHostResumed by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -1440,14 +1523,12 @@ private fun LiveMp4FullScreenPlayer(
         }
     }
 
-    BoxWithConstraints(modifier = modifier) {
-        val targetWidthPx = with(density) { maxWidth.roundToPx().coerceIn(360, 1080) }
-        val targetHeightPx = with(density) { maxHeight.roundToPx().coerceIn(480, 1920) }
+    Box(modifier = modifier) {
         var bypassThumbCache by remember(thumbnailUrl) { mutableStateOf(false) }
-        val thumbRequest = remember(thumbnailUrl, bypassThumbCache, targetWidthPx, targetHeightPx) {
+        val thumbRequest = remember(thumbnailUrl, bypassThumbCache) {
             ImageRequest.Builder(context)
                 .data(thumbnailUrl)
-                .size(targetWidthPx, targetHeightPx)
+                .size(540, 960)
                 .precision(Precision.INEXACT)
                 .scale(Scale.FILL)
                 .memoryCachePolicy(if (bypassThumbCache) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
@@ -1527,11 +1608,9 @@ private fun ActiveExoPlayerOverlay(
     val latestOnReadyChanged by rememberUpdatedState(onReadyChanged)
     val latestOnFatalError by rememberUpdatedState(onFatalError)
     val latestMuted by rememberUpdatedState(muted)
-    // Disabled by default for Zero-Copy hardware TextureView output (R2 videos are pre-cleaned via FFmpeg).
-    var useEffects by remember(videoUrl) { mutableStateOf(DelogoEffect.shouldEnableRuntimeDelogo()) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
-    DisposableEffect(sharedExoPlayer, ownerToken, videoUrl, useEffects) {
+    DisposableEffect(sharedExoPlayer, ownerToken, videoUrl) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 latestOnReadyChanged(playbackState == Player.STATE_READY)
@@ -1545,16 +1624,12 @@ private fun ActiveExoPlayerOverlay(
                 runCatching {
                     Log.e(
                         "LIVE_DEBUG",
-                        "ExoPlayer error url=$videoUrl useEffects=$useEffects code=${error.errorCodeName}",
+                        "ExoPlayer error url=$videoUrl code=${error.errorCodeName}",
                         error,
                     )
                 }
                 latestOnReadyChanged(false)
-                if (useEffects) {
-                    useEffects = false
-                } else {
-                    latestOnFatalError(error)
-                }
+                latestOnFatalError(error)
             }
         }
         sharedExoPlayer.activate(
@@ -1562,7 +1637,6 @@ private fun ActiveExoPlayerOverlay(
             playerView = playerViewRef,
             videoUrl = videoUrl,
             muted = latestMuted,
-            useEffects = useEffects,
             listener = listener,
             onReadyStateSnapshot = { ready -> latestOnReadyChanged(ready) },
         )

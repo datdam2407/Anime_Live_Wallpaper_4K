@@ -350,24 +350,24 @@ private fun RatingThreePhoneShowcaseCard(
         }
 
         // Center: Stacked 3-Phone Material You Android 12 Showcase cascading to the right
-        BoxWithConstraints(
+        Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = 18.dp, bottom = 36.dp, start = 16.dp, end = 16.dp),
         ) {
-            val frontHeight = (maxHeight * 0.98f).coerceIn(184.dp, 220.dp)
-            val frontWidth = frontHeight * 0.48f
+            val frontHeight = 202.dp
+            val frontWidth = 97.dp
 
-            val midHeight = frontHeight * 0.86f
-            val midWidth = frontWidth * 0.86f
+            val midHeight = 174.dp
+            val midWidth = 83.dp
 
-            val backHeight = frontHeight * 0.74f
-            val backWidth = frontWidth * 0.74f
+            val backHeight = 149.dp
+            val backWidth = 72.dp
 
-            val cascadeShiftMid = (frontWidth * 0.66f).coerceAtMost(maxWidth * 0.24f)
-            val cascadeShiftBack = (frontWidth * 1.24f).coerceAtMost(maxWidth * 0.42f)
-            val centerAnchorOffset = -(cascadeShiftBack * 0.42f)
+            val cascadeShiftMid = 64.dp
+            val cascadeShiftBack = 120.dp
+            val centerAnchorOffset = (-50).dp
 
             Box(
                 contentAlignment = Alignment.Center,
