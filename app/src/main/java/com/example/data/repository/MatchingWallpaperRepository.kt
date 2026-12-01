@@ -1,10 +1,12 @@
 package com.example.data.repository
 
 import android.util.Log
+import com.example.core.util.UserFacingErrorMapper
 import com.example.data.local.FileWallpaperLocalCache
 import com.example.data.local.InMemoryWallpaperLocalCache
 import com.example.data.local.WallpaperLocalCache
 import com.example.data.remote.NetworkModule
+import com.kuroanimelivewallpapers.app.BuildConfig
 import com.example.domain.model.LiveSearchSuggestion
 import com.example.domain.model.MatchingCatalogResponse
 import com.example.domain.model.MatchingFilterTab
@@ -139,6 +141,9 @@ class MatchingWallpaperRepository(
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
     val hasItemsInMemory: Boolean
         get() = rawItems.isNotEmpty()
 
@@ -172,6 +177,8 @@ class MatchingWallpaperRepository(
         val seenKeys = HashSet<String>()
         val groupStartsWith = ArrayList<LiveSearchSuggestion>()
         val groupContains = ArrayList<LiveSearchSuggestion>()
+        val tagStartsWith = ArrayList<LiveSearchSuggestion>()
+        val tagContains = ArrayList<LiveSearchSuggestion>()
         val titleStartsWith = ArrayList<LiveSearchSuggestion>()
         val titleContains = ArrayList<LiveSearchSuggestion>()
 
@@ -210,7 +217,38 @@ class MatchingWallpaperRepository(
             if (isStartsWith) groupStartsWith.add(suggestion) else groupContains.add(suggestion)
         }
 
-        // 2. Title suggestions from matching_wallpapers_v1.json
+        // 2. Tag suggestions strictly from matching_wallpapers_v1.json items
+        val tagCounts = LinkedHashMap<String, Int>()
+        for (item in source) {
+            for (rawTag in item.tags) {
+                val cleanTag = rawTag.trim().removePrefix("#").trim().lowercase()
+                if (cleanTag.isNotEmpty()) {
+                    tagCounts[cleanTag] = (tagCounts[cleanTag] ?: 0) + 1
+                }
+            }
+        }
+        val groupNormalizedKeys = groupTabs.flatMap { listOf(it.label.toSearchKey(), it.tagKey.toSearchKey()) }.toSet()
+        for ((tag, count) in tagCounts) {
+            val tagKey = tag.toSearchKey()
+            if (tagKey in groupNormalizedKeys) continue
+            val isStartsWith = tag.startsWith(queryLower) ||
+                (queryKey.isNotEmpty() && tagKey.startsWith(queryKey))
+            val isContains = !isStartsWith && (
+                tag.contains(queryLower) ||
+                    (queryKey.isNotEmpty() && tagKey.contains(queryKey))
+                )
+            if (!isStartsWith && !isContains) continue
+            if (!seenKeys.add("tag:$tag")) continue
+            val suggestion = LiveSearchSuggestion(
+                label = "#$tag",
+                query = tag,
+                type = SearchSuggestionType.TAG,
+                count = count,
+            )
+            if (isStartsWith) tagStartsWith.add(suggestion) else tagContains.add(suggestion)
+        }
+
+        // 3. Title suggestions from matching_wallpapers_v1.json
         for (item in source) {
             val title = item.title.trim()
             if (title.isEmpty()) continue
@@ -245,8 +283,10 @@ class MatchingWallpaperRepository(
         }
         appendAll(groupStartsWith)
         appendAll(titleStartsWith)
+        appendAll(tagStartsWith)
         appendAll(groupContains)
         appendAll(titleContains)
+        appendAll(tagContains)
         return combined
     }
 
@@ -334,7 +374,9 @@ class MatchingWallpaperRepository(
                 }
             } catch (err: Exception) {
                 if (err is CancellationException) throw err
-                runCatching { Log.w(TAG, "Failed to hydrate matching catalog from disk cache: ${err.message}") }
+                if (BuildConfig.DEBUG) {
+                    runCatching { Log.w(TAG, "Failed to hydrate matching catalog from disk cache: ${err.message}") }
+                }
                 emptyList()
             }
 
@@ -345,6 +387,7 @@ class MatchingWallpaperRepository(
                     lastFetchedAtMs = cachedAt
                 }
                 publishComputedLists(parsed)
+                _errorMessage.value = null
                 true
             } else {
                 false
@@ -375,7 +418,7 @@ class MatchingWallpaperRepository(
                 _isLoading.value = true
             }
             try {
-                val remoteJson = fetchRemoteJsonOrNull(forceRefresh = forceRefresh)
+                val (remoteJson, fetchError) = fetchRemoteJsonWithError(forceRefresh = forceRefresh)
                 if (!remoteJson.isNullOrBlank()) {
                     val parsedRemote = parseJson(remoteJson)
                     if (parsedRemote.isNotEmpty()) {
@@ -383,7 +426,19 @@ class MatchingWallpaperRepository(
                         lastFetchedAtMs = clock()
                         isDiskHydrated = true
                         publishComputedLists(parsedRemote)
-                        return@withLock parsedRemote
+                        _errorMessage.value = null
+                        return@withLock rawItems
+                    }
+                }
+                if (rawItems.isEmpty()) {
+                    _errorMessage.value = if (fetchError != null) {
+                        UserFacingErrorMapper.mapThrowable(
+                            throwable = fetchError,
+                            tag = TAG,
+                            debugContext = "loadMatchingWallpapers",
+                        )
+                    } else {
+                        UserFacingErrorMapper.GENERIC_WALLPAPER_ERROR
                     }
                 }
                 rawItems
@@ -440,22 +495,30 @@ class MatchingWallpaperRepository(
         _allItems.value = cleanItems
     }
 
-    private fun fetchRemoteJsonOrNull(forceRefresh: Boolean): String? {
+    private fun fetchRemoteJsonWithError(forceRefresh: Boolean): Pair<String?, Throwable?> {
+        var lastErr: Throwable? = null
         val primary = runCatching {
             executeJsonRequest(url = CDN_URL, forceNetwork = forceRefresh)
         }.onFailure { err ->
             if (err is CancellationException) throw err
-            runCatching { Log.w(TAG, "Matching catalog CDN failed (${err.message}); failing over to GitHub Raw") }
+            lastErr = err
+            if (BuildConfig.DEBUG) {
+                runCatching { Log.w(TAG, "Matching catalog CDN failed (${err.message}); failing over to GitHub Raw") }
+            }
         }.getOrNull()
-        if (!primary.isNullOrBlank()) return primary
+        if (!primary.isNullOrBlank()) return primary to null
 
         val fallbackUrl = if (forceRefresh) "$FALLBACK_URL?t=${clock()}" else FALLBACK_URL
-        return runCatching {
+        val fallback = runCatching {
             executeJsonRequest(url = fallbackUrl, forceNetwork = forceRefresh)
         }.onFailure { err ->
             if (err is CancellationException) throw err
-            runCatching { Log.w(TAG, "Matching catalog GitHub Raw failed (${err.message})") }
+            lastErr = err
+            if (BuildConfig.DEBUG) {
+                runCatching { Log.w(TAG, "Matching catalog GitHub Raw failed (${err.message})") }
+            }
         }.getOrNull()
+        return if (!fallback.isNullOrBlank()) fallback to null else null to lastErr
     }
 
     private fun executeJsonRequest(url: String, forceNetwork: Boolean): String {

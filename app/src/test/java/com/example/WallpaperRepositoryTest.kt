@@ -22,8 +22,10 @@ import com.example.domain.model.StaticFilterState
 import com.example.domain.model.TrendingAnimeTopic
 import com.example.domain.model.WallpaperFilter
 import com.example.domain.model.toSearchKey
+import com.example.ui.screens.toActiveFilterChips
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
@@ -47,7 +49,8 @@ class WallpaperRepositoryTest {
         private val cacheFlow = MutableStateFlow<Map<String, List<CachedWallpaperEntity>>>(emptyMap())
         private val meta = mutableMapOf<String, QueryCacheMetaEntity>()
 
-        override fun observeFavorites(): Flow<List<FavoriteWallpaperEntity>> = favorites
+        override fun observeFavorites(): Flow<List<FavoriteWallpaperEntity>> =
+            favorites.map { list -> list.sortedByDescending { it.savedAt } }
         override fun observeFavoriteIds(): Flow<List<String>> = favorites.map { list -> list.map { it.id } }
         override suspend fun isFavorite(id: String): Boolean = favorites.value.any { it.id == id }
         override suspend fun insertFavorite(entity: FavoriteWallpaperEntity) {
@@ -2201,6 +2204,663 @@ class WallpaperRepositoryTest {
         } finally {
             tempFile.delete()
         }
+    }
+
+    @Test
+    fun `favorite round-trip preserves Double category, tags, and Live previewVideoUrl and classifies isDoubleFavorite without double_ prefix`() = runTest {
+        val dao = FakeWallpaperDao()
+        val repo = WallpaperRepository(
+            redditApi = emptyReddit,
+            wallpaperDao = dao,
+        )
+
+        val doubleWithoutPrefix = com.example.domain.model.AppWallpaper(
+            id = "pair_gojo_geto_custom_01",
+            title = "Gojo & Geto Lock/Home Set",
+            animeSeries = "Jujutsu Kaisen",
+            category = "Double",
+            imageUrl = "https://cdn.example.com/double/gojo_lock.webp",
+            thumbnailUrl = "https://cdn.example.com/double/gojo_thumb.webp",
+            isLive = false,
+            width = 1440,
+            height = 3200,
+            source = "R2",
+            tags = listOf("double", "lockscreen", "homescreen"),
+        )
+
+        val liveWithPreviewUrl = com.example.domain.model.AppWallpaper(
+            id = "live_sukuna_shrine_01",
+            title = "Malevolent Shrine Live",
+            animeSeries = "Jujutsu Kaisen",
+            category = "Live",
+            imageUrl = "https://cdn.example.com/live/sukuna_thumb.webp",
+            thumbnailUrl = "https://cdn.example.com/live/sukuna_thumb.webp",
+            videoUrl = "https://cdn.example.com/live/sukuna_full.mp4",
+            previewVideoUrl = "https://cdn.example.com/live/sukuna_preview.mp4",
+            isLive = true,
+            width = 1080,
+            height = 1920,
+            source = "R2",
+            tags = listOf("live", "sukuna", "domain"),
+        )
+
+        assertTrue(repo.toggleFavorite(doubleWithoutPrefix))
+        assertTrue(repo.toggleFavorite(liveWithPreviewUrl))
+
+        val savedFavorites = repo.observeFavorites().first()
+        assertEquals(2, savedFavorites.size)
+
+        val restoredDouble = savedFavorites.first { it.id == "pair_gojo_geto_custom_01" }
+        assertEquals("Double", restoredDouble.category)
+        assertEquals(listOf("double", "lockscreen", "homescreen"), restoredDouble.tags)
+        assertFalse(restoredDouble.id.startsWith("double_"))
+        assertTrue(com.example.ui.screens.isDoubleFavorite(restoredDouble))
+        assertTrue(
+            com.example.ui.screens.isDoubleFavorite(
+                restoredDouble.copy(category = "Anime"),
+            ),
+        )
+
+        val restoredLive = savedFavorites.first { it.id == "live_sukuna_shrine_01" }
+        assertTrue(restoredLive.isLive)
+        assertEquals("https://cdn.example.com/live/sukuna_full.mp4", restoredLive.videoUrl)
+        assertEquals("https://cdn.example.com/live/sukuna_preview.mp4", restoredLive.previewVideoUrl)
+        assertEquals(listOf("live", "sukuna", "domain"), restoredLive.tags)
+    }
+
+    @Test
+    fun `KuroWallDatabase MIGRATION_3_4 adds extraUrlsCsv column to favorite_wallpapers without destructive fallback`() {
+        val migration = com.example.data.local.KuroWallDatabase.MIGRATION_3_4
+        assertEquals(3, migration.startVersion)
+        assertEquals(4, migration.endVersion)
+
+        val executedSql = mutableListOf<String>()
+        val dbProxy = java.lang.reflect.Proxy.newProxyInstance(
+            androidx.sqlite.db.SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(androidx.sqlite.db.SupportSQLiteDatabase::class.java),
+        ) { _, method, args ->
+            if (method.name == "execSQL" && args != null && args.isNotEmpty()) {
+                executedSql += args[0] as String
+            }
+            null
+        } as androidx.sqlite.db.SupportSQLiteDatabase
+
+        migration.migrate(dbProxy)
+
+        assertEquals(
+            listOf("ALTER TABLE favorite_wallpapers ADD COLUMN extraUrlsCsv TEXT NOT NULL DEFAULT ''"),
+            executedSql,
+        )
+    }
+
+    @Test
+    fun `favorite round-trip persists and restores extraUrlsCsv for Double and 3-phone Matching sets`() = runTest {
+        val dao = FakeWallpaperDao()
+        val repo = WallpaperRepository(
+            redditApi = emptyReddit,
+            wallpaperDao = dao,
+        )
+
+        val doubleItem = com.example.domain.model.DoubleWallpaperItem(
+            id = "double_sung_jinwoo_07",
+            title = "Sung Jin-Woo Arise Pair",
+            category = "Anime",
+            series = "Solo Leveling",
+            lockThumbUrl = "https://cdn.example.com/double/lock_thumb.webp",
+            homeThumbUrl = "https://cdn.example.com/double/home_thumb.webp",
+            lockFullUrl = "https://cdn.example.com/double/lock_full.webp",
+            homeFullUrl = "https://cdn.example.com/double/home_full.webp",
+        )
+
+        val matchingItem = com.example.domain.model.MatchingWallpaperItem(
+            id = "trio_jjk_03",
+            title = "JJK First Years Trio",
+            groupType = "3_friends",
+            isHot = true,
+            addedAt = "2026-04-20",
+            parts = listOf(
+                com.example.domain.model.MatchingPart(
+                    label = "Phone 1",
+                    thumbUrl = "https://cdn.example.com/match/p1_thumb.webp",
+                    fullUrl = "https://cdn.example.com/match/p1_full.webp",
+                ),
+                com.example.domain.model.MatchingPart(
+                    label = "Phone 2",
+                    thumbUrl = "https://cdn.example.com/match/p2_thumb.webp",
+                    fullUrl = "https://cdn.example.com/match/p2_full.webp",
+                ),
+                com.example.domain.model.MatchingPart(
+                    label = "Phone 3",
+                    thumbUrl = "https://cdn.example.com/match/p3_thumb.webp",
+                    fullUrl = "https://cdn.example.com/match/p3_full.webp",
+                ),
+            ),
+            tags = listOf("hot", "3_friends"),
+        )
+
+        assertTrue(repo.toggleFavorite(doubleItem.toFavoriteWallpaper()))
+        assertTrue(repo.toggleFavorite(matchingItem.toFavoriteWallpaper()))
+
+        val restored = repo.observeFavorites().first()
+        assertEquals(2, restored.size)
+
+        // Verify Double convention: category="Double", thumbnailUrl=lockThumbUrl, imageUrl=lockFullUrl, extraUrlsCsv="$homeThumbUrl|$homeFullUrl"
+        val savedDouble = restored.first { it.id == "double_sung_jinwoo_07" }
+        assertEquals("Double", savedDouble.category)
+        assertEquals(doubleItem.lockThumbUrl, savedDouble.thumbnailUrl)
+        assertEquals(doubleItem.lockFullUrl, savedDouble.imageUrl)
+        assertEquals(
+            "${doubleItem.homeThumbUrl}|${doubleItem.homeFullUrl}",
+            savedDouble.extraUrlsCsv,
+        )
+        assertTrue(com.example.ui.screens.isDoubleFavorite(savedDouble))
+        val reconstructedDouble = com.example.domain.model.DoubleWallpaperItem.fromFavoriteWallpaper(savedDouble)
+        assertEquals(doubleItem.lockThumbUrl, reconstructedDouble?.lockThumbUrl)
+        assertEquals(doubleItem.lockFullUrl, reconstructedDouble?.lockFullUrl)
+        assertEquals(doubleItem.homeThumbUrl, reconstructedDouble?.homeThumbUrl)
+        assertEquals(doubleItem.homeFullUrl, reconstructedDouble?.homeFullUrl)
+
+        // Verify Matching convention: category="Matching", parts[0] in thumb/image, remaining in extraUrlsCsv="p2Thumb::p2Full|p3Thumb::p3Full"
+        val savedMatching = restored.first { it.id == "matching_trio_jjk_03" }
+        assertEquals("Matching", savedMatching.category)
+        assertEquals("https://cdn.example.com/match/p1_thumb.webp", savedMatching.thumbnailUrl)
+        assertEquals("https://cdn.example.com/match/p1_full.webp", savedMatching.imageUrl)
+        assertEquals(
+            "https://cdn.example.com/match/p2_thumb.webp::https://cdn.example.com/match/p2_full.webp|" +
+                "https://cdn.example.com/match/p3_thumb.webp::https://cdn.example.com/match/p3_full.webp",
+            savedMatching.extraUrlsCsv,
+        )
+        assertTrue(com.example.ui.screens.isMatchingFavorite(savedMatching))
+        val parsedParts = com.example.domain.model.MatchingWallpaperItem.parsePartsFromFavorite(savedMatching)
+        assertEquals(3, parsedParts.size)
+        assertEquals("https://cdn.example.com/match/p1_thumb.webp", parsedParts[0].thumbUrl)
+        assertEquals("https://cdn.example.com/match/p2_thumb.webp", parsedParts[1].thumbUrl)
+        assertEquals("https://cdn.example.com/match/p2_full.webp", parsedParts[1].fullUrl)
+        assertEquals("https://cdn.example.com/match/p3_thumb.webp", parsedParts[2].thumbUrl)
+        assertEquals("https://cdn.example.com/match/p3_full.webp", parsedParts[2].fullUrl)
+        val reconstructedMatching = com.example.domain.model.MatchingWallpaperItem.fromFavoriteWallpaper(savedMatching)
+        assertEquals("trio_jjk_03", reconstructedMatching?.id)
+        assertEquals(3, reconstructedMatching?.parts?.size)
+    }
+
+    @Test
+    fun aiWallpaperRepository_failsOverFromHtmlCdnToGithubRaw_mapsFields_andSearches() = kotlinx.coroutines.runBlocking {
+        val sampleJson = """
+            {
+              "version": 1,
+              "updatedAt": "2026-04-20T00:00:00Z",
+              "total": 3,
+              "wallpapers": [
+                {
+                  "id": "ai_001",
+                  "title": "Cyberpunk Shrine Neon",
+                  "category": "AI",
+                  "thumbUrl": "https://pub-xxx.r2.dev/ai/t/ai_001.webp",
+                  "fullUrl": "https://pub-xxx.r2.dev/ai/f/ai_001.webp",
+                  "width": 1440,
+                  "height": 2560,
+                  "sizeMb": 2.4,
+                  "dominantColor": "#1A1025",
+                  "tone": "purple",
+                  "addedAt": "2026-04-20"
+                },
+                {
+                  "id": "ai_001",
+                  "title": "Duplicate Should Be Dropped",
+                  "category": "AI",
+                  "thumbUrl": "https://pub-xxx.r2.dev/ai/t/ai_001_dup.webp",
+                  "fullUrl": "https://pub-xxx.r2.dev/ai/f/ai_001_dup.webp"
+                },
+                {
+                  "id": "ai_002",
+                  "title": "Sakura Moonlight Samurai",
+                  "category": "AI",
+                  "thumbUrl": "https://pub-xxx.r2.dev/ai/t/ai_002.webp",
+                  "fullUrl": "https://pub-xxx.r2.dev/ai/f/ai_002.webp",
+                  "width": 1080,
+                  "height": 1920,
+                  "sizeMb": 1.8,
+                  "dominantColor": "#F472B6",
+                  "tone": "pink",
+                  "addedAt": "2026-04-20"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val requestedUrls = mutableListOf<String>()
+        val client = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                requestedUrls.add(url)
+                if (url.contains("cdn.jsdelivr.net")) {
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(
+                            "<!DOCTYPE html><html><body>CDN temporary error</body></html>"
+                                .toResponseBody("text/html".toMediaType()),
+                        )
+                        .build()
+                } else {
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(sampleJson.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        var nowMs = 1_000_000L
+        val tempFile = java.io.File.createTempFile("ai_catalog_test_", ".json")
+        tempFile.delete()
+        try {
+            val repo = com.example.data.repository.AiWallpaperRepository(
+                cacheFile = tempFile,
+                okHttpClient = client,
+                clock = { nowMs },
+            )
+
+            val loaded = repo.getAiWallpapers(forceRefresh = false)
+            assertEquals(2, loaded.size)
+            assertEquals(2, requestedUrls.size)
+            assertTrue(requestedUrls[0].startsWith(com.example.data.repository.AiWallpaperRepository.CDN_URL))
+            assertTrue(requestedUrls[1].startsWith(com.example.data.repository.AiWallpaperRepository.FALLBACK_URL))
+
+            val first = loaded[0]
+            assertEquals("ai_001", first.id)
+            assertEquals("Cyberpunk Shrine Neon", first.title)
+            assertEquals("Cyberpunk Shrine Neon", first.animeSeries)
+            assertEquals("AI Art", first.category)
+            assertFalse(first.isLive)
+            assertEquals("#1A1025", first.dominantColor)
+            assertEquals("purple", first.tone)
+            assertEquals(1440, first.width)
+            assertEquals(2560, first.height)
+            assertEquals(2.4, first.sizeMb ?: 0.0, 0.001)
+            assertTrue(first.precomputedSearchKey.contains("cyberpunk"))
+            assertTrue(first.precomputedSearchKey.contains("purple"))
+            assertTrue(first.precomputedSearchKey.contains("ai"))
+
+            // Subsequent call within 6h TTL returns from memory without network hit
+            nowMs += 60_000L
+            val cached = repo.getAiWallpapers(forceRefresh = false)
+            assertEquals(2, cached.size)
+            assertEquals(2, requestedUrls.size)
+
+            // Search by title + tone + "ai"
+            assertEquals(listOf("ai_001"), repo.searchAiWallpapers("cyberpunk purple").map { it.id })
+            assertEquals(listOf("ai_002"), repo.searchAiWallpapers("sakura").map { it.id })
+            assertEquals(2, repo.searchAiWallpapers("ai").size)
+
+            // Autocomplete suggestions prioritize startsWith ahead of contains
+            val suggestions = repo.getSearchSuggestions("sa", limit = 8)
+            assertTrue(suggestions.isNotEmpty())
+            assertEquals("Sakura Moonlight Samurai", suggestions.first().label)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun aiWallpaperRepository_mapsNetworkFailureThroughUserFacingErrorMapper() = kotlinx.coroutines.runBlocking {
+        val failingClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor {
+                throw java.net.UnknownHostException("cdn.jsdelivr.net: No address associated with hostname")
+            }
+            .build()
+
+        val repo = com.example.data.repository.AiWallpaperRepository(
+            localCache = com.example.data.local.InMemoryWallpaperLocalCache(),
+            okHttpClient = failingClient,
+        )
+
+        val result = repo.getAiWallpapers(forceRefresh = true)
+        assertTrue(result.isEmpty())
+        val error = repo.errorMessage.value
+        org.junit.Assert.assertNotNull(error)
+        assertFalse(error!!.contains("jsdelivr", ignoreCase = true))
+        assertFalse(error.contains("https://", ignoreCase = true))
+        assertFalse(error.contains("UnknownHostException", ignoreCase = true))
+    }
+
+    @Test
+    fun `favorites batch remove and UNDO restore preserve category, tags, previewVideoUrl, extraUrlsCsv, and savedAt order`() = runTest {
+        var fakeClock = 1_760_000_000_000L
+        val dao = FakeWallpaperDao()
+        val repo = WallpaperRepository(
+            redditApi = emptyReddit,
+            wallpaperDao = dao,
+            clock = { fakeClock },
+        )
+
+        val liveFav = com.example.domain.model.AppWallpaper(
+            id = "live_gojo_01",
+            title = "Gojo Hollow Purple",
+            animeSeries = "Jujutsu Kaisen",
+            category = "Live",
+            imageUrl = "https://cdn.example.com/live/gojo.webp",
+            thumbnailUrl = "https://cdn.example.com/live/gojo_t.webp",
+            videoUrl = "https://cdn.example.com/live/gojo_full.mp4",
+            previewVideoUrl = "https://cdn.example.com/live/gojo_preview.mp4",
+            isLive = true,
+            tags = listOf("live", "jjk"),
+        )
+        val doubleFav = com.example.domain.model.DoubleWallpaperItem(
+            id = "double_zoro_02",
+            title = "Zoro King of Hell",
+            category = "Double",
+            series = "One Piece",
+            lockThumbUrl = "https://cdn.example.com/double/zoro_lock_t.webp",
+            homeThumbUrl = "https://cdn.example.com/double/zoro_home_t.webp",
+            lockFullUrl = "https://cdn.example.com/double/zoro_lock_f.webp",
+            homeFullUrl = "https://cdn.example.com/double/zoro_home_f.webp",
+        ).toFavoriteWallpaper()
+        val aiFav = com.example.domain.model.AppWallpaper(
+            id = "ai_neon_samurai_03",
+            title = "Neon Samurai",
+            animeSeries = "AI Art",
+            category = "AI Art",
+            imageUrl = "https://cdn.example.com/ai/samurai_f.webp",
+            thumbnailUrl = "https://cdn.example.com/ai/samurai_t.webp",
+            isLive = false,
+            tags = listOf("ai art", "neon"),
+        )
+        val spatialFav = com.example.domain.model.SpatialWallpaperItem(
+            id = "depth_sakura_04",
+            title = "Sakura 3D Depth",
+            category = "3D Spatial",
+            tags = listOf("sakura"),
+            thumbUrl = "https://cdn.example.com/spatial/sakura_t.webp",
+            fullUrl = "https://cdn.example.com/spatial/sakura_f.webp",
+        ).toAppWallpaper()
+
+        assertTrue(repo.toggleFavorite(liveFav))
+        fakeClock += 1_000L
+        assertTrue(repo.toggleFavorite(doubleFav))
+        fakeClock += 1_000L
+        assertTrue(repo.toggleFavorite(aiFav))
+        fakeClock += 1_000L
+        assertTrue(repo.toggleFavorite(spatialFav))
+
+        val beforeRemove = repo.observeFavorites().first()
+        assertEquals(listOf("spatial_depth_sakura_04", "ai_neon_samurai_03", "double_zoro_02", "live_gojo_01"), beforeRemove.map { it.id })
+
+        // Verify mutually exclusive filter tab classification
+        assertTrue(com.example.ui.screens.isSpatialFavorite(beforeRemove[0]))
+        assertTrue(com.example.ui.screens.isAiArtFavorite(beforeRemove[1]))
+        assertFalse(com.example.ui.screens.isStaticArtworkFavorite(beforeRemove[1]))
+        assertTrue(com.example.ui.screens.isDoubleFavorite(beforeRemove[2]))
+        assertTrue(beforeRemove[3].isLive)
+
+        // Verify offline SpatialWallpaperItem fallback
+        val reconstructedSpatial = com.example.domain.model.SpatialWallpaperItem.fromFavoriteWallpaper(beforeRemove[0])
+        org.junit.Assert.assertNotNull(reconstructedSpatial)
+        assertEquals("depth_sakura_04", reconstructedSpatial?.id)
+        assertEquals("https://cdn.example.com/spatial/sakura_f.webp", reconstructedSpatial?.fullUrl)
+
+        // Batch remove 2 items (liveFav + doubleFav)
+        val removed = listOf(beforeRemove[2], beforeRemove[3])
+        repo.removeFavorites(removed.map { it.id })
+        assertEquals(listOf("spatial_depth_sakura_04", "ai_neon_samurai_03"), repo.observeFavorites().first().map { it.id })
+
+        // Advance clock and UNDO restore -> original savedAt order and all fields are preserved intact
+        fakeClock += 10_000L
+        repo.restoreFavorites(removed)
+
+        val afterRestore = repo.observeFavorites().first()
+        assertEquals(listOf("spatial_depth_sakura_04", "ai_neon_samurai_03", "double_zoro_02", "live_gojo_01"), afterRestore.map { it.id })
+        val restoredDouble = afterRestore.first { it.id == "double_zoro_02" }
+        assertEquals("Double", restoredDouble.category)
+        assertEquals(doubleFav.extraUrlsCsv, restoredDouble.extraUrlsCsv)
+        val restoredLive = afterRestore.first { it.id == "live_gojo_01" }
+        assertEquals("https://cdn.example.com/live/gojo_preview.mp4", restoredLive.previewVideoUrl)
+        assertEquals(listOf("live", "jjk"), restoredLive.tags)
+    }
+
+    @Test
+    fun `SearchScreen excludes Double, Matching, and Rating keywords across filters, tags, series, and categories`() {
+        val blocked = listOf(
+            "double",
+            "Double",
+            "Double Wallpaper",
+            "Double Neon Dragon",
+            "matching",
+            "MATCHING PFP",
+            "rating",
+            "Top Rating",
+            "2 Friends",
+            "3 friends",
+            "2_friends",
+            "3_friends",
+            "#2_friends",
+            "#matching",
+        )
+        blocked.forEach { term ->
+            assertTrue("Expected '$term' to be excluded", com.example.ui.screens.isExcludedSearchKeyword(term))
+        }
+
+        val allowed = listOf(
+            null,
+            "",
+            "   ",
+            "Gojo",
+            "One Piece",
+            "Cyberpunk",
+            "Neon",
+            "AMOLED",
+            "3D Spatial",
+            "AI Art",
+        )
+        allowed.forEach { term ->
+            assertFalse("Expected '$term' to be allowed", com.example.ui.screens.isExcludedSearchKeyword(term))
+        }
+
+        val facets = com.example.domain.model.StaticCatalogFacets(
+            popularSeries = listOf(
+                com.example.domain.model.PopularSeriesItem(
+                    displayName = "Double Pack",
+                    normalizedKey = "doublepack",
+                    count = 20,
+                    thumbnailUrl = "https://cdn.example.com/d.webp",
+                ),
+                com.example.domain.model.PopularSeriesItem(
+                    displayName = "Matching Couple",
+                    normalizedKey = "matchingcouple",
+                    count = 15,
+                    thumbnailUrl = "https://cdn.example.com/m.webp",
+                ),
+                com.example.domain.model.PopularSeriesItem(
+                    displayName = "One Piece",
+                    normalizedKey = "onepiece",
+                    count = 50,
+                    thumbnailUrl = "https://cdn.example.com/op.webp",
+                ),
+            ),
+            popularTags = listOf(
+                com.example.domain.model.PopularTagItem("double", 40),
+                com.example.domain.model.PopularTagItem("matching", 35),
+                com.example.domain.model.PopularTagItem("rating", 30),
+                com.example.domain.model.PopularTagItem("2_friends", 25),
+                com.example.domain.model.PopularTagItem("3_friends", 20),
+                com.example.domain.model.PopularTagItem("cyberpunk", 18),
+                com.example.domain.model.PopularTagItem("amoled", 16),
+            ),
+        )
+        val filteredSeries = com.example.ui.screens.buildSearchPopularSeries(
+            staticFacets = facets,
+            liveFacets = com.example.domain.model.LiveCatalogFacets(),
+        )
+        assertEquals(listOf("One Piece"), filteredSeries.map { it.displayName })
+
+        val filteredTags = com.example.ui.screens.filterSearchPopularTags(
+            staticFacets = facets,
+            liveFacets = com.example.domain.model.LiveCatalogFacets(),
+            verifiedStaticTags = listOf(
+                com.example.domain.model.LiveTagChip("Double Neon", "double neon", 12),
+                com.example.domain.model.LiveTagChip("Neon", "neon", 10),
+            ),
+        )
+        assertEquals(listOf("cyberpunk", "amoled", "neon"), filteredTags.map { it.tag.lowercase() })
+
+        val categories = com.example.ui.screens.buildSearchTrendingCategories(
+            categoryCovers = emptyMap(),
+            staticFacets = facets,
+            liveFacets = com.example.domain.model.LiveCatalogFacets(),
+            trendingBanners = emptyList(),
+        )
+        assertTrue(categories.isNotEmpty())
+        assertTrue(categories.none { com.example.ui.screens.isExcludedSearchKeyword(it.title) || com.example.ui.screens.isExcludedSearchKeyword(it.query) })
+
+        val emptyFilter = com.example.ui.screens.SearchFilterState()
+        assertFalse(emptyFilter.hasAnyActiveFilter)
+        assertTrue(emptyFilter.toActiveFilterChips().isEmpty())
+
+        val activeFilter = com.example.ui.screens.SearchFilterState(
+            submittedQuery = "Gojo",
+            selectedColor = com.example.ui.screens.SEARCH_COLOR_SWATCHES.first(),
+        )
+        assertTrue(activeFilter.hasAnyActiveFilter)
+        assertEquals(listOf("query", "color"), activeFilter.toActiveFilterChips().map { it.key })
+    }
+
+    @Test
+    fun `SearchScreen inserts Native Ad strictly every 9 items and HomeTab placeholders plus isolated tab search work accurately`() = runTest {
+        // 1. Search results Native Ad cadence: strictly every 9 wallpapers (0 ads for 6 or 8 items; 1 ad for 9; 2 ads for 18)
+        assertEquals(9, com.example.ui.screens.SEARCH_RESULTS_NATIVE_AD_INTERVAL)
+        fun sampleWallpapers(count: Int) = (1..count).map { idx ->
+            com.example.domain.model.AppWallpaper(
+                id = "wp_$idx",
+                title = "Wallpaper $idx",
+                animeSeries = "One Piece",
+                category = "Anime",
+                imageUrl = "https://cdn.example.com/f/$idx.webp",
+                thumbnailUrl = "https://cdn.example.com/t/$idx.webp",
+            )
+        }
+        val sixResults = com.example.ads.buildFeedWithNativeAds(
+            wallpapers = sampleWallpapers(6),
+            interval = com.example.ui.screens.SEARCH_RESULTS_NATIVE_AD_INTERVAL,
+        )
+        assertEquals(0, sixResults.count { it is com.example.ads.WallpaperGridEntry.NativeAdSlot })
+
+        val nineResults = com.example.ads.buildFeedWithNativeAds(
+            wallpapers = sampleWallpapers(9),
+            interval = com.example.ui.screens.SEARCH_RESULTS_NATIVE_AD_INTERVAL,
+        )
+        assertEquals(1, nineResults.count { it is com.example.ads.WallpaperGridEntry.NativeAdSlot })
+
+        val eighteenResults = com.example.ads.buildFeedWithNativeAds(
+            wallpapers = sampleWallpapers(18),
+            interval = com.example.ui.screens.SEARCH_RESULTS_NATIVE_AD_INTERVAL,
+        )
+        assertEquals(2, eighteenResults.count { it is com.example.ads.WallpaperGridEntry.NativeAdSlot })
+
+        // 2. Dynamic HomeScreen search placeholder maps all 8 tabs distinctly
+        val placeholderIds = com.example.domain.model.HomeTab.entries.map {
+            com.example.ui.screens.homeSearchPlaceholderRes(it)
+        }
+        assertEquals(com.example.domain.model.HomeTab.entries.size, placeholderIds.distinct().size)
+
+        // 3. DoubleWallpaperRepository titleOnly=true strictly filters by title only (never tone/category)
+        val doubleJson = """
+            {
+              "version": 1,
+              "total": 2,
+              "items": [
+                {
+                  "id": "d_a",
+                  "title": "Crimson Katana Duo",
+                  "category": "Anime",
+                  "lockThumbUrl": "https://cdn.example.com/t/da_l.webp",
+                  "homeThumbUrl": "https://cdn.example.com/t/da_h.webp",
+                  "lockFullUrl": "https://cdn.example.com/f/da_l.webp",
+                  "homeFullUrl": "https://cdn.example.com/f/da_h.webp",
+                  "tone": "dark"
+                },
+                {
+                  "id": "d_b",
+                  "title": "Sakura Horizon Pair",
+                  "category": "Nature",
+                  "lockThumbUrl": "https://cdn.example.com/t/db_l.webp",
+                  "homeThumbUrl": "https://cdn.example.com/t/db_h.webp",
+                  "lockFullUrl": "https://cdn.example.com/f/db_l.webp",
+                  "homeFullUrl": "https://cdn.example.com/f/db_h.webp",
+                  "tone": "light"
+                }
+              ]
+            }
+        """.trimIndent()
+        val doubleCache = InMemoryWallpaperLocalCache().apply { saveJson(doubleJson) }
+        val doubleRepo = com.example.data.repository.DoubleWallpaperRepository(localCache = doubleCache, clock = { 10_000L })
+        doubleRepo.hydrateFromDiskIfNeeded()
+        assertTrue(
+            doubleRepo.searchDoubleWallpapers("dark", com.example.domain.model.DoubleFilterMode.POPULAR, titleOnly = true).isEmpty(),
+        )
+        assertTrue(
+            doubleRepo.searchDoubleWallpapers("Anime", com.example.domain.model.DoubleFilterMode.POPULAR, titleOnly = true).isEmpty(),
+        )
+        assertEquals(
+            listOf("d_a"),
+            doubleRepo.searchDoubleWallpapers("katana", com.example.domain.model.DoubleFilterMode.POPULAR, titleOnly = true).map { it.id },
+        )
+
+        // 4. MatchingWallpaperRepository suggests Matching-specific tags alongside titles
+        val matchingJson = """
+            {
+              "version": 1,
+              "total": 1,
+              "wallpapers": [
+                {
+                  "id": "m_1",
+                  "title": "Moonlight Fox Duo",
+                  "tags": ["couple", "kitsune"],
+                  "images": [
+                    { "thumbUrl": "https://cdn.example.com/t/m1_a.webp", "fullUrl": "https://cdn.example.com/f/m1_a.webp" },
+                    { "thumbUrl": "https://cdn.example.com/t/m1_b.webp", "fullUrl": "https://cdn.example.com/f/m1_b.webp" }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val matchingCache = InMemoryWallpaperLocalCache().apply { saveJson(matchingJson) }
+        val matchingRepo = com.example.data.repository.MatchingWallpaperRepository(localCache = matchingCache, clock = { 10_000L })
+        matchingRepo.hydrateFromDiskIfNeeded()
+        val matchingTagSuggestions = matchingRepo.getSearchSuggestions("kit")
+        assertTrue(matchingTagSuggestions.any { it.label == "#kitsune" && it.type == com.example.domain.model.SearchSuggestionType.TAG })
+    }
+
+    @Test
+    fun `RatingDetail has 4 preview modes with Material You palette and PrivacyPolicy includes all 13 official sections`() {
+        assertEquals(4, com.example.ui.screens.RATING_DETAIL_PAGE_COUNT)
+        val sampleRating = com.example.domain.model.AppWallpaper(
+            id = "hot_01",
+            title = "Neon Shrine 4K",
+            animeSeries = "Original",
+            category = "Rating",
+            imageUrl = "https://cdn.example.com/f/hot_01.webp",
+            thumbnailUrl = "https://cdn.example.com/t/hot_01.webp",
+            dominantColor = "#7A8B3C",
+        )
+        val palette = com.example.ui.screens.deriveRatingMaterialYouPalette(sampleRating)
+        assertTrue(palette.qsActiveTile != palette.qsInactiveTile)
+        assertTrue(palette.qsBackground != palette.qsActiveTile)
+
+        val sections = com.example.ui.screens.OFFICIAL_PRIVACY_POLICY_SECTIONS
+        assertEquals(13, sections.size)
+        assertEquals((1..13).toList(), sections.map { it.number })
+        assertEquals(4, sections[1].subsections.size)
+        assertTrue(sections[1].subsections[3].body.contains("SET_WALLPAPER"))
+        assertTrue(sections[3].paragraphs.joinToString("\n").contains("AdMob"))
+        assertTrue(sections[3].paragraphs.joinToString("\n").contains("Firebase"))
+        assertTrue(sections[0].paragraphs.joinToString("\n").contains("damtiendat24072000@gmail.com"))
+        assertTrue(sections[11].paragraphs.joinToString("\n").contains("damtiendat24072000@gmail.com"))
+        assertEquals("https://codewjollyd.netlify.app/privacy", com.example.ui.screens.PRIVACY_POLICY_WEB_URL)
     }
 }
 

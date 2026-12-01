@@ -171,7 +171,7 @@ class RatingWallpaperRepository(
     }
 
     /**
-     * Autocomplete suggestions strictly by `title` over the in-memory `hot_wallpapers_v1.json` list,
+     * Autocomplete suggestions strictly by `title` and `tone` over the in-memory `hot_wallpapers_v1.json` list,
      * prioritizing `startsWith` ahead of `contains`.
      */
     fun getSearchSuggestions(
@@ -188,8 +188,14 @@ class RatingWallpaperRepository(
         val seenTitles = HashSet<String>()
         val titleStartsWith = ArrayList<LiveSearchSuggestion>()
         val titleContains = ArrayList<LiveSearchSuggestion>()
+        val toneCounts = LinkedHashMap<String, Int>()
 
         for (item in source) {
+            val tone = item.tone?.trim()?.lowercase().orEmpty()
+            if (tone.isNotEmpty()) {
+                toneCounts[tone] = (toneCounts[tone] ?: 0) + 1
+            }
+
             val title = item.title.trim()
             if (title.isEmpty()) continue
             val titleLower = title.lowercase()
@@ -216,15 +222,38 @@ class RatingWallpaperRepository(
             }
         }
 
+        val toneStartsWith = ArrayList<LiveSearchSuggestion>()
+        val toneContains = ArrayList<LiveSearchSuggestion>()
+        for ((tone, count) in toneCounts) {
+            val toneKey = tone.toSearchKey()
+            val isStartsWith = tone.startsWith(queryLower) ||
+                (queryKey.isNotEmpty() && toneKey.startsWith(queryKey))
+            val isContains = !isStartsWith && (
+                tone.contains(queryLower) ||
+                    (queryKey.isNotEmpty() && toneKey.contains(queryKey))
+                )
+            if (!isStartsWith && !isContains) continue
+            val displayTone = tone.replaceFirstChar { it.uppercaseChar() }
+            val suggestion = LiveSearchSuggestion(
+                label = displayTone,
+                query = tone,
+                type = SearchSuggestionType.TAG,
+                count = count,
+            )
+            if (isStartsWith) toneStartsWith.add(suggestion) else toneContains.add(suggestion)
+        }
+
         val combined = ArrayList<LiveSearchSuggestion>(limit)
-        for (suggestion in titleStartsWith) {
-            if (combined.size >= limit) return combined
-            combined.add(suggestion)
+        fun appendAll(list: List<LiveSearchSuggestion>) {
+            for (suggestion in list) {
+                if (combined.size >= limit) return
+                combined.add(suggestion)
+            }
         }
-        for (suggestion in titleContains) {
-            if (combined.size >= limit) return combined
-            combined.add(suggestion)
-        }
+        appendAll(titleStartsWith)
+        appendAll(toneStartsWith)
+        appendAll(titleContains)
+        appendAll(toneContains)
         return combined
     }
 

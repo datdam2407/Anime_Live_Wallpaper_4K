@@ -46,10 +46,38 @@ data class SpatialWallpaperItem(
             height = height.takeIf { it > 0 } ?: 3840,
             imageUrl = fullUrl.ifBlank { thumbUrl },
             thumbnailUrl = thumbUrl.ifBlank { fullUrl },
+            previewVideoUrl = previewVideoUrl,
             isLive = false,
             tags = mergedTags,
             normalizedSeries = title.toSearchKey(),
         )
+    }
+
+    companion object {
+        /**
+         * Reconstructs a [SpatialWallpaperItem] from a saved favorite [AppWallpaper] snapshot
+         * when the Spatial repository has not hydrated yet or the device is offline.
+         */
+        fun fromFavoriteWallpaper(wallpaper: AppWallpaper): SpatialWallpaperItem? {
+            val full = wallpaper.imageUrl.ifBlank { wallpaper.thumbnailUrl }.trim()
+            val thumb = wallpaper.thumbnailUrl.ifBlank { wallpaper.imageUrl }.trim()
+            if (full.isBlank() && thumb.isBlank()) return null
+            val rawId = wallpaper.id.removePrefix("spatial_").ifBlank { wallpaper.id }
+            return SpatialWallpaperItem(
+                id = rawId,
+                title = wallpaper.title.ifBlank { "3D Spatial" },
+                category = wallpaper.category.ifBlank { "3D Spatial" },
+                tags = wallpaper.tags,
+                thumbUrl = thumb.ifBlank { full },
+                fullUrl = full.ifBlank { thumb },
+                previewVideoUrl = wallpaper.previewVideoUrl,
+                width = wallpaper.width.takeIf { it > 0 } ?: 2160,
+                height = wallpaper.height.takeIf { it > 0 } ?: 3840,
+                sizeMb = wallpaper.sizeMb ?: 0.0,
+                dominantColor = wallpaper.dominantColor,
+                tone = wallpaper.tone,
+            )
+        }
     }
 }
 

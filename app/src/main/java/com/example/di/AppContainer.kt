@@ -26,6 +26,7 @@ import com.example.data.local.WallpaperLocalCache
 import com.example.data.remote.LiveCatalogApi
 import com.example.data.remote.NetworkClient
 import com.example.data.remote.NetworkModule
+import com.example.data.repository.AiWallpaperRepository
 import com.example.data.repository.DoubleWallpaperRepository
 import com.example.data.repository.LiveWallpaperRepository
 import com.example.data.repository.MatchingWallpaperRepository
@@ -128,6 +129,13 @@ class AppContainer(context: Context) {
         )
     }
 
+    val aiWallpaperRepository: AiWallpaperRepository by lazy {
+        AiWallpaperRepository(
+            cacheFile = File(appContext.filesDir, AiWallpaperRepository.DEFAULT_DISK_CACHE_FILE_NAME),
+            okHttpClient = catalogHttpClient,
+        )
+    }
+
     /**
      * Startup CDN prefetch triggered once from MainActivity.onCreate() completely off the Main thread:
      * - Prioritizes Static + Live catalogs first so Discover hydrates immediately during Splash.
@@ -139,6 +147,9 @@ class AppContainer(context: Context) {
         if (!startupPrefetchTriggered.compareAndSet(false, true)) return
         startupIoScope.launch {
             runCatching { fullScreenAdGate.warmUp() }
+            runCatching { interstitialAdManager.warmUp() }
+            runCatching { com.example.ui.screens.DetailVideoPreviewCache.warmUp(appContext) }
+            runCatching { MediaDownloadManager.warmUp(appContext) }
             staticCatalogRepository.prefetchCatalog(startupIoScope)
             liveWallpaperRepository.prefetchCatalog(startupIoScope)
 
@@ -167,6 +178,7 @@ class AppContainer(context: Context) {
             }
 
             delay(350L)
+            aiWallpaperRepository.prefetchCatalog(startupIoScope)
             spatialWallpaperRepository.prefetchCatalog(startupIoScope)
             doubleWallpaperRepository.prefetchCatalog(startupIoScope)
             matchingWallpaperRepository.prefetchCatalog(startupIoScope)

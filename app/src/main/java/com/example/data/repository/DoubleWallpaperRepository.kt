@@ -1,10 +1,12 @@
 package com.example.data.repository
 
 import android.util.Log
+import com.example.core.util.UserFacingErrorMapper
 import com.example.data.local.FileWallpaperLocalCache
 import com.example.data.local.InMemoryWallpaperLocalCache
 import com.example.data.local.WallpaperLocalCache
 import com.example.data.remote.NetworkModule
+import com.kuroanimelivewallpapers.app.BuildConfig
 import com.example.domain.model.DoubleCatalogResponse
 import com.example.domain.model.DoubleFilterMode
 import com.example.domain.model.DoubleWallpaperDto
@@ -130,6 +132,9 @@ class DoubleWallpaperRepository(
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
     val hasItemsInMemory: Boolean
         get() = rawItems.isNotEmpty()
 
@@ -204,11 +209,13 @@ class DoubleWallpaperRepository(
 
     /**
      * Filters the precomputed [popularItems] or [bestItems] directly in RAM by `title`
-     * (supporting multi-token AND + [toSearchKey]) and `tone` (`dark` / `light`).
+     * (supporting multi-token AND + [toSearchKey]). When [titleOnly] is true (used by
+     * HomeScreen's isolated Double tab), matches strictly against `title` only.
      */
     fun searchDoubleWallpapers(
         rawQuery: String,
         mode: DoubleFilterMode,
+        titleOnly: Boolean = false,
     ): List<DoubleWallpaperItem> {
         val source = getItemsForMode(mode)
         val cleaned = rawQuery.trim().removePrefix("#").trim()
@@ -222,13 +229,13 @@ class DoubleWallpaperRepository(
         return source.filter { item ->
             val titleLower = item.title.lowercase()
             val titleKey = item.title.toSearchKey()
-            val toneLower = item.tone?.trim()?.lowercase().orEmpty()
+            val toneLower = if (titleOnly) "" else item.tone?.trim()?.lowercase().orEmpty()
             tokens.all { token ->
                 val tokenLower = token.lowercase()
                 val tokenKey = token.toSearchKey()
                 titleLower.contains(tokenLower) ||
                     (tokenKey.isNotEmpty() && titleKey.contains(tokenKey)) ||
-                    (toneLower.isNotEmpty() && (toneLower == tokenLower || toneLower.contains(tokenLower)))
+                    (!titleOnly && toneLower.isNotEmpty() && (toneLower == tokenLower || toneLower.contains(tokenLower)))
             }
         }
     }
@@ -262,7 +269,9 @@ class DoubleWallpaperRepository(
                 }
             } catch (err: Exception) {
                 if (err is CancellationException) throw err
-                runCatching { Log.w(TAG, "Failed to hydrate double catalog from disk cache: ${err.message}") }
+                if (BuildConfig.DEBUG) {
+                    runCatching { Log.w(TAG, "Failed to hydrate double catalog from disk cache: ${err.message}") }
+                }
                 emptyList()
             }
 
@@ -273,6 +282,7 @@ class DoubleWallpaperRepository(
                     lastFetchedAtMs = cachedAt
                 }
                 publishComputedLists(parsed, randomSeed = currentLocalEpochDay())
+                _errorMessage.value = null
                 true
             } else {
                 false
@@ -303,7 +313,7 @@ class DoubleWallpaperRepository(
                 _isLoading.value = true
             }
             try {
-                val remoteJson = fetchRemoteJsonOrNull(forceRefresh = forceRefresh)
+                val (remoteJson, fetchError) = fetchRemoteJsonWithError(forceRefresh = forceRefresh)
                 if (!remoteJson.isNullOrBlank()) {
                     val parsedRemote = parseJson(remoteJson)
                     if (parsedRemote.isNotEmpty()) {
@@ -311,7 +321,19 @@ class DoubleWallpaperRepository(
                         lastFetchedAtMs = clock()
                         isDiskHydrated = true
                         publishComputedLists(parsedRemote, randomSeed = currentLocalEpochDay())
+                        _errorMessage.value = null
                         return@withLock _popularItems.value
+                    }
+                }
+                if (rawItems.isEmpty()) {
+                    _errorMessage.value = if (fetchError != null) {
+                        UserFacingErrorMapper.mapThrowable(
+                            throwable = fetchError,
+                            tag = TAG,
+                            debugContext = "loadDoubleWallpapers",
+                        )
+                    } else {
+                        UserFacingErrorMapper.GENERIC_WALLPAPER_ERROR
                     }
                 }
                 _popularItems.value
@@ -340,22 +362,30 @@ class DoubleWallpaperRepository(
         _bestItems.value = best
     }
 
-    private fun fetchRemoteJsonOrNull(forceRefresh: Boolean): String? {
+    private fun fetchRemoteJsonWithError(forceRefresh: Boolean): Pair<String?, Throwable?> {
+        var lastErr: Throwable? = null
         val primary = runCatching {
             executeJsonRequest(url = CDN_URL, forceNetwork = forceRefresh)
         }.onFailure { err ->
             if (err is CancellationException) throw err
-            runCatching { Log.w(TAG, "Double catalog CDN failed (${err.message}); failing over to GitHub Raw") }
+            lastErr = err
+            if (BuildConfig.DEBUG) {
+                runCatching { Log.w(TAG, "Double catalog CDN failed (${err.message}); failing over to GitHub Raw") }
+            }
         }.getOrNull()
-        if (!primary.isNullOrBlank()) return primary
+        if (!primary.isNullOrBlank()) return primary to null
 
         val fallbackUrl = if (forceRefresh) "$FALLBACK_URL?t=${clock()}" else FALLBACK_URL
-        return runCatching {
+        val fallback = runCatching {
             executeJsonRequest(url = fallbackUrl, forceNetwork = forceRefresh)
         }.onFailure { err ->
             if (err is CancellationException) throw err
-            runCatching { Log.w(TAG, "Double catalog GitHub Raw failed (${err.message})") }
+            lastErr = err
+            if (BuildConfig.DEBUG) {
+                runCatching { Log.w(TAG, "Double catalog GitHub Raw failed (${err.message})") }
+            }
         }.getOrNull()
+        return if (!fallback.isNullOrBlank()) fallback to null else null to lastErr
     }
 
     private fun executeJsonRequest(url: String, forceNetwork: Boolean): String {

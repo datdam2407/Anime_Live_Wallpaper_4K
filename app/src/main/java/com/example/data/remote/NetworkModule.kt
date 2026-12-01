@@ -46,7 +46,6 @@ object NetworkModule {
 
     val tlsConnectionSpecs: List<ConnectionSpec> = listOf(
         ConnectionSpec.MODERN_TLS,
-        ConnectionSpec.COMPATIBLE_TLS,
     )
 
     private val moshi: Moshi by lazy {

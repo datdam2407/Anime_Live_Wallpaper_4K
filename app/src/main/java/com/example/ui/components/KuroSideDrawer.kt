@@ -266,7 +266,10 @@ fun KuroSideDrawer(
                         .navigationBarsPadding(),
                 ) {
                     // Header: "KURO" brand + Close button
-                    item(key = "drawer_header") {
+                    item(
+                        key = "drawer_header",
+                        contentType = "drawer_header",
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -317,7 +320,10 @@ fun KuroSideDrawer(
                     }
 
                     // Section 1: WALLPAPERS (2-column grid of 8 HomeTab buttons)
-                    item(key = "drawer_wallpapers_section") {
+                    item(
+                        key = "drawer_wallpapers_section",
+                        contentType = "drawer_wallpapers_section",
+                    ) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
                                 text = stringResource(id = R.string.drawer_section_wallpapers),
@@ -357,7 +363,10 @@ fun KuroSideDrawer(
                     }
 
                     // Section 2a: Favorites quick access
-                    item(key = "drawer_favorites_row") {
+                    item(
+                        key = "drawer_favorites_row",
+                        contentType = "drawer_quick_action_row",
+                    ) {
                         Surface(
                             onClick = {
                                 onDismiss()
@@ -406,7 +415,10 @@ fun KuroSideDrawer(
                     }
 
                     // Section 2b: Settings
-                    item(key = "drawer_settings_row") {
+                    item(
+                        key = "drawer_settings_row",
+                        contentType = "drawer_quick_action_row",
+                    ) {
                         Surface(
                             onClick = {
                                 onDismiss()
@@ -454,12 +466,18 @@ fun KuroSideDrawer(
                         }
                     }
 
-                    item(key = "drawer_divider") {
+                    item(
+                        key = "drawer_divider",
+                        contentType = "drawer_divider",
+                    ) {
                         HorizontalDivider(color = HairlineBorder)
                     }
 
                     // Section 3: All Categories header + circular total badge
-                    item(key = "drawer_categories_header") {
+                    item(
+                        key = "drawer_categories_header",
+                        contentType = "drawer_categories_header",
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -495,6 +513,7 @@ fun KuroSideDrawer(
                     items(
                         items = safeCategories,
                         key = { "drawer_cat_${it.name.lowercase()}" },
+                        contentType = { "drawer_category_row" },
                     ) { category ->
                         DrawerCategoryRow(
                             item = category,
@@ -505,7 +524,10 @@ fun KuroSideDrawer(
                         )
                     }
 
-                    item(key = "drawer_bottom_spacer") {
+                    item(
+                        key = "drawer_bottom_spacer",
+                        contentType = "drawer_bottom_spacer",
+                    ) {
                         Spacer(modifier = Modifier.height(12.dp))
                     }
                 }

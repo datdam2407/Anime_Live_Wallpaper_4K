@@ -22,20 +22,12 @@ val testAdMobRewardedId = "ca-app-pub-3940256099942544/5224354917"
 val useProductionAdMob = readEnvConfig("ADMOB_USE_PRODUCTION_IDS").equals("true", ignoreCase = true)
 val adMobTestDeviceIds = readEnvConfig("ADMOB_TEST_DEVICE_IDS").orEmpty().replace("\"", "")
 val umpDebugGeographyEea = readEnvConfig("UMP_DEBUG_GEOGRAPHY_EEA").equals("true", ignoreCase = true)
-val releaseArtifactTaskPaths = setOf(
-  ":app:assembleRelease",
-  ":app:bundleRelease",
-  ":app:packageRelease",
-  ":app:packageReleaseBundle",
-)
-gradle.taskGraph.whenReady {
-  val isPackagingRelease = allTasks.any { task ->
-    task.path in releaseArtifactTaskPaths
-  }
-  if (isPackagingRelease && !useProductionAdMob) {
-    throw GradleException(
-      "Release build requires ADMOB_USE_PRODUCTION_IDS=true and production AdMob IDs in .env or environment variables.",
-    )
+tasks.matching {
+  it.name in setOf("assembleRelease", "bundleRelease", "packageRelease", "packageReleaseBundle")
+}.configureEach {
+  val prodEnabled = useProductionAdMob
+  doFirst {
+    if (!prodEnabled) throw GradleException("Production AdMob must be enabled for release builds.")
   }
 }
 fun requireProdAdMobId(key: String): String {
@@ -121,7 +113,7 @@ android {
       buildConfigField("String", "ADMOB_INTERSTITIAL_AD_UNIT_ID", "\"$releaseAdMobInterstitialId\"")
       buildConfigField("String", "ADMOB_NATIVE_AD_UNIT_ID", "\"$releaseAdMobNativeId\"")
       buildConfigField("String", "ADMOB_REWARDED_AD_UNIT_ID", "\"$releaseAdMobRewardedId\"")
-      buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", "\"$adMobTestDeviceIds\"")
+      buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", "\"\"")
       buildConfigField("boolean", "UMP_DEBUG_GEOGRAPHY_EEA", "false")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -138,7 +130,7 @@ android {
       buildConfigField("boolean", "UMP_DEBUG_GEOGRAPHY_EEA", "$umpDebugGeographyEea")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
-    //  signingConfig = signingConfigs.getByName("debugConfig")
+     // signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
   compileOptions {
@@ -149,7 +141,18 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all {
+        val localRobolectricDir = file("/home/appuser/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
+        if (localRobolectricDir.isDirectory) {
+          it.systemProperty("robolectric.offline", "true")
+          it.systemProperty("robolectric.dependency.dir", localRobolectricDir.absolutePath)
+        }
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -163,6 +166,10 @@ secrets {
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
   ignoreList.add("ADMOB_.*")
+  ignoreList.add("UMP_.*")
+  ignoreList.add("KEYSTORE_.*")
+  ignoreList.add("STORE_PASSWORD")
+  ignoreList.add("KEY_PASSWORD")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

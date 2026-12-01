@@ -19,6 +19,10 @@ import javax.microedition.khronos.opengles.GL10
 object SpatialWallpaperStorage {
     private const val ACTIVE_IMAGE_NAME = "active_spatial_image.jpg"
     private const val ACTIVE_DEPTH_NAME = "active_spatial_depth.png"
+    private const val STAGED_IMAGE_NAME = "staged_spatial_image.jpg"
+    private const val STAGED_DEPTH_NAME = "staged_spatial_depth.png"
+
+    private val storageLock = Any()
 
     fun getActiveImageFile(context: Context): File =
         File(context.applicationContext.filesDir, ACTIVE_IMAGE_NAME)
@@ -26,10 +30,86 @@ object SpatialWallpaperStorage {
     fun getActiveDepthFile(context: Context): File =
         File(context.applicationContext.filesDir, ACTIVE_DEPTH_NAME)
 
+    fun getStagedImageFile(context: Context): File =
+        File(context.applicationContext.filesDir, STAGED_IMAGE_NAME)
+
+    fun getStagedDepthFile(context: Context): File =
+        File(context.applicationContext.filesDir, STAGED_DEPTH_NAME)
+
+    fun hasStagedPreview(context: Context): Boolean {
+        val stagedImage = getStagedImageFile(context)
+        return stagedImage.exists() && stagedImage.length() > 0L
+    }
+
     fun clearActiveDepthFile(context: Context) {
         val depthFile = getActiveDepthFile(context)
         if (depthFile.exists()) {
             runCatching { depthFile.delete() }
+        }
+    }
+
+    fun clearStagedDepthFile(context: Context) {
+        val stagedDepth = getStagedDepthFile(context)
+        if (stagedDepth.exists()) {
+            runCatching { stagedDepth.delete() }
+        }
+    }
+
+    /**
+     * Atomically promotes `staged_spatial_image.jpg` (and optional `staged_spatial_depth.png`)
+     * to `active_spatial_*` ONLY after the user confirms "Set wallpaper" in the system Picker.
+     */
+    fun commitStagedToActive(context: Context): Boolean = synchronized(storageLock) {
+        val stagedImage = getStagedImageFile(context)
+        if (!stagedImage.exists() || stagedImage.length() <= 0L) {
+            rollbackStaged(context)
+            return false
+        }
+        val activeImage = getActiveImageFile(context)
+        val stagedDepth = getStagedDepthFile(context)
+        val activeDepth = getActiveDepthFile(context)
+
+        val imageCommitted = runCatching {
+            if (!stagedImage.renameTo(activeImage)) {
+                stagedImage.copyTo(activeImage, overwrite = true)
+                stagedImage.delete()
+            }
+            activeImage.exists() && activeImage.length() > 0L
+        }.getOrDefault(false)
+
+        if (!imageCommitted) {
+            return false
+        }
+
+        if (stagedDepth.exists() && stagedDepth.length() > 0L) {
+            runCatching {
+                if (!stagedDepth.renameTo(activeDepth)) {
+                    stagedDepth.copyTo(activeDepth, overwrite = true)
+                    stagedDepth.delete()
+                }
+            }.onFailure {
+                clearActiveDepthFile(context)
+                clearStagedDepthFile(context)
+            }
+        } else {
+            clearActiveDepthFile(context)
+            clearStagedDepthFile(context)
+        }
+        true
+    }
+
+    /**
+     * Deletes staged 3D preview textures when the user cancels out of the system Picker
+     * so any currently running Home/Lock 3D wallpaper keeps its active textures untouched.
+     */
+    fun rollbackStaged(context: Context) = synchronized(storageLock) {
+        val stagedImage = getStagedImageFile(context)
+        if (stagedImage.exists()) {
+            runCatching { stagedImage.delete() }
+        }
+        val stagedDepth = getStagedDepthFile(context)
+        if (stagedDepth.exists()) {
+            runCatching { stagedDepth.delete() }
         }
     }
 }

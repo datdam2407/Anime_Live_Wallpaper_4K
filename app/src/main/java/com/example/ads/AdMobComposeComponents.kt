@@ -43,6 +43,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -107,6 +109,9 @@ enum class NativeAdStyle {
 
     /** Sleek horizontal inline Native Ad banner placed between Trending Color and Trending Categories on Search screen. */
     SEARCH_BANNER,
+
+    /** Full-height vertical Native Ad card sized to fill the 430.dp Double Wallpapers VerticalPager slot. */
+    DOUBLE_VERTICAL,
 }
 
 sealed interface WallpaperGridEntry {
@@ -132,7 +137,8 @@ sealed interface DetailPagerEntry {
 }
 
 /**
- * Intersperses 1 NativeAdSlot after every [interval] wallpaper items (6-8 range).
+ * Intersperses 1 NativeAdSlot after every [interval] wallpaper items when [wallpapers] has at least
+ * [interval] items, without ever placing two Native Ads consecutively.
  */
 fun buildFeedWithNativeAds(
     wallpapers: List<AppWallpaper>,
@@ -140,10 +146,15 @@ fun buildFeedWithNativeAds(
 ): List<WallpaperGridEntry> {
     if (wallpapers.isEmpty()) return emptyList()
     val safeInterval = interval.coerceAtLeast(1)
+    if (wallpapers.size < safeInterval) {
+        return wallpapers.mapIndexed { index, wallpaper ->
+            WallpaperGridEntry.WallpaperItem(wallpaper = wallpaper, originalIndex = index)
+        }
+    }
     val result = ArrayList<WallpaperGridEntry>(wallpapers.size + wallpapers.size / safeInterval + 1)
     wallpapers.forEachIndexed { index, wallpaper ->
         result += WallpaperGridEntry.WallpaperItem(wallpaper = wallpaper, originalIndex = index)
-        if ((index + 1) % safeInterval == 0 && index < wallpapers.lastIndex) {
+        if ((index + 1) % safeInterval == 0) {
             result += WallpaperGridEntry.NativeAdSlot(slotKey = "grid_ad_${index + 1}")
         }
     }
@@ -268,6 +279,7 @@ tailrec fun Context.findActivity(): Activity? = when (this) {
 fun AdaptiveBannerAd(
     adUnitId: String = BuildConfig.ADMOB_BANNER_AD_UNIT_ID,
     topSafeMargin: Dp = 24.dp,
+    isVisible: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -307,6 +319,15 @@ fun AdaptiveBannerAd(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
+            .then(
+                if (isVisible) {
+                    Modifier.wrapContentHeight()
+                } else {
+                    Modifier
+                        .height(0.dp)
+                        .clipToBounds()
+                },
+            )
             .background(ObsidianVoid)
             .testTag("adaptive_banner_container"),
         contentAlignment = Alignment.Center,
@@ -321,7 +342,7 @@ fun AdaptiveBannerAd(
         }
 
         Column(modifier = Modifier.fillMaxWidth()) {
-            if (topSafeMargin > 0.dp) {
+            if (isVisible && topSafeMargin > 0.dp) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -341,7 +362,9 @@ fun AdaptiveBannerAd(
                     )
                 }
             }
-            HorizontalDivider(thickness = 1.dp, color = HairlineBorder)
+            if (isVisible) {
+                HorizontalDivider(thickness = 1.dp, color = HairlineBorder)
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -379,11 +402,25 @@ fun AdaptiveBannerAd(
                         adView.loadAd(AdRequest.Builder().build())
                     }
 
+                    LaunchedEffect(adView, isVisible) {
+                        runCatching {
+                            if (!isVisible) {
+                                adView.pause()
+                            } else if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                adView.resume()
+                            }
+                        }
+                    }
+
                     DisposableEffect(lifecycleOwner, adView) {
                         val observer = LifecycleEventObserver { _, event ->
                             when (event) {
-                                Lifecycle.Event.ON_RESUME -> adView.resume()
-                                Lifecycle.Event.ON_PAUSE -> adView.pause()
+                                Lifecycle.Event.ON_RESUME -> {
+                                    if (isVisible) {
+                                        runCatching { adView.resume() }
+                                    }
+                                }
+                                Lifecycle.Event.ON_PAUSE -> runCatching { adView.pause() }
                                 else -> Unit
                             }
                         }
@@ -403,12 +440,177 @@ fun AdaptiveBannerAd(
                     }
 
                     if (!isAdFailed) {
-                        AndroidView(
-                            factory = { adView },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(bannerHeightDp),
+                        key(adView) {
+                            AndroidView(
+                                factory = { adView },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(bannerHeightDp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Policy-compliant Inline Adaptive Banner Ad for scrollable content feeds (e.g. SearchScreen):
+ * - Uses [AdSize.getInlineAdaptiveBannerAdSize] with a fixed reserved container height (zero layout shift)
+ * - Separated top "Ad" attribution badge outside the AdView canvas
+ * - Wraps [AndroidView] in `key(adView)` for clean recreation on retry/width changes
+ */
+@Composable
+fun InlineAdaptiveBannerAd(
+    adUnitId: String = BuildConfig.ADMOB_BANNER_AD_UNIT_ID,
+    maxHeightDp: Int = 100,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val isPreview = LocalInspectionMode.current
+    val consentManager = remember(context) {
+        (context.applicationContext as? KuroWallApplication)?.container?.consentManager
+    }
+    val canRequestAds = if (isPreview) {
+        true
+    } else {
+        consentManager?.canRequestAds?.collectAsStateWithLifecycle()?.value ?: false
+    }
+
+    var isAdFailed by remember(adUnitId) { mutableStateOf(false) }
+    var isAdLoaded by remember(adUnitId) { mutableStateOf(false) }
+    var retryAttempt by remember(adUnitId) { mutableIntStateOf(0) }
+    var reloadNonce by remember(adUnitId) { mutableIntStateOf(0) }
+
+    LaunchedEffect(isAdFailed, retryAttempt, canRequestAds) {
+        if (isAdFailed && canRequestAds && retryAttempt < 3) {
+            val backoffMs = when (retryAttempt) {
+                0 -> 15_000L
+                1 -> 30_000L
+                else -> 60_000L
+            }
+            delay(backoffMs)
+            retryAttempt += 1
+            isAdFailed = false
+            reloadNonce += 1
+        }
+    }
+
+    if (!isPreview && !canRequestAds) return
+
+    val safeMaxHeightDp = maxHeightDp.coerceAtLeast(50)
+    val totalReservedHeight = (safeMaxHeightDp + 24).dp
+    val shape = RoundedCornerShape(14.dp)
+
+    Surface(
+        shape = shape,
+        color = Color(0xFF1F1A2E),
+        border = BorderStroke(1.2.dp, ElectricViolet.copy(alpha = 0.52f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(totalReservedHeight)
+            .clip(shape)
+            .testTag("inline_adaptive_banner_container"),
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            val adWidthDp = maxWidth.value.toInt().coerceAtLeast(300)
+            val adSize = remember(adWidthDp, safeMaxHeightDp) {
+                AdSize.getInlineAdaptiveBannerAdSize(adWidthDp, safeMaxHeightDp)
+            }
+
+            Column(
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(24.dp)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    AdBadgeChip()
+                    Text(
+                        text = stringResource(id = R.string.ad_sponsored_label),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = InkMuted.copy(alpha = 0.72f),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(safeMaxHeightDp.dp)
+                        .background(Color(0xFF14111F)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isPreview) {
+                        Text(
+                            text = "Ad • Inline Adaptive Banner (${adWidthDp}x$safeMaxHeightDp)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkMuted,
                         )
+                    } else {
+                        val adView = remember(adUnitId, adWidthDp, safeMaxHeightDp, reloadNonce) {
+                            AdView(context).apply {
+                                this.adUnitId = adUnitId
+                                setAdSize(adSize)
+                                adListener = object : AdListener() {
+                                    override fun onAdLoaded() {
+                                        isAdLoaded = true
+                                        isAdFailed = false
+                                        retryAttempt = 0
+                                    }
+
+                                    override fun onAdFailedToLoad(error: LoadAdError) {
+                                        isAdLoaded = false
+                                        isAdFailed = true
+                                    }
+                                }
+                            }
+                        }
+
+                        LaunchedEffect(adView) {
+                            adView.loadAd(AdRequest.Builder().build())
+                        }
+
+                        DisposableEffect(lifecycleOwner, adView) {
+                            val observer = LifecycleEventObserver { _, event ->
+                                when (event) {
+                                    Lifecycle.Event.ON_RESUME -> runCatching { adView.resume() }
+                                    Lifecycle.Event.ON_PAUSE -> runCatching { adView.pause() }
+                                    else -> Unit
+                                }
+                            }
+                            lifecycleOwner.lifecycle.addObserver(observer)
+                            onDispose {
+                                lifecycleOwner.lifecycle.removeObserver(observer)
+                                adView.destroy()
+                            }
+                        }
+
+                        if (!isAdLoaded || isAdFailed) {
+                            Text(
+                                text = stringResource(id = R.string.ad_sponsored_label),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = InkMuted.copy(alpha = 0.6f),
+                            )
+                        }
+
+                        if (!isAdFailed) {
+                            key(adView) {
+                                AndroidView(
+                                    factory = { adView },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(safeMaxHeightDp.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -466,6 +668,11 @@ private class ManagedNativeAdHolder(
     fun release() {
         val toDestroy = heldAd
         heldAd = null
+        state = ManagedNativeAdState(
+            nativeAd = null,
+            isLoading = false,
+            isFailed = false,
+        )
         onReleaseOwner()
         if (!managedBySlotCache) {
             toDestroy?.destroy()
@@ -646,21 +853,16 @@ fun NativeAdCard(
     adUnitId: String = BuildConfig.ADMOB_NATIVE_AD_UNIT_ID,
     nativeAdManager: NativeAdManager? = null,
     requestEnabled: Boolean = true,
+    containerColor: Color? = null,
+    border: BorderStroke? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val isPreview = LocalInspectionMode.current
-    val instanceScopeId = rememberSaveable { UUID.randomUUID().toString() }
-    val effectiveSlotKey = remember(slotKey, instanceScopeId) {
-        if (slotKey.isBlank()) "" else "$slotKey::$instanceScopeId"
-    }
+    val effectiveSlotKey = remember(slotKey) { slotKey.trim() }
     val resolvedManager = remember(context, nativeAdManager) {
         nativeAdManager ?: (context.applicationContext as? KuroWallApplication)?.container?.nativeAdManager
     }
-    val isSlotCached = !isPreview &&
-        resolvedManager != null &&
-        adUnitId == resolvedManager.adUnitId &&
-        effectiveSlotKey.isNotBlank()
     val consentManager = remember(context) {
         (context.applicationContext as? KuroWallApplication)?.container?.consentManager
     }
@@ -683,27 +885,37 @@ fun NativeAdCard(
         return
     }
 
-    val distinctContainerColor = Color(0xFF1F1A2E)
-    val distinctBorderColor = ElectricViolet.copy(alpha = 0.58f)
+    val distinctContainerColor = containerColor ?: if (style == NativeAdStyle.DOUBLE_VERTICAL) {
+        ObsidianSurfaceElevated
+    } else {
+        Color(0xFF1F1A2E)
+    }
+    val distinctBorder = border ?: if (style == NativeAdStyle.DOUBLE_VERTICAL) {
+        BorderStroke(1.dp, HairlineBorder)
+    } else {
+        BorderStroke(1.5.dp, ElectricViolet.copy(alpha = 0.58f))
+    }
     val cornerRadius = when (style) {
         NativeAdStyle.GRID_CARD -> 18.dp
         NativeAdStyle.FULL_PAGER -> 24.dp
         NativeAdStyle.DETAIL_BOTTOM -> 18.dp
         NativeAdStyle.SEARCH_BANNER -> 14.dp
+        NativeAdStyle.DOUBLE_VERTICAL -> 20.dp
     }
     val shape = RoundedCornerShape(cornerRadius)
 
     val containerHeightModifier = when (style) {
-        NativeAdStyle.GRID_CARD -> Modifier.fillMaxWidth().height(216.dp)
+        NativeAdStyle.GRID_CARD -> Modifier.fillMaxWidth().heightIn(min = 216.dp).wrapContentHeight()
         NativeAdStyle.FULL_PAGER -> Modifier.fillMaxSize()
-        NativeAdStyle.DETAIL_BOTTOM -> Modifier.fillMaxWidth().heightIn(min = 116.dp)
+        NativeAdStyle.DETAIL_BOTTOM -> Modifier.fillMaxWidth().heightIn(min = 160.dp).wrapContentHeight()
         NativeAdStyle.SEARCH_BANNER -> Modifier.fillMaxWidth().heightIn(min = 76.dp)
+        NativeAdStyle.DOUBLE_VERTICAL -> Modifier.fillMaxSize()
     }
 
     Surface(
         shape = shape,
         color = distinctContainerColor,
-        border = BorderStroke(1.5.dp, distinctBorderColor),
+        border = distinctBorder,
         shadowElevation = 6.dp,
         modifier = modifier
             .then(containerHeightModifier)
@@ -716,8 +928,10 @@ fun NativeAdCard(
             }
 
             adState.isLoading -> {
-                Box(
-                    modifier = Modifier
+                val placeholderModifier = if (style == NativeAdStyle.DOUBLE_VERTICAL) {
+                    Modifier.fillMaxSize().padding(12.dp)
+                } else {
+                    Modifier
                         .fillMaxWidth()
                         .height(
                             when (style) {
@@ -725,10 +939,12 @@ fun NativeAdCard(
                                 NativeAdStyle.FULL_PAGER -> 420.dp
                                 NativeAdStyle.DETAIL_BOTTOM -> 116.dp
                                 NativeAdStyle.SEARCH_BANNER -> 76.dp
+                                NativeAdStyle.DOUBLE_VERTICAL -> 418.dp
                             },
                         )
-                        .padding(10.dp),
-                ) {
+                        .padding(10.dp)
+                }
+                Box(modifier = placeholderModifier) {
                     ShimmerBox(
                         modifier = Modifier
                             .fillMaxSize()
@@ -739,8 +955,10 @@ fun NativeAdCard(
             }
 
             adState.isFailed -> {
-                Box(
-                    modifier = Modifier
+                val failedModifier = if (style == NativeAdStyle.DOUBLE_VERTICAL) {
+                    Modifier.fillMaxSize().padding(14.dp)
+                } else {
+                    Modifier
                         .fillMaxWidth()
                         .height(
                             when (style) {
@@ -748,9 +966,13 @@ fun NativeAdCard(
                                 NativeAdStyle.FULL_PAGER -> 420.dp
                                 NativeAdStyle.DETAIL_BOTTOM -> 116.dp
                                 NativeAdStyle.SEARCH_BANNER -> 76.dp
+                                NativeAdStyle.DOUBLE_VERTICAL -> 418.dp
                             },
                         )
-                        .padding(14.dp),
+                        .padding(14.dp)
+                }
+                Box(
+                    modifier = failedModifier,
                     contentAlignment = Alignment.Center,
                 ) {
                     AdBadgeChip(modifier = Modifier.align(Alignment.TopStart))
@@ -780,6 +1002,7 @@ fun NativeAdCard(
                 var nativeAdViewRef by remember { mutableStateOf<NativeAdView?>(null) }
 
                 DisposableEffect(lifecycleOwner, ad) {
+                    var wasStopped = false
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
                             Lifecycle.Event.ON_PAUSE -> {
@@ -793,16 +1016,27 @@ fun NativeAdCard(
                                 }
                             }
 
+                            Lifecycle.Event.ON_STOP -> {
+                                wasStopped = true
+                                runCatching {
+                                    ad.mediaContent?.videoController?.pause()
+                                }
+                            }
+
                             Lifecycle.Event.ON_RESUME -> {
                                 if (BuildConfig.DEBUG) {
                                     runCatching {
                                         Log.d(
                                             "KuroLifecycle",
-                                            "NativeAdCard ON_RESUME slot=$slotKey style=$style hasVideo=${ad.mediaContent?.hasVideoContent()}",
+                                            "NativeAdCard ON_RESUME slot=$slotKey style=$style hasVideo=${ad.mediaContent?.hasVideoContent()} wasStopped=$wasStopped",
                                         )
                                     }
                                 }
                                 val view = nativeAdViewRef
+                                if (wasStopped && view != null) {
+                                    wasStopped = false
+                                    bindNativeAd(view, ad, ctaFallbackText)
+                                }
                                 view?.post {
                                     view.findViewWithTag<MediaView>(TAG_MEDIA)?.let { mv ->
                                         mv.invalidate()
@@ -849,13 +1083,15 @@ fun NativeAdCard(
                         if (nativeAdViewRef === view) {
                             nativeAdViewRef = null
                         }
-                        view.setTag(R.id.tag_bound_native_ad, null)
                         view.findViewWithTag<MediaView>(TAG_MEDIA)?.mediaContent = null
-                        if (!isSlotCached) {
-                            view.destroy()
-                        }
+                        view.setTag(R.id.tag_bound_native_ad, null)
+                        view.destroy()
                     },
-                    modifier = if (style == NativeAdStyle.DETAIL_BOTTOM || style == NativeAdStyle.SEARCH_BANNER) {
+                    modifier = if (
+                        style == NativeAdStyle.GRID_CARD ||
+                        style == NativeAdStyle.DETAIL_BOTTOM ||
+                        style == NativeAdStyle.SEARCH_BANNER
+                    ) {
                         Modifier.fillMaxWidth().wrapContentHeight()
                     } else {
                         Modifier.fillMaxSize()
@@ -939,7 +1175,7 @@ private fun buildNativeAdView(
     val nativeAdView = NativeAdView(context).apply {
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            if (style == NativeAdStyle.FULL_PAGER) {
+            if (style == NativeAdStyle.FULL_PAGER || style == NativeAdStyle.DOUBLE_VERTICAL) {
                 ViewGroup.LayoutParams.MATCH_PARENT
             } else {
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1020,8 +1256,8 @@ private fun buildNativeAdView(
 
     when (style) {
         NativeAdStyle.GRID_CARD -> {
-            val rootRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
+            val rootCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
                 minimumHeight = 216.dpToPx(context)
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1029,53 +1265,65 @@ private fun buildNativeAdView(
                 )
             }
 
-            // Left half: MediaView (>= 120dp x 120dp) with "Ad" badge top-left
-            val leftMediaFrame = FrameLayout(context).apply {
-                minimumHeight = 216.dpToPx(context)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.95f)
-                setBackgroundColor(AndroidColor.parseColor("#13101D"))
+            // Dedicated topHeader: "Ad" badge left, AdChoices right (NEVER overlapping MediaView)
+            val topHeader = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+                setPadding(10.dpToPx(context), 8.dpToPx(context), 10.dpToPx(context), 6.dpToPx(context))
             }
-            mediaView.layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            )
-            leftMediaFrame.addView(mediaView)
-            leftMediaFrame.addView(
-                badgeView,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                    gravity = Gravity.TOP or Gravity.START
-                    setMargins(8.dpToPx(context), 8.dpToPx(context), 0, 0)
+            topHeader.addView(badgeView)
+            topHeader.addView(
+                View(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
                 },
             )
-            rootRow.addView(leftMediaFrame)
+            topHeader.addView(adChoicesView)
+            rootCol.addView(topHeader)
 
-            // Right half: AdChoices top-right + Icon + un-truncated Headline + un-truncated Body + Install CTA
-            val rightCol = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.05f)
-                setPadding(12.dpToPx(context), 8.dpToPx(context), 12.dpToPx(context), 10.dpToPx(context))
-            }
-
-            val topRightRow = LinearLayout(context).apply {
+            val contentRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                minimumHeight = 180.dpToPx(context)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                 )
             }
-            topRightRow.addView(adChoicesView)
-            rightCol.addView(topRightRow)
 
-            iconView.layoutParams = LinearLayout.LayoutParams(38.dpToPx(context), 38.dpToPx(context)).apply {
+            // Left half: MediaView (>= 120dp x 120dp) without any overlapping overlay views
+            val leftMediaFrame = FrameLayout(context).apply {
+                minimumWidth = 120.dpToPx(context)
+                minimumHeight = 180.dpToPx(context)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.95f)
+                setBackgroundColor(AndroidColor.parseColor("#13101D"))
+            }
+            mediaView.minimumWidth = 120.dpToPx(context)
+            mediaView.minimumHeight = 120.dpToPx(context)
+            mediaView.layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+            leftMediaFrame.addView(mediaView)
+            contentRow.addView(leftMediaFrame)
+
+            // Right half: Icon + Headline (maxLines=2) + Body (maxLines=2) + Install CTA (WRAP_CONTENT, minHeight=40dp)
+            val rightCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.05f)
+                setPadding(12.dpToPx(context), 4.dpToPx(context), 12.dpToPx(context), 10.dpToPx(context))
+            }
+
+            iconView.layoutParams = LinearLayout.LayoutParams(36.dpToPx(context), 36.dpToPx(context)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 bottomMargin = 6.dpToPx(context)
             }
             rightCol.addView(iconView)
 
+            headlineView.maxLines = 2
+            headlineView.ellipsize = TextUtils.TruncateAt.END
             headlineView.gravity = Gravity.CENTER_HORIZONTAL
             headlineView.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1083,6 +1331,8 @@ private fun buildNativeAdView(
             )
             rightCol.addView(headlineView)
 
+            bodyView.maxLines = 2
+            bodyView.ellipsize = TextUtils.TruncateAt.END
             bodyView.gravity = Gravity.CENTER_HORIZONTAL
             bodyView.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1092,16 +1342,19 @@ private fun buildNativeAdView(
             }
             rightCol.addView(bodyView)
 
+            ctaButton.minimumHeight = 40.dpToPx(context)
+            ctaButton.setPadding(12.dpToPx(context), 8.dpToPx(context), 12.dpToPx(context), 8.dpToPx(context))
             ctaButton.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                40.dpToPx(context),
+                LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
                 topMargin = 10.dpToPx(context)
             }
             rightCol.addView(ctaButton)
 
-            rootRow.addView(rightCol)
-            nativeAdView.addView(rootRow)
+            contentRow.addView(rightCol)
+            rootCol.addView(contentRow)
+            nativeAdView.addView(rootCol)
         }
 
         NativeAdStyle.FULL_PAGER -> {
@@ -1201,7 +1454,7 @@ private fun buildNativeAdView(
                 setPadding(12.dpToPx(context), 8.dpToPx(context), 12.dpToPx(context), 10.dpToPx(context))
             }
 
-            // Top micro-row: "Ad" badge left, AdChoices right
+            // Top micro-row: "Ad" badge left, AdChoices right (separated above MediaView)
             val topRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1219,8 +1472,8 @@ private fun buildNativeAdView(
             topRow.addView(adChoicesView)
             rootCol.addView(topRow)
 
-            // Middle row: App icon + Headline + 1-line body
-            val infoRow = LinearLayout(context).apply {
+            // Horizontal split: left MediaView (124dp x 120dp, >= 120dp x 120dp), right content column
+            val splitRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(
@@ -1230,28 +1483,76 @@ private fun buildNativeAdView(
                     topMargin = 6.dpToPx(context)
                 }
             }
-            iconView.layoutParams = LinearLayout.LayoutParams(38.dpToPx(context), 38.dpToPx(context)).apply {
-                marginEnd = 10.dpToPx(context)
-            }
-            infoRow.addView(iconView)
 
-            val textCol = LinearLayout(context).apply {
+            mediaView.minimumWidth = 120.dpToPx(context)
+            mediaView.minimumHeight = 120.dpToPx(context)
+            mediaView.background = GradientDrawable().apply {
+                setColor(AndroidColor.parseColor("#13101D"))
+                cornerRadius = 10.dpToPx(context).toFloat()
+            }
+            mediaView.clipToOutline = true
+            mediaView.layoutParams = LinearLayout.LayoutParams(
+                124.dpToPx(context),
+                120.dpToPx(context),
+            ).apply {
+                marginEnd = 12.dpToPx(context)
+            }
+            splitRow.addView(mediaView)
+
+            val rightCol = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f,
+                )
             }
-            textCol.addView(headlineView)
-            textCol.addView(bodyView)
-            infoRow.addView(textCol)
-            rootCol.addView(infoRow)
 
-            // Full-width CTA button
+            val headerRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+            }
+            iconView.layoutParams = LinearLayout.LayoutParams(26.dpToPx(context), 26.dpToPx(context)).apply {
+                marginEnd = 8.dpToPx(context)
+            }
+            headerRow.addView(iconView)
+
+            headlineView.maxLines = 2
+            headlineView.ellipsize = TextUtils.TruncateAt.END
+            headlineView.layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f,
+            )
+            headerRow.addView(headlineView)
+            rightCol.addView(headerRow)
+
+            bodyView.maxLines = 1
+            bodyView.ellipsize = TextUtils.TruncateAt.END
+            bodyView.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = 4.dpToPx(context)
+            }
+            rightCol.addView(bodyView)
+
+            ctaButton.minimumHeight = 38.dpToPx(context)
+            ctaButton.setPadding(12.dpToPx(context), 6.dpToPx(context), 12.dpToPx(context), 6.dpToPx(context))
             ctaButton.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                42.dpToPx(context),
+                LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
                 topMargin = 8.dpToPx(context)
             }
-            rootCol.addView(ctaButton)
+            rightCol.addView(ctaButton)
+
+            splitRow.addView(rightCol)
+            rootCol.addView(splitRow)
 
             nativeAdView.addView(rootCol)
         }
@@ -1334,6 +1635,125 @@ private fun buildNativeAdView(
             rootCol.addView(bannerRow)
             nativeAdView.addView(rootCol)
         }
+
+        NativeAdStyle.DOUBLE_VERTICAL -> {
+            val rootCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                )
+                setPadding(12.dpToPx(context), 10.dpToPx(context), 12.dpToPx(context), 12.dpToPx(context))
+            }
+
+            // Tier 1 (Top Header): Dedicated horizontal row above MediaView ("Ad" left + AdChoices right)
+            val topHeader = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    bottomMargin = 8.dpToPx(context)
+                }
+            }
+            topHeader.addView(badgeView)
+            topHeader.addView(
+                View(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+                },
+            )
+            topHeader.addView(adChoicesView)
+            rootCol.addView(topHeader)
+
+            // Tier 2 (Center MediaView): MATCH_PARENT width, weight = 1f, minHeight 200dp, minWidth 120dp, 14dp corners, #12111A backdrop
+            val mediaContainer = FrameLayout(context).apply {
+                minimumWidth = 120.dpToPx(context)
+                minimumHeight = 200.dpToPx(context)
+                background = GradientDrawable().apply {
+                    setColor(AndroidColor.parseColor("#12111A"))
+                    cornerRadius = 14.dpToPx(context).toFloat()
+                }
+                clipToOutline = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f,
+                )
+            }
+            mediaView.minimumWidth = 120.dpToPx(context)
+            mediaView.minimumHeight = 200.dpToPx(context)
+            mediaView.layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+            mediaContainer.addView(mediaView)
+            rootCol.addView(mediaContainer)
+
+            // Tier 3 (Bottom Info & CTA): 42dp Icon + Headline/Body + Full-width CrimsonBlade CTA
+            val metaRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = 10.dpToPx(context)
+                }
+            }
+
+            iconView.layoutParams = LinearLayout.LayoutParams(42.dpToPx(context), 42.dpToPx(context)).apply {
+                marginEnd = 10.dpToPx(context)
+            }
+            metaRow.addView(iconView)
+
+            val textCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            headlineView.maxLines = 2
+            headlineView.ellipsize = TextUtils.TruncateAt.END
+            headlineView.setTextColor(AndroidColor.parseColor("#F6F5FA"))
+            headlineView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            headlineView.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            textCol.addView(headlineView)
+
+            bodyView.maxLines = 2
+            bodyView.ellipsize = TextUtils.TruncateAt.END
+            bodyView.setTextColor(AndroidColor.parseColor("#C7C2DA"))
+            bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            bodyView.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = 2.dpToPx(context)
+            }
+            textCol.addView(bodyView)
+
+            metaRow.addView(textCol)
+            rootCol.addView(metaRow)
+
+            ctaButton.minimumHeight = 44.dpToPx(context)
+            ctaButton.setTextColor(AndroidColor.WHITE)
+            ctaButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            ctaButton.setPadding(16.dpToPx(context), 10.dpToPx(context), 16.dpToPx(context), 10.dpToPx(context))
+            ctaButton.background = GradientDrawable().apply {
+                setColor(AndroidColor.parseColor("#FF2E54")) // CrimsonBlade
+                cornerRadius = 14.dpToPx(context).toFloat()
+            }
+            ctaButton.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = 10.dpToPx(context)
+            }
+            rootCol.addView(ctaButton)
+
+            nativeAdView.addView(rootCol)
+        }
     }
 
     nativeAdView.adChoicesView = adChoicesView
@@ -1341,7 +1761,7 @@ private fun buildNativeAdView(
     nativeAdView.bodyView = bodyView
     nativeAdView.iconView = iconView
     nativeAdView.callToActionView = ctaButton
-    if (style != NativeAdStyle.DETAIL_BOTTOM && style != NativeAdStyle.SEARCH_BANNER) {
+    if (style != NativeAdStyle.SEARCH_BANNER) {
         nativeAdView.mediaView = mediaView
     }
 

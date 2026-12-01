@@ -257,16 +257,7 @@ class NativeAdSlotCache<T : Any>(
     )
 
     private val lock = Any()
-    private val pendingLruEvictions = mutableListOf<T>()
-    private val map = object : LinkedHashMap<String, SlotEntry<T>>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SlotEntry<T>>?): Boolean {
-            if (size > maxEntries && eldest != null) {
-                pendingLruEvictions += eldest.value.ad
-                return true
-            }
-            return false
-        }
-    }
+    private val map = LinkedHashMap<String, SlotEntry<T>>(16, 0.75f, true)
 
     val size: Int
         get() = synchronized(lock) { map.size }
@@ -320,14 +311,7 @@ class NativeAdSlotCache<T : Any>(
             if (previous != null && previous.ad !== ad) {
                 toDestroy += previous.ad
             }
-            if (pendingLruEvictions.isNotEmpty()) {
-                pendingLruEvictions.forEach { evicted ->
-                    if (evicted !== ad && toDestroy.none { it === evicted }) {
-                        toDestroy += evicted
-                    }
-                }
-                pendingLruEvictions.clear()
-            }
+            pruneIfOverCapacityLocked(toDestroy, protectedAd = ad)
         }
         toDestroy.forEach(onDestroy)
     }
@@ -335,27 +319,43 @@ class NativeAdSlotCache<T : Any>(
     fun releaseOwner(slotKey: String, ownerToken: Any) {
         if (slotKey.isBlank()) return
         val now = clockMillis()
-        var expiredToDestroy: T? = null
+        val toDestroy = mutableListOf<T>()
         synchronized(lock) {
             val entry = map[slotKey] ?: return@synchronized
             if (entry.boundOwnerToken === ownerToken) {
                 entry.boundOwnerToken = null
                 if (now - entry.cachedAtMs >= maxAgeMs) {
                     map.remove(slotKey)
-                    expiredToDestroy = entry.ad
+                    toDestroy += entry.ad
+                }
+            }
+            pruneIfOverCapacityLocked(toDestroy)
+        }
+        toDestroy.forEach(onDestroy)
+    }
+
+    private fun pruneIfOverCapacityLocked(
+        toDestroy: MutableList<T>,
+        protectedAd: T? = null,
+    ) {
+        if (map.size <= maxEntries) return
+        val iter = map.entries.iterator()
+        while (map.size > maxEntries && iter.hasNext()) {
+            val entry = iter.next().value
+            if (entry.boundOwnerToken == null) {
+                iter.remove()
+                if (entry.ad !== protectedAd && toDestroy.none { it === entry.ad }) {
+                    toDestroy += entry.ad
                 }
             }
         }
-        expiredToDestroy?.let(onDestroy)
     }
 
     fun clear() {
         val toDestroy: List<T> = synchronized(lock) {
-            val list = ArrayList<T>(map.size + pendingLruEvictions.size)
+            val list = ArrayList<T>(map.size)
             map.values.forEach { list += it.ad }
-            list.addAll(pendingLruEvictions)
             map.clear()
-            pendingLruEvictions.clear()
             list
         }
         toDestroy.forEach(onDestroy)

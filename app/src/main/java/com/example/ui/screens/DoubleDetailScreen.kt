@@ -11,6 +11,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.AlertDialog
@@ -93,6 +96,9 @@ fun DoubleDetailScreen(
     onRequestUnlock: (onUnlocked: () -> Unit) -> Unit,
     onApplyDoubleWallpaper: (DoubleWallpaperItem) -> Unit,
     onDismissAppliedSuccess: () -> Unit,
+    isUnlocked: Boolean = false,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (DoubleWallpaperItem) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val coroutineScope = rememberCoroutineScope()
@@ -139,10 +145,11 @@ fun DoubleDetailScreen(
         return
     }
 
-    var isUnlocked by rememberSaveable(item.id) { mutableStateOf(false) }
+    var unlockedLocal by rememberSaveable(item.id) { mutableStateOf(isUnlocked) }
+    val effectiveUnlocked = isUnlocked || unlockedLocal
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
     val lockedScrimAlpha by animateFloatAsState(
-        targetValue = if (isUnlocked) 0f else 0.48f,
+        targetValue = if (effectiveUnlocked) 0f else 0.48f,
         animationSpec = tween(durationMillis = 320),
         label = "double_locked_scrim_alpha",
     )
@@ -163,14 +170,14 @@ fun DoubleDetailScreen(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
-                val blurModifier = if (!isUnlocked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val blurModifier = if (!effectiveUnlocked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     Modifier.blur(18.dp)
                 } else {
                     Modifier
                 }
                 HorizontalPager(
                     state = pagerState,
-                    userScrollEnabled = isUnlocked,
+                    userScrollEnabled = effectiveUnlocked,
                     beyondViewportPageCount = 1,
                     modifier = Modifier
                         .fillMaxSize()
@@ -216,9 +223,10 @@ fun DoubleDetailScreen(
                         ),
                 )
 
-                // 3. Top Bar: circular translucent Back button at top-left
+                // 3. Top Bar: circular translucent Back button at top-left + Favorite button at top-right
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .fillMaxWidth()
@@ -227,7 +235,8 @@ fun DoubleDetailScreen(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
                     IconButton(
-                        onClick = onBack,
+                        onClick = { if (!isProcessing) onBack() },
+                        enabled = !isProcessing,
                         modifier = Modifier
                             .size(48.dp)
                             .clip(CircleShape)
@@ -242,10 +251,30 @@ fun DoubleDetailScreen(
                             modifier = Modifier.size(22.dp),
                         )
                     }
+
+                    if (effectiveUnlocked) {
+                        IconButton(
+                            onClick = { if (!isProcessing) onToggleFavorite(item) },
+                            enabled = !isProcessing,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.48f))
+                                .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                .testTag("double_detail_favorite_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = if (isFavorite) "Remove favorite" else "Save favorite",
+                                tint = if (isFavorite) CrimsonBlade else InkWhite,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
                 }
 
                 // Page indicator pill ("1/2 • Lockscreen" or "2/2 • Homescreen") shown ONLY after unlock
-                if (isUnlocked) {
+                if (effectiveUnlocked) {
                     val indicatorText = if (pagerState.currentPage == 0) {
                         stringResource(id = R.string.double_page_lockscreen)
                     } else {
@@ -289,46 +318,69 @@ fun DoubleDetailScreen(
                     .background(ObsidianVoid)
                     .padding(horizontal = 24.dp, vertical = 14.dp),
             ) {
-                // Single prominent pill button: Unlock Wallpaper (locked) -> Apply Double Wallpaper (unlocked)
+                // Single prominent pill button: Watch Ad to Unlock (locked) -> Apply Double Wallpaper (unlocked)
                 AnimatedContent(
-                    targetState = isUnlocked,
+                    targetState = effectiveUnlocked,
                     transitionSpec = {
                         fadeIn(tween(220)) togetherWith fadeOut(tween(180))
                     },
                     label = "double_primary_cta",
                 ) { unlocked ->
                     if (!unlocked) {
-                        Button(
-                            onClick = {
-                                if (!isProcessing) {
-                                    onRequestUnlock { isUnlocked = true }
-                                }
-                            },
-                            enabled = !isProcessing,
-                            shape = RoundedCornerShape(50),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = CrimsonBlade,
-                                contentColor = InkWhite,
-                                disabledContainerColor = CrimsonBlade.copy(alpha = 0.5f),
-                                disabledContentColor = InkWhite.copy(alpha = 0.7f),
-                            ),
-                            contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp),
-                            modifier = Modifier
-                                .height(52.dp)
-                                .testTag("double_detail_unlock_button"),
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PlayCircle,
-                                contentDescription = null,
-                                tint = InkWhite,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Button(
+                                onClick = {
+                                    if (!isProcessing) {
+                                        onRequestUnlock { unlockedLocal = true }
+                                    }
+                                },
+                                enabled = !isProcessing,
+                                shape = RoundedCornerShape(50),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = CrimsonBlade,
+                                    contentColor = InkWhite,
+                                    disabledContainerColor = CrimsonBlade.copy(alpha = 0.5f),
+                                    disabledContentColor = InkWhite.copy(alpha = 0.7f),
+                                ),
+                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .height(52.dp)
+                                    .testTag("double_detail_unlock_button"),
+                            ) {
+                                Surface(
+                                    color = Color(0xFFFFC107),
+                                    shape = RoundedCornerShape(6.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(id = R.string.setup_wallpaper_ad_badge),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF14121D),
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayCircle,
+                                    contentDescription = null,
+                                    tint = InkWhite,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(id = R.string.double_unlock_wallpaper),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.3.sp,
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = stringResource(id = R.string.double_unlock_wallpaper),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.3.sp,
+                                text = "Watch a short ad once to unlock permanently",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InkMuted,
                             )
                         }
                     } else {
@@ -377,7 +429,12 @@ fun DoubleDetailScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.68f))
-                    .clickable(enabled = false, onClick = {}),
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = true,
+                        onClick = {},
+                    ),
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -532,7 +589,7 @@ private fun DoubleFullScreenArtworkPage(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
-                    .padding(top = 18.dp, end = 16.dp)
+                    .padding(top = 72.dp, end = 16.dp)
                     .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50)),
             ) {
                 Row(

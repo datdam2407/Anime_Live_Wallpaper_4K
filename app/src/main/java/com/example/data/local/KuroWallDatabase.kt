@@ -17,7 +17,7 @@ import com.example.data.local.entity.QueryCacheMetaEntity
         CachedWallpaperEntity::class,
         QueryCacheMetaEntity::class,
     ],
-    version = 2,
+    version = 4,
     exportSchema = false,
 )
 abstract class KuroWallDatabase : RoomDatabase() {
@@ -61,6 +61,28 @@ abstract class KuroWallDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE favorite_wallpapers ADD COLUMN category TEXT NOT NULL DEFAULT ''",
+                )
+                db.execSQL(
+                    "ALTER TABLE favorite_wallpapers ADD COLUMN tagsCsv TEXT NOT NULL DEFAULT ''",
+                )
+                db.execSQL(
+                    "ALTER TABLE favorite_wallpapers ADD COLUMN previewVideoUrl TEXT",
+                )
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE favorite_wallpapers ADD COLUMN extraUrlsCsv TEXT NOT NULL DEFAULT ''",
+                )
+            }
+        }
+
         fun getInstance(context: Context): KuroWallDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -68,8 +90,7 @@ abstract class KuroWallDatabase : RoomDatabase() {
                     KuroWallDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2)
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

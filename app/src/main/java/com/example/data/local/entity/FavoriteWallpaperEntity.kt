@@ -16,4 +16,9 @@ data class FavoriteWallpaperEntity(
     val height: Int,
     val source: String,
     val savedAt: Long = System.currentTimeMillis(),
+    val category: String = "",
+    val tagsCsv: String = "",
+    val previewVideoUrl: String? = null,
+    val extraUrlsCsv: String = "",
 )
+

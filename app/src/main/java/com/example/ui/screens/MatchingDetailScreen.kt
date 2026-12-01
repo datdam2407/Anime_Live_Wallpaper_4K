@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Button
@@ -82,6 +85,8 @@ fun MatchingDetailScreen(
     onBack: () -> Unit,
     onApplyThisPart: (MatchingWallpaperItem, Int) -> Unit,
     onDownloadPartWithAd: (MatchingWallpaperItem, Int) -> Unit,
+    favoriteIds: Set<String> = emptySet(),
+    onToggleFavorite: (MatchingWallpaperItem, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val coroutineScope = rememberCoroutineScope()
@@ -135,6 +140,7 @@ fun MatchingDetailScreen(
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { safeParts.size })
     val currentPage = pagerState.currentPage.coerceIn(0, (safeParts.size - 1).coerceAtLeast(0))
     val currentPart = safeParts.getOrNull(currentPage) ?: safeParts.first()
+    val isCurrentPartFavorite = item.isFavoritedIn(favoriteIds)
 
     Box(
         modifier = modifier
@@ -190,7 +196,7 @@ fun MatchingDetailScreen(
                 ),
         )
 
-        // 2. Top Bar (statusBarsPadding): Translucent circular Back button + centered "${part.label} • ${page + 1}/${parts.size}" pill
+        // 2. Top Bar (statusBarsPadding): Translucent circular Back button + centered "${part.label} • ${page + 1}/${parts.size}" pill + Favorite button
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -200,7 +206,8 @@ fun MatchingDetailScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
             IconButton(
-                onClick = onBack,
+                onClick = { if (!isProcessing) onBack() },
+                enabled = !isProcessing,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .size(48.dp)
@@ -241,6 +248,25 @@ fun MatchingDetailScreen(
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+
+            IconButton(
+                onClick = { if (!isProcessing) onToggleFavorite(item, currentPage) },
+                enabled = !isProcessing,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.48f))
+                    .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                    .testTag("matching_detail_favorite_button"),
+            ) {
+                Icon(
+                    imageVector = if (isCurrentPartFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = if (isCurrentPartFavorite) "Remove favorite" else "Save favorite",
+                    tint = if (isCurrentPartFavorite) CrimsonBlade else InkWhite,
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
@@ -389,7 +415,12 @@ fun MatchingDetailScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.68f))
-                    .clickable(enabled = false, onClick = {}),
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = true,
+                        onClick = {},
+                    ),
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -492,7 +523,7 @@ private fun MatchingFullScreenArtworkPage(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
-                    .padding(top = 18.dp, end = 16.dp)
+                    .padding(top = 72.dp, end = 16.dp)
                     .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50)),
             ) {
                 Row(

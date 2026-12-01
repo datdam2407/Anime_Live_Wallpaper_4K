@@ -1,10 +1,12 @@
 package com.example.data.repository
 
 import android.util.Log
+import com.example.core.util.UserFacingErrorMapper
 import com.example.data.local.FileWallpaperLocalCache
 import com.example.data.local.InMemoryWallpaperLocalCache
 import com.example.data.local.WallpaperLocalCache
 import com.example.data.remote.NetworkModule
+import com.kuroanimelivewallpapers.app.BuildConfig
 import com.example.domain.model.LiveSearchSuggestion
 import com.example.domain.model.SearchSuggestionType
 import com.example.domain.model.SpatialCatalogResponse
@@ -97,6 +99,9 @@ class SpatialWallpaperRepository(
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
     val hasItemsInMemory: Boolean
         get() = rawItems.isNotEmpty()
@@ -210,7 +215,6 @@ class SpatialWallpaperRepository(
         return source.filter { item ->
             val titleLower = item.title.lowercase()
             val titleKey = item.title.toSearchKey()
-            val categoryLower = item.category.lowercase()
             val tagsLower = item.tags.map { it.lowercase() }
             val tagKeys = item.tags.map { it.toSearchKey() }
 
@@ -218,7 +222,6 @@ class SpatialWallpaperRepository(
                 val tokenLower = token.lowercase()
                 val tokenKey = token.toSearchKey()
                 titleLower.contains(tokenLower) ||
-                    categoryLower.contains(tokenLower) ||
                     tagsLower.any { it.contains(tokenLower) } ||
                     (tokenKey.isNotEmpty() && (
                         titleKey.contains(tokenKey) ||
@@ -252,7 +255,9 @@ class SpatialWallpaperRepository(
                 }
             } catch (err: Exception) {
                 if (err is CancellationException) throw err
-                runCatching { Log.w(TAG, "Failed to hydrate spatial catalog from disk cache: ${err.message}") }
+                if (BuildConfig.DEBUG) {
+                    runCatching { Log.w(TAG, "Failed to hydrate spatial catalog from disk cache: ${err.message}") }
+                }
                 emptyList()
             }
 
@@ -264,6 +269,7 @@ class SpatialWallpaperRepository(
                 }
                 rawItems = parsed
                 _items.value = parsed
+                _errorMessage.value = null
                 true
             } else {
                 false
@@ -290,7 +296,7 @@ class SpatialWallpaperRepository(
                 _isLoading.value = true
             }
             try {
-                val remoteJson = fetchRemoteJsonOrNull(forceRefresh = forceRefresh)
+                val (remoteJson, fetchError) = fetchRemoteJsonWithError(forceRefresh = forceRefresh)
                 if (!remoteJson.isNullOrBlank()) {
                     val parsedRemote = parseJson(remoteJson)
                     if (parsedRemote.isNotEmpty()) {
@@ -299,7 +305,19 @@ class SpatialWallpaperRepository(
                         isDiskHydrated = true
                         rawItems = parsedRemote
                         _items.value = parsedRemote
+                        _errorMessage.value = null
                         return@withLock parsedRemote
+                    }
+                }
+                if (rawItems.isEmpty()) {
+                    _errorMessage.value = if (fetchError != null) {
+                        UserFacingErrorMapper.mapThrowable(
+                            throwable = fetchError,
+                            tag = TAG,
+                            debugContext = "loadSpatialWallpapers",
+                        )
+                    } else {
+                        UserFacingErrorMapper.GENERIC_WALLPAPER_ERROR
                     }
                 }
                 rawItems
@@ -314,22 +332,30 @@ class SpatialWallpaperRepository(
         return fetched != Long.MIN_VALUE && (nowMs - fetched) in 0L until CATALOG_FRESH_TTL_MS
     }
 
-    private fun fetchRemoteJsonOrNull(forceRefresh: Boolean): String? {
+    private fun fetchRemoteJsonWithError(forceRefresh: Boolean): Pair<String?, Throwable?> {
+        var lastErr: Throwable? = null
         val primary = runCatching {
             executeJsonRequest(url = CDN_URL, forceNetwork = forceRefresh)
         }.onFailure { err ->
             if (err is CancellationException) throw err
-            runCatching { Log.w(TAG, "Spatial catalog CDN failed (${err.message}); failing over to GitHub Raw") }
+            lastErr = err
+            if (BuildConfig.DEBUG) {
+                runCatching { Log.w(TAG, "Spatial catalog CDN failed (${err.message}); failing over to GitHub Raw") }
+            }
         }.getOrNull()
-        if (!primary.isNullOrBlank()) return primary
+        if (!primary.isNullOrBlank()) return primary to null
 
         val fallbackUrl = if (forceRefresh) "$FALLBACK_URL?t=${clock()}" else FALLBACK_URL
-        return runCatching {
+        val fallback = runCatching {
             executeJsonRequest(url = fallbackUrl, forceNetwork = forceRefresh)
         }.onFailure { err ->
             if (err is CancellationException) throw err
-            runCatching { Log.w(TAG, "Spatial catalog GitHub Raw failed (${err.message})") }
+            lastErr = err
+            if (BuildConfig.DEBUG) {
+                runCatching { Log.w(TAG, "Spatial catalog GitHub Raw failed (${err.message})") }
+            }
         }.getOrNull()
+        return if (!fallback.isNullOrBlank()) fallback to null else null to lastErr
     }
 
     private fun executeJsonRequest(url: String, forceNetwork: Boolean): String {

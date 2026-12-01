@@ -255,11 +255,19 @@ fun DetailPreviewScreen(
 
 
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val sharedExoPlayer = remember(context) {
         SharedDetailExoPlayer(context.applicationContext)
     }
-    DisposableEffect(sharedExoPlayer) {
+    DisposableEffect(sharedExoPlayer, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                sharedExoPlayer.release()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             sharedExoPlayer.release()
         }
     }
@@ -699,45 +707,38 @@ fun DetailPreviewScreen(
                     }
                 }
 
-                // Keep DETAIL_BOTTOM dock permanently mounted with fixed height and >=40.dp top safe margin
+                // Keep DETAIL_BOTTOM dock space permanently reserved with fixed height and >=40.dp top safe margin
                 // so the pager/Apply button never shift vertically under the user's finger during swipes.
+                // When hideDock == true (e.g. on/swiping adjacent to a FULL_PAGER ad page), completely unmount
+                // NativeAdCard(DETAIL_BOTTOM) so two NativeAds are never active on screen simultaneously.
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp)
                         .padding(top = 40.dp, bottom = if (currentWallpaper?.isLive == true) 6.dp else 10.dp)
-                        .heightIn(min = 150.dp)
-                        .graphicsLayer {
-                            alpha = if (hideDock) 0f else 1f
-                        }
+                        .heightIn(min = 172.dp)
                         .testTag("detail_bottom_dock"),
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = HairlineBorder.copy(alpha = 0.6f),
-                            modifier = Modifier.padding(bottom = 10.dp),
-                        )
-                        NativeAdCard(
-                            style = NativeAdStyle.DETAIL_BOTTOM,
-                            slotKey = "detail_bottom_dock",
-                            requestEnabled = !hideDock,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
                     if (hideDock) {
                         Box(
                             modifier = Modifier
-                                .matchParentSize()
-                                .pointerInput(Unit) {
-                                    awaitPointerEventScope {
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            event.changes.forEach { it.consume() }
-                                        }
-                                    }
-                                },
+                                .fillMaxWidth()
+                                .heightIn(min = 172.dp),
                         )
+                    } else {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = HairlineBorder.copy(alpha = 0.6f),
+                                modifier = Modifier.padding(bottom = 10.dp),
+                            )
+                            NativeAdCard(
+                                style = NativeAdStyle.DETAIL_BOTTOM,
+                                slotKey = "detail_bottom_dock",
+                                requestEnabled = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
 
@@ -1287,6 +1288,12 @@ internal object DetailVideoPreviewCache {
     @Volatile
     private var simpleCache: SimpleCache? = null
 
+    fun warmUp(context: Context) {
+        get(context)
+    }
+
+    fun getIfReady(): SimpleCache? = simpleCache
+
     fun get(context: Context): SimpleCache? {
         simpleCache?.let { return it }
         return synchronized(this) {
@@ -1365,7 +1372,7 @@ private class SharedDetailExoPlayer(
             .setConnectTimeoutMs(20_000)
             .setReadTimeoutMs(30_000)
         val upstreamFactory = DefaultDataSource.Factory(appContext, httpDataSourceFactory)
-        val cache = DetailVideoPreviewCache.get(appContext)
+        val cache = DetailVideoPreviewCache.getIfReady()
         val dataSourceFactory = if (cache != null) {
             CacheDataSource.Factory()
                 .setCache(cache)
@@ -1659,19 +1666,23 @@ private fun LiveMp4FullScreenPlayer(
                         !fallbackVideoUrl.isNullOrBlank() &&
                         fallbackVideoUrl != activeVideoUrl
                     if (canTryFallback) {
-                        runCatching {
-                            Log.w(
-                                "LIVE_DEBUG",
-                                "Preview playback failed ($activeVideoUrl), falling back to fullUrl=$fallbackVideoUrl",
-                                error,
-                            )
+                        if (BuildConfig.DEBUG) {
+                            runCatching {
+                                Log.w(
+                                    "LIVE_DEBUG",
+                                    "Preview playback failed ($activeVideoUrl), falling back to fullUrl=$fallbackVideoUrl",
+                                    error,
+                                )
+                            }
                         }
                         isVideoReady = false
                         hasRenderedFirstFrame = false
                         useFallbackUrl = true
                     } else {
-                        runCatching {
-                            Log.e("LIVE_DEBUG", "Video playback failed permanently for $activeVideoUrl", error)
+                        if (BuildConfig.DEBUG) {
+                            runCatching {
+                                Log.e("LIVE_DEBUG", "Video playback failed permanently for $activeVideoUrl", error)
+                            }
                         }
                         isVideoReady = false
                         hasRenderedFirstFrame = false
@@ -1705,6 +1716,35 @@ private fun LiveMp4FullScreenPlayer(
                     strokeWidth = 3.dp,
                     modifier = Modifier.size(34.dp),
                 )
+            }
+        }
+
+        if (playbackFailed) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp, vertical = 120.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.Black.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, CrimsonBlade.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable {
+                            playbackFailed = false
+                            useFallbackUrl = false
+                        }
+                        .testTag("live_video_retry_pill"),
+                ) {
+                    Text(
+                        text = "Video preview unavailable · Tap to retry",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = InkWhite,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
             }
         }
     }
@@ -1745,12 +1785,14 @@ private fun ActiveExoPlayerOverlay(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                runCatching {
-                    Log.e(
-                        "LIVE_DEBUG",
-                        "ExoPlayer error url=$videoUrl code=${error.errorCodeName}",
-                        error,
-                    )
+                if (BuildConfig.DEBUG) {
+                    runCatching {
+                        Log.e(
+                            "LIVE_DEBUG",
+                            "ExoPlayer error url=$videoUrl code=${error.errorCodeName}",
+                            error,
+                        )
+                    }
                 }
                 latestOnReadyChanged(false)
                 latestOnFatalError(error)
@@ -1759,20 +1801,6 @@ private fun ActiveExoPlayerOverlay(
     }
 
     DisposableEffect(sharedExoPlayer, ownerToken, videoUrl) {
-        sharedExoPlayer.activate(
-            ownerToken = ownerToken,
-            playerView = playerViewRef,
-            videoUrl = videoUrl,
-            muted = latestMuted,
-            shouldPlayNow = latestIsHostResumed,
-            listener = listener,
-            onReadyStateSnapshot = { ready ->
-                latestOnReadyChanged(ready)
-                if (ready) {
-                    latestOnFirstFrameRendered()
-                }
-            },
-        )
         onDispose {
             latestOnReadyChanged(false)
             if (!latestIsHostResumed) {
@@ -1793,7 +1821,12 @@ private fun ActiveExoPlayerOverlay(
                 muted = latestMuted,
                 shouldPlayNow = true,
                 listener = listener,
-                onReadyStateSnapshot = { ready -> latestOnReadyChanged(ready) },
+                onReadyStateSnapshot = { ready ->
+                    latestOnReadyChanged(ready)
+                    if (ready) {
+                        latestOnFirstFrameRendered()
+                    }
+                },
             )
         } else {
             sharedExoPlayer.pauseForLifecycle(ownerToken = ownerToken)

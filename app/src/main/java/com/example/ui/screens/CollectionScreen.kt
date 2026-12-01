@@ -8,12 +8,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,9 +32,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,11 +62,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -80,6 +87,7 @@ import com.example.ui.theme.CrimsonBlade
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkWhite
+import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.PremiumGold
@@ -87,8 +95,34 @@ import com.kuroanimelivewallpapers.app.R
 
 private val COLLECTION_LIVE_RED = Color(0xFFFF3B30)
 private val COLLECTION_PHONE_BACKDROP = Color(0xFF0E0D15)
+private val COLLECTION_GRID_EDGE_PADDING = 10.dp
+private val COLLECTION_SECTION_EXTRA_PADDING = 6.dp
+private val COLLECTION_TOKEN_SPLIT_REGEX = Regex("[^\\p{L}\\p{N}]+")
 
-@OptIn(ExperimentalLayoutApi::class)
+private val PROTECTED_STYLE_TAGS = setOf(
+    "anime", "amoled", "dark", "light", "aesthetic", "minimal", "minimalist",
+    "cute", "kawaii", "cyberpunk", "neon", "fantasy", "pastel", "retro",
+    "vaporwave", "lofi", "scifi", "sci-fi", "monochrome", "night", "sunset",
+    "sakura", "samurai", "mecha", "chibi", "gothic", "cool", "sad", "epic",
+    "calm", "cozy", "nature", "city", "space", "galaxy", "moon", "rain",
+    "red", "blue", "pink", "purple", "white", "gold", "crimson", "violet",
+    "cyan", "girl", "boy", "couple", "portrait", "artwork", "illustration",
+    "digital", "ai", "3d", "live",
+)
+
+private val KNOWN_SERIES_FRAGMENT_STOPWORDS = setOf(
+    "solo", "leveling", "hero", "academia", "shadow", "arise", "bleach",
+    "piece", "clover", "slayer", "kaisen", "jujutsu", "chainsaw", "titan",
+    "ghoul", "naruto", "sasuke", "goku", "vegeta", "luffy", "zoro", "gojo",
+    "sukuna", "jinwoo", "sung", "tanjiro", "nezuko", "ichigo", "frieren",
+    "eminence", "overlord", "midoriya", "bakugo", "todoroki", "deku", "asta",
+    "eren", "levi", "mikasa", "kaneki", "denji", "makima", "anya", "yor",
+)
+
+private val CURATED_FALLBACK_STYLE_TAGS = listOf(
+    "anime", "amoled", "dark", "light", "aesthetic", "minimal", "cute", "cyberpunk",
+)
+
 @Composable
 fun CollectionScreen(
     liveWallpapers: List<AppWallpaper>,
@@ -106,7 +140,12 @@ fun CollectionScreen(
     onViewAllMatching: () -> Unit,
     onSelectPopularChip: (query: String, isTag: Boolean) -> Unit,
     onOpenMoreWallpaper: (AppWallpaper) -> Unit,
+    onViewAllMore: () -> Unit = {},
     onToggleFavorite: (AppWallpaper) -> Unit,
+    onOpenFavorites: () -> Unit = {},
+    isLoading: Boolean = false,
+    errorMessage: String? = null,
+    onRetry: () -> Unit = {},
     scrollToTopTick: Int = 0,
     modifier: Modifier = Modifier,
 ) {
@@ -134,47 +173,214 @@ fun CollectionScreen(
         }
     }
 
-    val resolvedPopularChips = popularChips
+    val (trendingSeriesChips, styleTagChips) = remember(
+        popularChips,
+        staticFacets.popularSeries,
+        staticFacets.popularTags,
+        staticFacets.allSeriesCollections,
+    ) {
+        resolveCollectionChipRows(
+            popularChips = popularChips,
+            staticFacets = staticFacets,
+        )
+    }
     val safeLiveWallpapers = remember(liveWallpapers) { liveWallpapers.distinctBy { it.id }.take(12) }
     val safeMatchingWallpapers = remember(matchingWallpapers) { matchingWallpapers.distinctBy { it.id }.take(10) }
     val safeMoreWallpapers = remember(moreWallpapers) { moreWallpapers.distinctBy { it.id } }
+    val isAllBlocksEmpty = safeLiveWallpapers.isEmpty() &&
+        resolvedTopFourSeries.isEmpty() &&
+        safeMatchingWallpapers.isEmpty() &&
+        trendingSeriesChips.isEmpty() &&
+        styleTagChips.isEmpty() &&
+        safeMoreWallpapers.isEmpty()
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianVoid),
     ) {
-        val columnCount = when {
-            maxWidth >= 840.dp -> 4
-            maxWidth >= 600.dp -> 3
-            else -> 2
-        }
+        val columnCount = if (maxWidth >= 600.dp) 5 else 3
 
         LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Fixed(columnCount),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(
+                start = COLLECTION_GRID_EDGE_PADDING,
+                end = COLLECTION_GRID_EDGE_PADDING,
+                top = 12.dp,
+                bottom = 28.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("collection_screen_grid"),
         ) {
-            // Screen Title
+            // Screen Title + Compact Saved ♡ shortcut pill
             item(key = "collection_title", contentType = "header", span = { GridItemSpan(maxLineSpan) }) {
-                Text(
-                    text = stringResource(id = R.string.nav_categories),
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = InkWhite,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(bottom = 2.dp),
-                )
+                val savedCount = favoriteIdsState.value.size
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = COLLECTION_SECTION_EXTRA_PADDING,
+                            end = COLLECTION_SECTION_EXTRA_PADDING,
+                            bottom = 8.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(id = R.string.nav_categories),
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = InkWhite,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onOpenFavorites)
+                            .testTag("collection_saved_button"),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color(0xFF15151F),
+                            border = BorderStroke(1.dp, Color(0xFF252536)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Favorite,
+                                    contentDescription = stringResource(id = R.string.collection_saved_cd),
+                                    tint = Color(0xFFE11D48),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = if (savedCount > 0) {
+                                        "${stringResource(id = R.string.collection_saved_button)} · $savedCount"
+                                    } else {
+                                        stringResource(id = R.string.collection_saved_button)
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = Color(0xFFF4F4F8),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isAllBlocksEmpty) {
+                item(
+                    key = "collection_empty_or_loading",
+                    contentType = "empty_or_loading",
+                    span = { GridItemSpan(maxLineSpan) },
+                ) {
+                    if (isLoading) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = COLLECTION_SECTION_EXTRA_PADDING, vertical = 56.dp)
+                                .testTag("collection_loading_state"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                color = CrimsonBlade,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(28.dp),
+                            )
+                            Text(
+                                text = stringResource(id = R.string.categories_loading),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = InkMuted,
+                            )
+                        }
+                    } else {
+                        Surface(
+                            color = ObsidianSurfaceElevated,
+                            shape = RoundedCornerShape(22.dp),
+                            border = BorderStroke(1.dp, HairlineBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = COLLECTION_SECTION_EXTRA_PADDING, end = COLLECTION_SECTION_EXTRA_PADDING, top = 12.dp)
+                                .testTag("collection_empty_state"),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudOff,
+                                    contentDescription = null,
+                                    tint = CrimsonBlade,
+                                    modifier = Modifier.size(36.dp),
+                                )
+                                Text(
+                                    text = "Unable to load Collections",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = InkWhite,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Text(
+                                    text = errorMessage?.takeIf { it.isNotBlank() }
+                                        ?: "Check your internet connection and tap Retry to load anime collections.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = InkMuted,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Button(
+                                    onClick = onRetry,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = CrimsonBlade,
+                                        contentColor = InkWhite,
+                                    ),
+                                    shape = RoundedCornerShape(50),
+                                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("collection_retry_button"),
+                                ) {
+                                    Text(
+                                        text = "Retry",
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // Block 1: Live wallpapers + "View all →"
             if (safeLiveWallpapers.isNotEmpty()) {
                 item(key = "collection_live_block", contentType = "live_section", span = { GridItemSpan(maxLineSpan) }) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(
+                            start = COLLECTION_SECTION_EXTRA_PADDING,
+                            end = COLLECTION_SECTION_EXTRA_PADDING,
+                            bottom = 6.dp,
+                        ),
+                    ) {
                         CollectionSectionHeader(
                             title = stringResource(id = R.string.collection_live_wallpapers),
                             onViewAll = onViewAllLive,
@@ -211,7 +417,12 @@ fun CollectionScreen(
                 item(key = "collection_anime_series_block", contentType = "series_section", span = { GridItemSpan(maxLineSpan) }) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(top = 6.dp),
+                        modifier = Modifier.padding(
+                            start = COLLECTION_SECTION_EXTRA_PADDING,
+                            end = COLLECTION_SECTION_EXTRA_PADDING,
+                            top = 12.dp,
+                            bottom = 6.dp,
+                        ),
                     ) {
                         CollectionSectionHeader(
                             title = stringResource(id = R.string.collection_anime_series),
@@ -250,7 +461,12 @@ fun CollectionScreen(
                 item(key = "collection_matching_block", contentType = "matching_section", span = { GridItemSpan(maxLineSpan) }) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(top = 6.dp),
+                        modifier = Modifier.padding(
+                            start = COLLECTION_SECTION_EXTRA_PADDING,
+                            end = COLLECTION_SECTION_EXTRA_PADDING,
+                            top = 12.dp,
+                            bottom = 6.dp,
+                        ),
                     ) {
                         CollectionSectionHeader(
                             title = stringResource(id = R.string.collection_matching),
@@ -278,45 +494,106 @@ fun CollectionScreen(
                 }
             }
 
-            // Block 4: Popular tags & series (FlowRow pill chips)
-            if (resolvedPopularChips.isNotEmpty()) {
+            // Block 4: Popular tags & series (2 horizontal scrolling LazyRows)
+            if (trendingSeriesChips.isNotEmpty() || styleTagChips.isNotEmpty()) {
                 item(key = "collection_popular_chips_block", contentType = "chips_section", span = { GridItemSpan(maxLineSpan) }) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(top = 6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp, bottom = 6.dp),
                     ) {
                         Text(
                             text = stringResource(id = R.string.collection_popular_tags_series),
                             style = MaterialTheme.typography.titleMedium,
                             color = InkWhite,
                             fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = COLLECTION_SECTION_EXTRA_PADDING),
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("collection_popular_chips_flow"),
-                        ) {
-                            resolvedPopularChips.forEach { chip ->
-                                Surface(
-                                    onClick = { onSelectPopularChip(chip.query, chip.isTag) },
-                                    shape = RoundedCornerShape(50),
-                                    color = ObsidianSurfaceElevated,
-                                    border = BorderStroke(1.dp, HairlineBorder),
-                                    modifier = Modifier.testTag(
-                                        "collection_chip_${chip.query.lowercase().replace(' ', '_')}",
-                                    ),
-                                ) {
-                                    Text(
-                                        text = chip.label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (chip.isTag) InkWhite else InkWhite.copy(alpha = 0.92f),
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-                                    )
+
+                        // Row 1: Trending Series (up to 10 popular series)
+                        if (trendingSeriesChips.isNotEmpty()) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bleedHorizontal(COLLECTION_GRID_EDGE_PADDING)
+                                    .testTag("collection_popular_series_row"),
+                            ) {
+                                items(
+                                    items = trendingSeriesChips,
+                                    key = { "col_series_chip_${it.query.lowercase()}" },
+                                    contentType = { "popular_series_chip" },
+                                ) { chip ->
+                                    Surface(
+                                        onClick = { onSelectPopularChip(chip.query, chip.isTag) },
+                                        shape = RoundedCornerShape(50),
+                                        color = ObsidianSurfaceElevated,
+                                        border = BorderStroke(1.dp, CrimsonBlade.copy(alpha = 0.35f)),
+                                        modifier = Modifier.testTag(
+                                            "collection_chip_${chip.query.lowercase().replace(' ', '_')}",
+                                        ),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.LocalFireDepartment,
+                                                contentDescription = null,
+                                                tint = CrimsonBlade,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = chip.label,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = InkWhite,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Row 2: Style Tags (filtered against series name fragments)
+                        if (styleTagChips.isNotEmpty()) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bleedHorizontal(COLLECTION_GRID_EDGE_PADDING)
+                                    .testTag("collection_popular_tags_row"),
+                            ) {
+                                items(
+                                    items = styleTagChips,
+                                    key = { "col_tag_chip_${it.query.lowercase()}" },
+                                    contentType = { "popular_tag_chip" },
+                                ) { chip ->
+                                    Surface(
+                                        onClick = { onSelectPopularChip(chip.query, chip.isTag) },
+                                        shape = RoundedCornerShape(50),
+                                        color = ObsidianSurface,
+                                        border = BorderStroke(1.dp, HairlineBorder),
+                                        modifier = Modifier.testTag(
+                                            "collection_chip_${chip.query.lowercase().replace(' ', '_')}",
+                                        ),
+                                    ) {
+                                        Text(
+                                            text = chip.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = InkWhite.copy(alpha = 0.90f),
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -324,22 +601,31 @@ fun CollectionScreen(
                 }
             }
 
-            // Block 5: More wallpapers header + uniform 9:16 grid
+            // Block 5: More wallpapers header + "View all →" + uniform 3-column 9:16 grid
             if (safeMoreWallpapers.isNotEmpty()) {
                 item(key = "collection_more_header", contentType = "header", span = { GridItemSpan(maxLineSpan) }) {
-                    Text(
-                        text = stringResource(id = R.string.collection_more_wallpapers),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = InkWhite,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = COLLECTION_SECTION_EXTRA_PADDING,
+                                end = COLLECTION_SECTION_EXTRA_PADDING,
+                                top = 10.dp,
+                                bottom = 2.dp,
+                            ),
+                    ) {
+                        CollectionSectionHeader(
+                            title = stringResource(id = R.string.collection_more_wallpapers),
+                            onViewAll = onViewAllMore,
+                            viewAllTestTag = "collection_more_view_all",
+                        )
+                    }
                 }
 
                 itemsIndexed(
                     items = safeMoreWallpapers,
                     key = { _, wp -> "col_more_${wp.id}" },
-                    contentType = { _, _ -> "wallpaper" },
+                    contentType = { _, _ -> "collection_more_wallpaper" },
                 ) { _, wallpaper ->
                     val isFav by remember(wallpaper.id, favoriteIdsState) {
                         derivedStateOf { wallpaper.id in favoriteIdsState.value }
@@ -348,6 +634,7 @@ fun CollectionScreen(
                         wallpaper = wallpaper,
                         staggeredRatio = 9f / 16f,
                         isFavorite = isFav,
+                        compactMode = true,
                         onClick = { onOpenMoreWallpaper(wallpaper) },
                         onToggleFavorite = { onToggleFavorite(wallpaper) },
                     )
@@ -355,6 +642,108 @@ fun CollectionScreen(
             }
         }
     }
+}
+
+private fun Modifier.bleedHorizontal(padding: Dp): Modifier = this.layout { measurable, constraints ->
+    val extraPx = padding.roundToPx()
+    val expandedWidth = if (constraints.hasBoundedWidth) {
+        constraints.maxWidth + extraPx * 2
+    } else {
+        constraints.maxWidth
+    }
+    val placeable = measurable.measure(
+        constraints.copy(
+            minWidth = if (constraints.hasBoundedWidth) expandedWidth else constraints.minWidth,
+            maxWidth = expandedWidth,
+        ),
+    )
+    layout(constraints.maxWidth, placeable.height) {
+        placeable.placeRelative(x = -extraPx, y = 0)
+    }
+}
+
+internal fun resolveCollectionChipRows(
+    popularChips: List<CollectionChipItem>,
+    staticFacets: StaticCatalogFacets,
+): Pair<List<CollectionChipItem>, List<CollectionChipItem>> {
+    val seenSeries = HashSet<String>()
+    val trendingSeries = ArrayList<CollectionChipItem>(10)
+
+    fun addSeries(displayName: String, query: String = displayName) {
+        if (trendingSeries.size >= 10) return
+        val cleanLabel = displayName.trim()
+        val cleanQuery = query.trim()
+        val key = cleanQuery.lowercase()
+        if (cleanLabel.isNotEmpty() && key.isNotEmpty() && key != "other" && seenSeries.add(key)) {
+            trendingSeries.add(
+                CollectionChipItem(
+                    label = cleanLabel,
+                    query = cleanQuery,
+                    isTag = false,
+                ),
+            )
+        }
+    }
+
+    popularChips.filter { !it.isTag }.forEach { chip -> addSeries(chip.label, chip.query) }
+    staticFacets.popularSeries.forEach { series -> addSeries(series.displayName) }
+    staticFacets.allSeriesCollections
+        .filterNot { it.normalizedKey == com.example.data.repository.StaticCatalogRepository.OTHER_SERIES_KEY }
+        .forEach { series -> addSeries(series.displayName) }
+
+    val seriesExcludedTokens = HashSet<String>(KNOWN_SERIES_FRAGMENT_STOPWORDS)
+    fun recordSeriesWords(name: String) {
+        val lower = name.trim().lowercase()
+        if (lower.isEmpty()) return
+        seriesExcludedTokens.add(lower)
+        val compact = lower.replace(COLLECTION_TOKEN_SPLIT_REGEX, "")
+        if (compact.length >= 2) seriesExcludedTokens.add(compact)
+        lower.split(COLLECTION_TOKEN_SPLIT_REGEX)
+            .filter { it.length >= 2 }
+            .forEach { seriesExcludedTokens.add(it) }
+    }
+    trendingSeries.forEach { recordSeriesWords(it.query) }
+    staticFacets.popularSeries.forEach { recordSeriesWords(it.displayName) }
+    staticFacets.allSeriesCollections.forEach { recordSeriesWords(it.displayName) }
+
+    val seenTags = HashSet<String>()
+    val styleTags = ArrayList<CollectionChipItem>(14)
+
+    fun addStyleTag(rawTag: String) {
+        if (styleTags.size >= 14) return
+        val clean = rawTag.trim().removePrefix("#").trim()
+        val lower = clean.lowercase()
+        val compact = lower.replace(COLLECTION_TOKEN_SPLIT_REGEX, "")
+        if (lower.isEmpty() || compact.length < 2) return
+        val isProtectedStyle = lower in PROTECTED_STYLE_TAGS || compact in PROTECTED_STYLE_TAGS
+        if (!isProtectedStyle) {
+            if (lower in seriesExcludedTokens || compact in seriesExcludedTokens) return
+            val tokens = lower.split(COLLECTION_TOKEN_SPLIT_REGEX).filter { it.isNotEmpty() }
+            if (tokens.any { it in seriesExcludedTokens }) return
+        }
+        if (seenTags.add(lower)) {
+            styleTags.add(
+                CollectionChipItem(
+                    label = "#$clean",
+                    query = clean,
+                    isTag = true,
+                ),
+            )
+        }
+    }
+
+    popularChips.filter { it.isTag }.forEach { chip -> addStyleTag(chip.query) }
+    staticFacets.popularTags.forEach { tag -> addStyleTag(tag.tag) }
+
+    val hasAnyCatalogSource = popularChips.isNotEmpty() ||
+        staticFacets.popularSeries.isNotEmpty() ||
+        staticFacets.popularTags.isNotEmpty() ||
+        staticFacets.allSeriesCollections.isNotEmpty()
+    if (hasAnyCatalogSource && styleTags.size < 6) {
+        CURATED_FALLBACK_STYLE_TAGS.forEach { fallback -> addStyleTag(fallback) }
+    }
+
+    return trendingSeries to styleTags
 }
 
 @Composable

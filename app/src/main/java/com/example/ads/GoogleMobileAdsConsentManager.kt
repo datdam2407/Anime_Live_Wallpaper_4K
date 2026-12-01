@@ -41,10 +41,14 @@ class GoogleMobileAdsConsentManager(
     private val isMobileAdsInitializeStarted = AtomicBoolean(false)
 
     private val configuredTestDeviceIds: List<String> by lazy {
-        BuildConfig.ADMOB_TEST_DEVICE_IDS
-            .split(',', ';', ' ')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
+        if (!BuildConfig.DEBUG) {
+            emptyList()
+        } else {
+            BuildConfig.ADMOB_TEST_DEVICE_IDS
+                .split(',', ';', ' ')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        }
     }
 
     private val _canRequestAds = MutableStateFlow(false)
@@ -72,18 +76,20 @@ class GoogleMobileAdsConsentManager(
         onConsentGatheringComplete: (FormError?) -> Unit = {},
     ) {
         val paramsBuilder = ConsentRequestParameters.Builder()
-        val forceDebugEea = BuildConfig.DEBUG && BuildConfig.UMP_DEBUG_GEOGRAPHY_EEA
-        if (forceDebugEea || configuredTestDeviceIds.isNotEmpty()) {
-            val debugSettingsBuilder = ConsentDebugSettings.Builder(appContext)
-            if (forceDebugEea) {
-                debugSettingsBuilder.setDebugGeography(
-                    ConsentDebugSettings.DebugGeography.DEBUG_GEOGRAPHY_EEA,
-                )
+        if (BuildConfig.DEBUG) {
+            val forceDebugEea = BuildConfig.UMP_DEBUG_GEOGRAPHY_EEA
+            if (forceDebugEea || configuredTestDeviceIds.isNotEmpty()) {
+                val debugSettingsBuilder = ConsentDebugSettings.Builder(appContext)
+                if (forceDebugEea) {
+                    debugSettingsBuilder.setDebugGeography(
+                        ConsentDebugSettings.DebugGeography.DEBUG_GEOGRAPHY_EEA,
+                    )
+                }
+                configuredTestDeviceIds.forEach { hashedId ->
+                    debugSettingsBuilder.addTestDeviceHashedId(hashedId)
+                }
+                paramsBuilder.setConsentDebugSettings(debugSettingsBuilder.build())
             }
-            configuredTestDeviceIds.forEach { hashedId ->
-                debugSettingsBuilder.addTestDeviceHashedId(hashedId)
-            }
-            paramsBuilder.setConsentDebugSettings(debugSettingsBuilder.build())
         }
         val params = paramsBuilder.build()
         refreshPrivacyOptionsStatus()
@@ -151,7 +157,7 @@ class GoogleMobileAdsConsentManager(
 
         initScope.launch {
             runCatching {
-                if (configuredTestDeviceIds.isNotEmpty()) {
+                if (BuildConfig.DEBUG && configuredTestDeviceIds.isNotEmpty()) {
                     MobileAds.setRequestConfiguration(
                         RequestConfiguration.Builder()
                             .setTestDeviceIds(configuredTestDeviceIds)

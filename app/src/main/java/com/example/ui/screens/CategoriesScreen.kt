@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,7 +32,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,6 +61,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -122,11 +129,17 @@ fun CategoriesScreen(
     onOpenSeriesWallpaper: (AppWallpaper) -> Unit,
     onOpenOtherSeriesWallpaper: (AppWallpaper) -> Unit = onOpenSeriesWallpaper,
     onBack: (() -> Unit)? = null,
+    isLoading: Boolean = false,
+    errorMessage: String? = null,
+    onRetry: () -> Unit = {},
     scrollToTopTick: Int = 0,
     modifier: Modifier = Modifier,
     nativeAdManager: NativeAdManager? = null,
 ) {
     val context = LocalContext.current
+    if (onBack != null) {
+        BackHandler { onBack() }
+    }
     val gridState = rememberLazyGridState()
     var lastHandledScrollTick by rememberSaveable { mutableIntStateOf(scrollToTopTick) }
     var lastHandledFilterText by rememberSaveable { mutableStateOf(filterText) }
@@ -316,28 +329,95 @@ fun CategoriesScreen(
                     .testTag("categories_grid"),
             ) {
                 if (seriesCollections.isEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 48.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            CircularProgressIndicator(
-                                color = CrimsonBlade,
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(28.dp),
-                            )
-                            Text(
-                                text = stringResource(id = R.string.categories_loading),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = InkMuted,
-                            )
+                    item(
+                        span = { GridItemSpan(maxLineSpan) },
+                        key = "categories_empty_or_loading",
+                        contentType = "categories_empty_or_loading",
+                    ) {
+                        if (isLoading) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 48.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    color = CrimsonBlade,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                                Text(
+                                    text = stringResource(id = R.string.categories_loading),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = InkMuted,
+                                )
+                            }
+                        } else {
+                            Surface(
+                                color = ObsidianSurfaceElevated,
+                                shape = RoundedCornerShape(22.dp),
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 12.dp)
+                                    .testTag("categories_empty_state"),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 24.dp, vertical = 32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudOff,
+                                        contentDescription = null,
+                                        tint = CrimsonBlade,
+                                        modifier = Modifier.size(36.dp),
+                                    )
+                                    Text(
+                                        text = "Unable to load Anime Series",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = InkWhite,
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    Text(
+                                        text = errorMessage?.takeIf { it.isNotBlank() }
+                                            ?: "Please check your internet connection and try again.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = InkMuted,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Button(
+                                        onClick = onRetry,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = CrimsonBlade,
+                                            contentColor = InkWhite,
+                                        ),
+                                        shape = RoundedCornerShape(50),
+                                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("categories_retry_button"),
+                                    ) {
+                                        Text(
+                                            text = "Retry",
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 } else if (filteredSeries.isEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    item(
+                        span = { GridItemSpan(maxLineSpan) },
+                        key = "categories_empty_filter_match",
+                        contentType = "categories_empty_filter_match",
+                    ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()

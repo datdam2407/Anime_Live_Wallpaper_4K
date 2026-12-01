@@ -25,10 +25,12 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed as lazyRowItemsIndexed
@@ -91,6 +93,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -107,6 +110,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
@@ -142,7 +146,6 @@ import com.example.domain.model.PopularSeriesItem
 import com.example.domain.model.SpatialWallpaperItem
 import com.example.domain.model.StaticCatalogFacets
 import com.example.ui.components.LiveCatalogFilterSection
-import com.example.ui.components.SearchSuggestionStrip
 import com.example.ui.components.ShimmerBox
 import com.example.ui.components.WallpaperStaggeredCard
 import com.example.ui.state.FeedStatus
@@ -188,14 +191,20 @@ fun HomeScreen(
     onToggleFavorite: (AppWallpaper) -> Unit,
     doubleWallpapers: List<DoubleWallpaperItem> = emptyList(),
     isDoubleLoading: Boolean = false,
+    doubleErrorMessage: String? = null,
     onSelectDoubleFilterMode: (DoubleFilterMode) -> Unit = {},
     onOpenDoubleDetail: (DoubleWallpaperItem) -> Unit = {},
+    unlockedDoubleIds: Set<String> = emptySet(),
+    onToggleDoubleFavorite: (DoubleWallpaperItem) -> Unit = {},
     matchingWallpapers: List<MatchingWallpaperItem> = emptyList(),
     isMatchingLoading: Boolean = false,
+    matchingErrorMessage: String? = null,
     onSelectMatchingFilterTab: (MatchingFilterTab) -> Unit = {},
     onOpenMatchingDetail: (MatchingWallpaperItem) -> Unit = {},
+    onToggleMatchingFavorite: (MatchingWallpaperItem) -> Unit = {},
     spatialWallpapers: List<SpatialWallpaperItem> = emptyList(),
     isSpatialLoading: Boolean = false,
+    spatialErrorMessage: String? = null,
     onOpenSpatialDetail: (SpatialWallpaperItem) -> Unit = {},
     isRatingLoading: Boolean = false,
     ratingErrorMessage: String? = null,
@@ -204,14 +213,16 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
 ) {
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var headerHeightPx by remember { mutableFloatStateOf(0f) }
     var headerOffsetPx by remember { mutableFloatStateOf(0f) }
-    val isSearchActiveState = rememberUpdatedState(uiState.searchInput.isNotEmpty())
+    var isSearchFocused by remember { mutableStateOf(false) }
+    val isSearchActiveState = rememberUpdatedState(uiState.searchInput.isNotEmpty() || isSearchFocused)
 
     // Preserve collapsing header state across horizontal tab swipes;
-    // only expand header automatically when search input becomes active.
-    LaunchedEffect(uiState.searchInput.isNotEmpty()) {
-        if (uiState.searchInput.isNotEmpty()) {
+    // only expand header automatically when search input or focus becomes active.
+    LaunchedEffect(uiState.searchInput.isNotEmpty(), isSearchFocused) {
+        if (uiState.searchInput.isNotEmpty() || isSearchFocused) {
             headerOffsetPx = 0f
         }
     }
@@ -318,10 +329,13 @@ fun HomeScreen(
                 ) {
                     HomeSearchHeader(
                         query = uiState.searchInput,
-                        isLiveTab = uiState.isLiveTab,
+                        selectedTab = uiState.selectedTab,
+                        isFocused = isSearchFocused,
+                        onFocusChanged = { focused -> isSearchFocused = focused },
                         onQueryChange = onSearchInputChange,
                         onSearch = {
                             focusManager.clearFocus()
+                            keyboardController?.hide()
                             onSubmitSearch()
                         },
                         onClear = {
@@ -329,17 +343,20 @@ fun HomeScreen(
                         },
                         onOpenDrawer = {
                             focusManager.clearFocus()
+                            keyboardController?.hide()
                             onOpenDrawer()
                         },
                     )
                 }
             }
 
-            // Instant Search Autocomplete Suggestions (Category / Series / #Tag / Title)
-            SearchSuggestionStrip(
+            // Instant Search Autocomplete Panel (#15151F dark surface inherited from SearchScreen, strictly per active tab)
+            HomeInstantSuggestionsPanel(
+                query = uiState.searchInput,
                 suggestions = uiState.searchSuggestions,
                 onSelectSuggestion = { suggestion ->
                     focusManager.clearFocus()
+                    keyboardController?.hide()
                     onSelectSuggestion(suggestion)
                 },
             )
@@ -381,9 +398,13 @@ fun HomeScreen(
                                 onSelectMode = onSelectDoubleFilterMode,
                                 onItemClick = onOpenDoubleDetail,
                                 onRetry = onRefresh,
+                                errorMessage = doubleErrorMessage,
                                 scrollToTopSignal = uiState.scrollToTopSignal,
                                 scrollToTopTick = scrollToTopTick,
                                 isActivePage = isActivePage,
+                                unlockedDoubleIds = unlockedDoubleIds,
+                                favoriteIds = favoriteIdsState.value,
+                                onToggleFavorite = onToggleDoubleFavorite,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -396,9 +417,12 @@ fun HomeScreen(
                                 onSelectFilterTab = onSelectMatchingFilterTab,
                                 onItemClick = onOpenMatchingDetail,
                                 onRetry = onRefresh,
+                                errorMessage = matchingErrorMessage,
                                 scrollToTopSignal = uiState.scrollToTopSignal,
                                 scrollToTopTick = scrollToTopTick,
                                 isActivePage = isActivePage,
+                                favoriteIds = favoriteIdsState.value,
+                                onToggleFavorite = onToggleMatchingFavorite,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -410,6 +434,7 @@ fun HomeScreen(
                                 isLoading = isSpatialLoading,
                                 onItemClick = onOpenSpatialDetail,
                                 onRetry = onRefresh,
+                                errorMessage = spatialErrorMessage,
                                 scrollToTopSignal = uiState.scrollToTopSignal,
                                 scrollToTopTick = scrollToTopTick,
                                 isActivePage = isActivePage,
@@ -443,7 +468,8 @@ fun HomeScreen(
                         else -> {
                             val isThreeColumnPage = pageTab == HomeTab.DISCOVER ||
                                 pageTab == HomeTab.ARTWORKS ||
-                                pageTab == HomeTab.LIVE
+                                pageTab == HomeTab.LIVE ||
+                                pageTab == HomeTab.AI_ART
                             val tabGridState = when (pageTab) {
                                 HomeTab.DISCOVER -> discoverGridState
                                 HomeTab.ARTWORKS -> artworksGridState
@@ -524,10 +550,12 @@ private fun HomeGridTabPage(
     val pageItems = remember(rawPageItems) {
         rawPageItems.distinctBy { it.id }
     }
-    val adInterval = if (columnCount == 5) 10 else AdMobConstants.GRID_NATIVE_AD_INTERVAL
+    val adInterval = 9
     val pageGridEntries = remember(pageItems, adInterval) {
-        if (pageItems.isEmpty()) {
-            emptyList()
+        if (pageItems.size < adInterval) {
+            pageItems.mapIndexed { index, wallpaper ->
+                WallpaperGridEntry.WallpaperItem(wallpaper = wallpaper, originalIndex = index)
+            }
         } else {
             buildFeedWithNativeAds(
                 wallpapers = pageItems,
@@ -682,13 +710,17 @@ private fun HomeGridTabPage(
                         val spatialCover = remember(effectiveSpatialList) {
                             pickBrightestSpatialCover(effectiveSpatialList)
                         }
+                        val aiArtCover = remember(uiState.aiArtItems, staticFacets.aiArtCoverUrl) {
+                            uiState.aiArtItems.firstOrNull()?.let { it.thumbnailUrl.ifBlank { it.imageUrl } }
+                                ?: staticFacets.aiArtCoverUrl
+                        }
                         val highlightCards = remember(
                             artworksCover,
                             uiState.liveHighlightCoverUrl,
                             doubleLockCover,
                             doubleHomeCover,
                             spatialCover,
-                            staticFacets.aiArtCoverUrl,
+                            aiArtCover,
                         ) {
                             listOf(
                                 HomeHighlightItem(
@@ -713,7 +745,7 @@ private fun HomeGridTabPage(
                                 ),
                                 HomeHighlightItem(
                                     tab = HomeTab.AI_ART,
-                                    coverUrl = staticFacets.aiArtCoverUrl,
+                                    coverUrl = aiArtCover,
                                 ),
                             )
                         }
@@ -869,7 +901,7 @@ private fun HomeGridTabPage(
                                 },
                                 contentType = { _, entry ->
                                     when (entry) {
-                                        is WallpaperGridEntry.NativeAdSlot -> "native_ad"
+                                        is WallpaperGridEntry.NativeAdSlot -> "native_ad_grid_card"
                                         is WallpaperGridEntry.WallpaperItem -> "wallpaper"
                                     }
                                 },
@@ -886,13 +918,16 @@ private fun HomeGridTabPage(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(vertical = 12.dp)
-                                                .height(216.dp),
+                                                .heightIn(min = 216.dp)
+                                                .wrapContentHeight(),
                                         ) {
                                             NativeAdCard(
                                                 style = NativeAdStyle.GRID_CARD,
                                                 slotKey = "${pageTab.name}_${entry.slotKey}",
                                                 requestEnabled = isActivePage,
-                                                modifier = Modifier.fillMaxSize(),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .wrapContentHeight(),
                                             )
                                         }
                                     }
@@ -997,15 +1032,31 @@ private fun HomeGridTabPage(
     }
 }
 
+internal fun homeSearchPlaceholderRes(tab: HomeTab): Int = when (tab) {
+    HomeTab.DISCOVER -> R.string.home_search_hint_discover
+    HomeTab.ARTWORKS -> R.string.home_search_hint_artworks
+    HomeTab.SPATIAL_3D -> R.string.home_search_hint_spatial_3d
+    HomeTab.LIVE -> R.string.home_search_hint_live
+    HomeTab.DOUBLE -> R.string.home_search_hint_double
+    HomeTab.MATCHING -> R.string.home_search_hint_matching
+    HomeTab.AI_ART -> R.string.home_search_hint_ai_art
+    HomeTab.RATING -> R.string.home_search_hint_rating
+}
+
 @Composable
 private fun HomeSearchHeader(
     query: String,
-    isLiveTab: Boolean,
+    selectedTab: HomeTab,
+    isFocused: Boolean,
+    onFocusChanged: (Boolean) -> Unit,
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
     onClear: () -> Unit,
     onOpenDrawer: () -> Unit,
 ) {
+    val barShape = RoundedCornerShape(24.dp)
+    val barBorderColor = if (isFocused) SearchAccent else SearchBorder
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1046,31 +1097,32 @@ private fun HomeSearchHeader(
             modifier = Modifier
                 .weight(1f)
                 .height(48.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(ObsidianSurfaceElevated)
+                .clip(barShape)
+                .background(SearchSurface1)
                 .border(
                     width = 1.dp,
-                    color = if (isLiveTab) PremiumGold.copy(alpha = 0.35f) else HairlineBorder,
-                    shape = RoundedCornerShape(16.dp),
+                    color = barBorderColor,
+                    shape = barShape,
                 )
-                .padding(start = 14.dp, end = 6.dp),
+                .padding(start = 14.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 imageVector = Icons.Rounded.Search,
-                contentDescription = "Search anime",
-                tint = if (isLiveTab) PremiumGold else CrimsonBlade,
+                contentDescription = "Search wallpapers",
+                tint = if (isFocused) SearchAccent else SearchTextMuted,
                 modifier = Modifier.size(20.dp),
             )
             Spacer(modifier = Modifier.width(10.dp))
-            Box(modifier = Modifier.weight(1f)) {
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier.weight(1f),
+            ) {
                 if (query.isEmpty()) {
                     Text(
-                        text = stringResource(
-                            id = if (isLiveTab) R.string.search_hint_live else R.string.search_hint,
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = InkMuted,
+                        text = stringResource(id = homeSearchPlaceholderRes(selectedTab)),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                        color = SearchTextMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1079,12 +1131,16 @@ private fun HomeSearchHeader(
                     value = query,
                     onValueChange = onQueryChange,
                     singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = InkWhite),
-                    cursorBrush = SolidColor(if (isLiveTab) PremiumGold else CrimsonBlade),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = SearchTextPrimary,
+                        fontSize = 14.5.sp,
+                    ),
+                    cursorBrush = SolidColor(SearchAccent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { onSearch() }),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onFocusChanged { onFocusChanged(it.isFocused) }
                         .testTag("home_search_input"),
                 )
             }
@@ -1092,13 +1148,13 @@ private fun HomeSearchHeader(
                 IconButton(
                     onClick = onClear,
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(44.dp)
                         .testTag("home_search_clear"),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "Clear search",
-                        tint = InkMuted,
+                        tint = SearchTextMuted,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -1108,13 +1164,13 @@ private fun HomeSearchHeader(
         FilledTonalIconButton(
             onClick = onOpenDrawer,
             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = ObsidianSurfaceElevated,
+                containerColor = SearchSurface1,
                 contentColor = InkWhite,
             ),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .size(48.dp)
-                .border(1.dp, HairlineBorder, RoundedCornerShape(16.dp))
+                .border(1.dp, SearchBorder, RoundedCornerShape(16.dp))
                 .testTag("filter_button"),
         ) {
             Icon(
@@ -1122,6 +1178,96 @@ private fun HomeSearchHeader(
                 contentDescription = stringResource(id = R.string.drawer_open_cd),
                 tint = InkWhite,
             )
+        }
+    }
+}
+
+@Composable
+private fun HomeInstantSuggestionsPanel(
+    query: String,
+    suggestions: List<LiveSearchSuggestion>,
+    onSelectSuggestion: (LiveSearchSuggestion) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val uniqueSuggestions = remember(suggestions) {
+        suggestions
+            .distinctBy { "${it.type.name}:${it.query.lowercase()}" }
+            .take(6)
+    }
+
+    AnimatedVisibility(
+        visible = query.isNotBlank() && uniqueSuggestions.isNotEmpty(),
+        enter = fadeIn(tween(140)),
+        exit = fadeOut(tween(120)),
+        modifier = modifier,
+    ) {
+        Surface(
+            color = SearchSurface1,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, SearchBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .testTag("search_suggestions_row"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                uniqueSuggestions.forEachIndexed { index, suggestion ->
+                    val badgeText = when (suggestion.type) {
+                        com.example.domain.model.SearchSuggestionType.SERIES -> "Series"
+                        com.example.domain.model.SearchSuggestionType.TAG -> "Tag"
+                        com.example.domain.model.SearchSuggestionType.CATEGORY -> "Category"
+                        com.example.domain.model.SearchSuggestionType.TITLE -> "Match"
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectSuggestion(suggestion) }
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .testTag("search_suggestion_$index"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = SearchTextMuted,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = suggestion.label,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                                color = SearchTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            color = SearchSurface2,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, SearchBorder),
+                        ) {
+                            Text(
+                                text = badgeText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = SearchTextMuted,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

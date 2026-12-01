@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.graphics.Color
 import android.util.Log
+import com.kuroanimelivewallpapers.app.BuildConfig
 import com.example.data.local.FileWallpaperLocalCache
 import com.example.data.local.InMemoryWallpaperLocalCache
 import com.example.data.local.WallpaperLocalCache
@@ -1132,12 +1133,14 @@ class StaticCatalogRepository(
             )
         }
 
-        runCatching {
-            val sample = memoryItems.firstOrNull()
-            Log.d(
-                TAG,
-                "Loaded ${memoryItems.size} R2 static wallpapers via CDN/Raw (sample thumb=${sample?.thumbnailUrl}, image=${sample?.imageUrl})",
-            )
+        if (BuildConfig.DEBUG) {
+            runCatching {
+                val sample = memoryItems.firstOrNull()
+                Log.d(
+                    TAG,
+                    "Loaded ${memoryItems.size} R2 static wallpapers via CDN/Raw (sample thumb=${sample?.thumbnailUrl}, image=${sample?.imageUrl})",
+                )
+            }
         }
         true
     }

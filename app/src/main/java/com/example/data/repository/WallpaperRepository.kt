@@ -65,21 +65,35 @@ class WallpaperRepository(
         const val STATIC_PAGE_SIZE = StaticCatalogRepository.DEFAULT_PAGE_SIZE
     }
 
+    private val lastKnownFavoriteSavedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     fun observeFavorites(): Flow<List<AppWallpaper>> {
         return wallpaperDao.observeFavorites().map { entities ->
             entities.map { entity ->
+                lastKnownFavoriteSavedAt[entity.id] = entity.savedAt
+                val parsedTags = if (entity.tagsCsv.isBlank()) {
+                    emptyList()
+                } else {
+                    entity.tagsCsv.split(',')
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                }
                 AppWallpaper(
                     id = entity.id,
                     title = entity.title,
                     animeSeries = entity.animeSeries,
+                    category = entity.category,
                     imageUrl = entity.imageUrl,
                     thumbnailUrl = entity.thumbnailUrl,
                     videoUrl = entity.videoUrl,
+                    previewVideoUrl = entity.previewVideoUrl,
                     isLive = entity.isLive,
                     width = entity.width,
                     height = entity.height,
                     source = entity.source,
+                    tags = parsedTags,
                     isFavorite = true,
+                    extraUrlsCsv = entity.extraUrlsCsv,
                 )
             }
         }
@@ -91,27 +105,57 @@ class WallpaperRepository(
 
     fun observeCacheCount(): Flow<Int> = wallpaperDao.observeCacheCount()
 
+    private fun AppWallpaper.toFavoriteEntity(savedAt: Long): FavoriteWallpaperEntity {
+        val serializedTags = tags
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(",")
+        return FavoriteWallpaperEntity(
+            id = id,
+            title = title,
+            animeSeries = animeSeries,
+            imageUrl = imageUrl,
+            thumbnailUrl = thumbnailUrl,
+            videoUrl = videoUrl,
+            isLive = isLive,
+            width = width,
+            height = height,
+            source = source,
+            savedAt = savedAt,
+            category = category,
+            tagsCsv = serializedTags,
+            previewVideoUrl = previewVideoUrl,
+            extraUrlsCsv = extraUrlsCsv,
+        )
+    }
+
     suspend fun toggleFavorite(wallpaper: AppWallpaper): Boolean = withContext(Dispatchers.IO) {
         val exists = wallpaperDao.isFavorite(wallpaper.id)
         if (exists) {
             wallpaperDao.deleteFavoriteById(wallpaper.id)
             false
         } else {
-            wallpaperDao.insertFavorite(
-                FavoriteWallpaperEntity(
-                    id = wallpaper.id,
-                    title = wallpaper.title,
-                    animeSeries = wallpaper.animeSeries,
-                    imageUrl = wallpaper.imageUrl,
-                    thumbnailUrl = wallpaper.thumbnailUrl,
-                    videoUrl = wallpaper.videoUrl,
-                    isLive = wallpaper.isLive,
-                    width = wallpaper.width,
-                    height = wallpaper.height,
-                    source = wallpaper.source,
-                ),
-            )
+            val savedAt = clock()
+            lastKnownFavoriteSavedAt[wallpaper.id] = savedAt
+            wallpaperDao.insertFavorite(wallpaper.toFavoriteEntity(savedAt = savedAt))
             true
+        }
+    }
+
+    suspend fun removeFavorites(ids: Collection<String>) = withContext(Dispatchers.IO) {
+        ids.distinct().forEach { id ->
+            if (id.isNotBlank()) {
+                wallpaperDao.deleteFavoriteById(id)
+            }
+        }
+    }
+
+    suspend fun restoreFavorites(wallpapers: List<AppWallpaper>) = withContext(Dispatchers.IO) {
+        val baseClock = clock()
+        wallpapers.distinctBy { it.id }.forEachIndexed { index, wallpaper ->
+            val restoredSavedAt = lastKnownFavoriteSavedAt[wallpaper.id] ?: (baseClock + index)
+            lastKnownFavoriteSavedAt[wallpaper.id] = restoredSavedAt
+            wallpaperDao.insertFavorite(wallpaper.toFavoriteEntity(savedAt = restoredSavedAt))
         }
     }
 

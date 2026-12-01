@@ -59,4 +59,10 @@ data class SpatialDetailRoute(
     val spatialId: String,
 )
 
+@Serializable
+data class RatingDetailRoute(
+    val wallpaperId: String,
+)
 
+@Serializable
+data object PrivacyPolicyRoute

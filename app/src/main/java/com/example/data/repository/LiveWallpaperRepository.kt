@@ -993,9 +993,11 @@ class LiveWallpaperRepository(
     fun clearDownloadedVideos(
         keepWallpaperId: String? = null,
         keepFilePath: String? = null,
+        keepFilePaths: Set<String> = emptySet(),
     ): Int = downloader.clearDownloadedVideos(
         keepWallpaperId = keepWallpaperId,
         keepFilePath = keepFilePath,
+        keepFilePaths = keepFilePaths,
     )
 
     fun getDownloadedStorageBytes(): Long = downloader.getDownloadedStorageBytes()

@@ -29,24 +29,78 @@ data class DoubleWallpaperItem(
 ) {
     /**
      * Converts this double wallpaper pair into an [AppWallpaper] snapshot for bookmarking
-     * inside the existing favorites database without requiring a schema migration.
+     * inside Room (`favorite_wallpapers`), preserving both Lockscreen and Homescreen URLs.
      */
-    fun toFavoriteWallpaper(): AppWallpaper = AppWallpaper(
-        id = id,
-        title = title.ifBlank { category.ifBlank { "Double Wallpaper" } },
-        animeSeries = series.ifBlank { category.ifBlank { "Double Wallpaper" } },
-        category = category.ifBlank { "Double" },
-        width = width.takeIf { it > 0 } ?: 1080,
-        height = height.takeIf { it > 0 } ?: 1920,
-        sizeMb = sizeMb.takeIf { it > 0.0 },
-        dominantColor = dominantColor,
-        tone = tone,
-        imageUrl = lockFullUrl.ifBlank { lockThumbUrl },
-        thumbnailUrl = lockThumbUrl.ifBlank { lockFullUrl },
-        isLive = false,
-        tags = listOf("double", "lockscreen", "homescreen"),
-        normalizedSeries = series.ifBlank { category }.toSearchKey(),
-    )
+    fun toFavoriteWallpaper(): AppWallpaper {
+        val resolvedLockThumb = lockThumbUrl.ifBlank { lockFullUrl }
+        val resolvedLockFull = lockFullUrl.ifBlank { lockThumbUrl }
+        val resolvedHomeThumb = homeThumbUrl.ifBlank { homeFullUrl }
+        val resolvedHomeFull = homeFullUrl.ifBlank { homeThumbUrl }
+        val encodedHomeUrls = if (resolvedHomeThumb.isNotBlank() || resolvedHomeFull.isNotBlank()) {
+            "$resolvedHomeThumb|$resolvedHomeFull"
+        } else {
+            ""
+        }
+        return AppWallpaper(
+            id = id,
+            title = title.ifBlank { category.ifBlank { "Double Wallpaper" } },
+            animeSeries = series.ifBlank { category.ifBlank { "Double Wallpaper" } },
+            category = "Double",
+            width = width.takeIf { it > 0 } ?: 1080,
+            height = height.takeIf { it > 0 } ?: 1920,
+            sizeMb = sizeMb.takeIf { it > 0.0 },
+            dominantColor = dominantColor,
+            tone = tone,
+            imageUrl = resolvedLockFull,
+            thumbnailUrl = resolvedLockThumb,
+            isLive = false,
+            tags = listOf("double", "lockscreen", "homescreen"),
+            normalizedSeries = series.ifBlank { category }.toSearchKey(),
+            extraUrlsCsv = encodedHomeUrls,
+        )
+    }
+
+    companion object {
+        /**
+         * Parses `extraUrlsCsv` encoded as `"$homeThumbUrl|$homeFullUrl"` into `(homeThumbUrl, homeFullUrl)`.
+         */
+        fun parseHomeUrls(extraUrlsCsv: String): Pair<String, String>? {
+            if (extraUrlsCsv.isBlank()) return null
+            val segments = extraUrlsCsv.split('|')
+            val homeThumb = segments.getOrNull(0)?.trim().orEmpty()
+            val homeFull = segments.getOrNull(1)?.trim().orEmpty().ifBlank { homeThumb }
+            val resolvedThumb = homeThumb.ifBlank { homeFull }
+            if (resolvedThumb.isBlank() && homeFull.isBlank()) return null
+            return resolvedThumb to homeFull
+        }
+
+        /**
+         * Reconstructs a [DoubleWallpaperItem] from a saved favorite [AppWallpaper] snapshot.
+         */
+        fun fromFavoriteWallpaper(wallpaper: AppWallpaper): DoubleWallpaperItem? {
+            val lockThumb = wallpaper.thumbnailUrl.ifBlank { wallpaper.imageUrl }
+            val lockFull = wallpaper.imageUrl.ifBlank { wallpaper.thumbnailUrl }
+            if (lockThumb.isBlank() && lockFull.isBlank()) return null
+            val parsedHome = parseHomeUrls(wallpaper.extraUrlsCsv)
+            val homeThumb = parsedHome?.first?.ifBlank { lockThumb } ?: lockThumb
+            val homeFull = parsedHome?.second?.ifBlank { homeThumb } ?: lockFull
+            return DoubleWallpaperItem(
+                id = wallpaper.id,
+                title = wallpaper.title.ifBlank { "Double Wallpaper" },
+                category = "Double",
+                series = wallpaper.animeSeries.ifBlank { "Double" },
+                lockThumbUrl = lockThumb,
+                homeThumbUrl = homeThumb,
+                lockFullUrl = lockFull,
+                homeFullUrl = homeFull,
+                width = wallpaper.width.takeIf { it > 0 } ?: 1080,
+                height = wallpaper.height.takeIf { it > 0 } ?: 1920,
+                sizeMb = wallpaper.sizeMb ?: 0.0,
+                dominantColor = wallpaper.dominantColor,
+                tone = wallpaper.tone,
+            )
+        }
+    }
 }
 
 @JsonClass(generateAdapter = true)

@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,7 +24,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.Wallpaper
@@ -56,11 +54,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.UserSettings
 import com.example.ui.theme.CrimsonBlade
 import com.example.ui.theme.CyberCyan
@@ -72,10 +71,10 @@ import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianSurfaceHighest
 import com.example.ui.theme.ObsidianVoid
+import com.kuroanimelivewallpapers.app.BuildConfig
 import com.kuroanimelivewallpapers.app.R
 
 private val EMAIL_REGEX = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
-private const val DMCA_CONTACT_EMAIL = "datdam2407@gmail.com"
 
 @Composable
 fun SettingsScreen(
@@ -88,14 +87,13 @@ fun SettingsScreen(
     @Suppress("UNUSED_PARAMETER") onPushNotificationPermissionDenied: () -> Unit = {},
     onClearCache: () -> Unit = {},
     onSubmitWallpaperRequest: (email: String, content: String) -> Unit = { _, _ -> },
+    onOpenPrivacyPolicy: () -> Unit = {},
     showPrivacyOptionsButton: Boolean = false,
     onOpenPrivacyOptions: () -> Unit = {},
     scrollToTopTick: Int = 0,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     var showRequestDialog by remember { mutableStateOf(false) }
-    var showDmcaDialog by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
     var lastHandledScrollTick by rememberSaveable { mutableIntStateOf(scrollToTopTick) }
 
@@ -114,66 +112,6 @@ fun SettingsScreen(
             onSubmit = { email, content ->
                 showRequestDialog = false
                 onSubmitWallpaperRequest(email, content)
-            },
-        )
-    }
-
-    if (showDmcaDialog) {
-        AlertDialog(
-            onDismissRequest = { showDmcaDialog = false },
-            containerColor = ObsidianSurface,
-            titleContentColor = InkWhite,
-            textContentColor = InkMuted,
-            modifier = Modifier.testTag("dmca_copyright_dialog"),
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.Gavel,
-                        contentDescription = null,
-                        tint = ElectricViolet,
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Copyright & DMCA",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = InkWhite,
-                    )
-                }
-            },
-            text = {
-                Text(
-                    text = "All fan artworks and live loops remain the intellectual property of their respective creators. " +
-                        "If you are a copyright holder and would like proper artist credit added or content removed, " +
-                        "please send a DMCA/attribution notice to $DMCA_CONTACT_EMAIL and we will process it promptly.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = InkMuted,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDmcaDialog = false
-                        val mailto = Uri.parse(
-                            "mailto:${Uri.encode(DMCA_CONTACT_EMAIL)}?subject=${Uri.encode("DMCA / Copyright Takedown Request")}",
-                        )
-                        val intent = Intent(Intent.ACTION_SENDTO, mailto).apply {
-                            putExtra(Intent.EXTRA_EMAIL, arrayOf(DMCA_CONTACT_EMAIL))
-                            putExtra(Intent.EXTRA_SUBJECT, "DMCA / Copyright Takedown Request")
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        runCatching { context.startActivity(intent) }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonBlade),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.testTag("dmca_send_email_button"),
-                ) {
-                    Text("Send DMCA Email", color = InkWhite)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDmcaDialog = false }) {
-                    Text("Close", color = InkMuted)
-                }
             },
         )
     }
@@ -405,17 +343,32 @@ fun SettingsScreen(
                             tint = InkMuted,
                         )
                     }
+                }
+            }
 
-                    HorizontalDivider(color = HairlineBorder)
+            Surface(
+                color = ObsidianSurfaceElevated,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, HairlineBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_privacy_section"),
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Text(
+                        text = stringResource(id = R.string.settings_privacy_section),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = InkWhite,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    // Copyright & DMCA Takedown Contact row
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 56.dp)
-                            .clickable { showDmcaDialog = true }
+                            .clickable(onClick = onOpenPrivacyPolicy)
                             .padding(vertical = 8.dp)
-                            .testTag("settings_dmca_copyright_row"),
+                            .testTag("settings_privacy_policy_row"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -424,20 +377,20 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Gavel,
+                                imageVector = Icons.Rounded.Policy,
                                 contentDescription = null,
-                                tint = ElectricViolet,
+                                tint = CyberCyan,
                                 modifier = Modifier.size(22.dp),
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
                                 Text(
-                                    text = "Copyright & DMCA",
+                                    text = "Privacy Policy",
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = InkWhite,
                                 )
                                 Text(
-                                    text = "Artist attribution & copyright removal requests",
+                                    text = "Read how Kuro handles data, permissions & ads",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = InkMuted,
                                 )
@@ -445,29 +398,13 @@ fun SettingsScreen(
                         }
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            contentDescription = "Copyright and DMCA policy",
+                            contentDescription = "Privacy Policy",
                             tint = InkMuted,
                         )
                     }
-                }
-            }
 
-            if (showPrivacyOptionsButton) {
-                Surface(
-                    color = ObsidianSurfaceElevated,
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, HairlineBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("settings_privacy_section"),
-                ) {
-                    Column(modifier = Modifier.padding(18.dp)) {
-                        Text(
-                            text = stringResource(id = R.string.settings_privacy_section),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = InkWhite,
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
+                    if (showPrivacyOptionsButton) {
+                        HorizontalDivider(color = HairlineBorder)
 
                         Row(
                             modifier = Modifier
@@ -513,7 +450,19 @@ fun SettingsScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = stringResource(
+                    id = R.string.settings_app_version_footer,
+                    BuildConfig.VERSION_NAME,
+                ),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                color = Color(0xFF8E8EA6),
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 16.dp)
+                    .testTag("settings_app_version_text"),
+            )
         }
     }
 }

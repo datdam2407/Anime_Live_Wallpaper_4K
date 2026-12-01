@@ -95,6 +95,7 @@ fun SpatialWallpapersFeed(
     isLoading: Boolean,
     onItemClick: (SpatialWallpaperItem) -> Unit,
     onRetry: () -> Unit,
+    errorMessage: String? = null,
     scrollToTopSignal: Int = 0,
     scrollToTopTick: Int = 0,
     isActivePage: Boolean = true,
@@ -140,7 +141,10 @@ fun SpatialWallpapersFeed(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(12) {
+                    items(
+                        count = 12,
+                        contentType = { "spatial_shimmer_card" },
+                    ) {
                         ShimmerBox(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -153,6 +157,7 @@ fun SpatialWallpapersFeed(
 
             safeItems.isEmpty() -> {
                 SpatialEmptyState(
+                    errorMessage = errorMessage,
                     onRetry = onRetry,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -174,6 +179,12 @@ fun SpatialWallpapersFeed(
                     remember { mutableFloatStateOf(0f) }
                 }
 
+                val visibleKeys by remember(gridState) {
+                    derivedStateOf {
+                        gridState.layoutInfo.visibleItemsInfo.mapNotNullTo(HashSet()) { it.key as? String }
+                    }
+                }
+
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Fixed(columnCount),
@@ -187,16 +198,12 @@ fun SpatialWallpapersFeed(
                     itemsIndexed(
                         items = safeItems,
                         key = { _, item -> item.id },
+                        contentType = { _, _ -> "spatial_wallpaper_card" },
                     ) { index, item ->
-                        val isVisibleInViewport by remember(gridState, item.id) {
-                            derivedStateOf {
-                                gridState.layoutInfo.visibleItemsInfo.any { it.key == item.id }
-                            }
-                        }
                         SpatialWallpaperCard(
                             item = item,
                             index = index,
-                            isVisibleInViewport = isVisibleInViewport,
+                            isVisibleInViewport = item.id in visibleKeys,
                             sharedPhaseState = sharedPhaseState,
                             onClick = { onItemClick(item) },
                         )
@@ -434,6 +441,7 @@ private fun SpatialWallpaperCard(
 
 @Composable
 private fun SpatialEmptyState(
+    errorMessage: String? = null,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -475,7 +483,8 @@ private fun SpatialEmptyState(
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    text = stringResource(id = R.string.spatial_empty_body),
+                    text = errorMessage?.takeIf { it.isNotBlank() }
+                        ?: stringResource(id = R.string.spatial_empty_body),
                     style = MaterialTheme.typography.bodyMedium,
                     color = InkMuted,
                     textAlign = TextAlign.Center,

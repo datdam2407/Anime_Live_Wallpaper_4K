@@ -103,7 +103,9 @@ class LiveWallpaperDownloader(
         val existing = File(storageDir, "$safeId.mp4")
         if (VideoCompatibilityInspector.isReliableLocalVideoFile(existing)) {
             onProgress(100)
-            runCatching { Log.i(TAG, "Zero-egress cache hit: ${existing.absolutePath}") }
+            if (BuildConfig.DEBUG) {
+                runCatching { Log.i(TAG, "Zero-egress cache hit: ${existing.absolutePath}") }
+            }
             return@withContext Result.success(existing)
         }
 
@@ -221,13 +223,15 @@ class LiveWallpaperDownloader(
             return primaryFile
         }
 
-        runCatching {
-            Log.w(
-                TAG,
-                "Primary MP4 (${report.mimeType} ${report.width}x${report.height} 10bit=${report.isTenBitOrHdr}) " +
-                    "risky on device (lowRam=${deviceProfile.isLowRamDevice}, glEs=${deviceProfile.glEsVersionMajor}); " +
-                    "downloading <=1080p H.264 compatibility stream.",
-            )
+        if (BuildConfig.DEBUG) {
+            runCatching {
+                Log.w(
+                    TAG,
+                    "Primary MP4 (${report.mimeType} ${report.width}x${report.height} 10bit=${report.isTenBitOrHdr}) " +
+                        "risky on device (lowRam=${deviceProfile.isLowRamDevice}, glEs=${deviceProfile.glEsVersionMajor}); " +
+                        "downloading <=1080p H.264 compatibility stream.",
+                )
+            }
         }
 
         val compatResult = downloadMutex.withLock {
@@ -321,7 +325,9 @@ class LiveWallpaperDownloader(
                 tempFile.delete()
             }
             onProgress(100)
-            runCatching { Log.i(TAG, "Saved live wallpaper to: ${targetFile.absolutePath}") }
+            if (BuildConfig.DEBUG) {
+                runCatching { Log.i(TAG, "Saved live wallpaper to: ${targetFile.absolutePath}") }
+            }
             Result.success(targetFile)
         } catch (e: CancellationException) {
             tempFile.delete()
@@ -333,16 +339,21 @@ class LiveWallpaperDownloader(
     }
 
     /**
-     * Frees downloaded MP4 files in [storageDir], preserving the currently active wallpaper
-     * (along with its `_compat.mp4` fallback and `_poster.jpg` / `active_live_poster.jpg` frames).
+     * Frees downloaded MP4 files in [storageDir], preserving all currently active wallpapers
+     * across Home & Lock slots (along with their `_compat.mp4` fallbacks and `_poster.jpg` /
+     * `active_live_poster.jpg` frames).
      */
     fun clearDownloadedVideos(
         keepWallpaperId: String? = null,
         keepFilePath: String? = null,
+        keepFilePaths: Set<String> = emptySet(),
     ): Int {
         val keepBaseById = keepWallpaperId?.takeIf { it.isNotBlank() }?.let { sanitizeId(it) }
-        val keepBaseByPath = keepFilePath?.takeIf { it.isNotBlank() }?.let {
-            File(it).nameWithoutExtension.removeSuffix(COMPAT_SUFFIX)
+        val allKeepPaths = buildSet {
+            keepFilePath?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+            keepFilePaths.forEach { raw ->
+                raw.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            }
         }
         val keepNames = buildSet {
             add(LiveWallpaperStaticFallback.ACTIVE_POSTER_FILENAME)
@@ -351,12 +362,18 @@ class LiveWallpaperDownloader(
                 add("$keepBaseById$COMPAT_SUFFIX.mp4")
                 add("${keepBaseById}_poster.jpg")
             }
-            if (keepBaseByPath != null) {
-                add("$keepBaseByPath.mp4")
-                add("$keepBaseByPath$COMPAT_SUFFIX.mp4")
-                add("${keepBaseByPath}_poster.jpg")
+            for (path in allKeepPaths) {
+                val f = File(path)
+                if (f.name.isNotBlank()) {
+                    add(f.name)
+                }
+                val base = f.nameWithoutExtension.removeSuffix(COMPAT_SUFFIX).trim()
+                if (base.isNotEmpty()) {
+                    add("$base.mp4")
+                    add("$base$COMPAT_SUFFIX.mp4")
+                    add("${base}_poster.jpg")
+                }
             }
-            keepFilePath?.takeIf { it.isNotBlank() }?.let { add(File(it).name) }
         }
 
         var deletedMp4Count = 0

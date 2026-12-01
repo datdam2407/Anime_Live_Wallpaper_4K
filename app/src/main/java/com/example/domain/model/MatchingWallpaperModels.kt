@@ -66,9 +66,50 @@ data class MatchingWallpaperItem(
         return tags.any { it.equals(target, ignoreCase = true) }
     }
 
+    fun isFavoritedIn(favoriteIds: Set<String>): Boolean {
+        if ("matching_$id" in favoriteIds || id in favoriteIds) return true
+        return parts.indices.any { idx -> "matching_${id}_p${idx + 1}" in favoriteIds }
+    }
+
+    /**
+     * Converts the complete Matching set (2 or 3 phones) into an [AppWallpaper] snapshot
+     * for Room `favorite_wallpapers`:
+     * - `category = "Matching"`
+     * - `thumbnailUrl = parts[0].thumbUrl`, `imageUrl = parts[0].fullUrl`
+     * - `extraUrlsCsv = "part2Thumb::part2Full|part3Thumb::part3Full"`
+     */
+    fun toFavoriteWallpaper(): AppWallpaper {
+        val firstPart = parts.firstOrNull()
+        val firstThumb = firstPart?.thumbUrl?.ifBlank { firstPart.fullUrl }.orEmpty()
+        val firstFull = firstPart?.fullUrl?.ifBlank { firstPart.thumbUrl }.orEmpty()
+        val encodedRemaining = encodeExtraParts(parts.drop(1))
+        val mergedTags = buildList {
+            add("matching")
+            if (groupType.isNotBlank()) add(groupType.lowercase())
+            tags.forEach { if (it.isNotBlank()) add(it.lowercase()) }
+        }.distinct()
+        return AppWallpaper(
+            id = "matching_$id",
+            title = title.ifBlank { "Matching Set" },
+            animeSeries = title.ifBlank { "Matching" },
+            category = "Matching",
+            width = width.takeIf { it > 0 } ?: 2160,
+            height = height.takeIf { it > 0 } ?: 3840,
+            imageUrl = firstFull,
+            thumbnailUrl = firstThumb,
+            isLive = false,
+            tags = mergedTags,
+            normalizedSeries = title.toSearchKey(),
+            dominantColor = dominantColor,
+            tone = tone,
+            extraUrlsCsv = encodedRemaining,
+        )
+    }
+
     /**
      * Converts a single part of this Matching set into an [AppWallpaper] so it can open
-     * directly inside `SetupWallpaperScreen` or be saved via `MediaDownloadManager`.
+     * directly inside `SetupWallpaperScreen`, be saved via `MediaDownloadManager`, or
+     * preserve all sibling parts in `extraUrlsCsv` if bookmarked from detail view.
      */
     fun toAppWallpaper(partIndex: Int): AppWallpaper {
         val safeIndex = partIndex.coerceIn(0, (parts.size - 1).coerceAtLeast(0))
@@ -76,6 +117,7 @@ data class MatchingWallpaperItem(
         val full = part?.fullUrl?.ifBlank { part.thumbUrl }.orEmpty()
         val thumb = part?.thumbUrl?.ifBlank { part.fullUrl }.orEmpty()
         val partLabel = part?.label?.ifBlank { "Phone ${safeIndex + 1}" } ?: "Phone 1"
+        val remainingParts = parts.filterIndexed { idx, _ -> idx != safeIndex }
         val mergedTags = buildList {
             add("matching")
             if (groupType.isNotBlank()) add(groupType.lowercase())
@@ -85,7 +127,7 @@ data class MatchingWallpaperItem(
             id = "matching_${id}_p${safeIndex + 1}",
             title = "$title — $partLabel",
             animeSeries = title.ifBlank { "Matching" },
-            category = category.ifBlank { "Matching" },
+            category = "Matching",
             width = width.takeIf { it > 0 } ?: 2160,
             height = height.takeIf { it > 0 } ?: 3840,
             imageUrl = full,
@@ -93,7 +135,94 @@ data class MatchingWallpaperItem(
             isLive = false,
             tags = mergedTags,
             normalizedSeries = title.toSearchKey(),
+            dominantColor = dominantColor,
+            tone = tone,
+            extraUrlsCsv = encodeExtraParts(remainingParts),
         )
+    }
+
+    companion object {
+        fun encodeExtraParts(extraParts: List<MatchingPart>): String {
+            return extraParts.mapNotNull { p ->
+                val thumb = p.thumbUrl.ifBlank { p.fullUrl }.trim()
+                val full = p.fullUrl.ifBlank { p.thumbUrl }.trim()
+                if (thumb.isBlank() && full.isBlank()) null else "$thumb::$full"
+            }.joinToString("|")
+        }
+
+        /**
+         * Extracts the full ordered list of [MatchingPart]s from a saved favorite [AppWallpaper]
+         * (`thumbnailUrl`/`imageUrl` for part 1 + `extraUrlsCsv` `"part2Thumb::part2Full|part3Thumb::part3Full"`).
+         */
+        fun parsePartsFromFavorite(wallpaper: AppWallpaper): List<MatchingPart> {
+            val result = ArrayList<MatchingPart>(3)
+            val firstThumb = wallpaper.thumbnailUrl.ifBlank { wallpaper.imageUrl }.trim()
+            val firstFull = wallpaper.imageUrl.ifBlank { wallpaper.thumbnailUrl }.trim()
+            if (firstThumb.isNotBlank() || firstFull.isNotBlank()) {
+                result += MatchingPart(
+                    label = "Phone 1",
+                    thumbUrl = firstThumb,
+                    fullUrl = firstFull,
+                )
+            }
+            if (wallpaper.extraUrlsCsv.isNotBlank()) {
+                wallpaper.extraUrlsCsv.split('|').forEach { segment ->
+                    val trimmed = segment.trim()
+                    if (trimmed.isEmpty()) return@forEach
+                    val pair = trimmed.split("::")
+                    val thumb = pair.getOrNull(0)?.trim().orEmpty()
+                    val full = pair.getOrNull(1)?.trim().orEmpty().ifBlank { thumb }
+                    val resolvedThumb = thumb.ifBlank { full }
+                    if (resolvedThumb.isNotBlank() || full.isNotBlank()) {
+                        result += MatchingPart(
+                            label = "Phone ${result.size + 1}",
+                            thumbUrl = resolvedThumb,
+                            fullUrl = full,
+                        )
+                    }
+                }
+            }
+            return result
+        }
+
+        fun extractRawMatchingId(favoriteId: String): String {
+            return favoriteId
+                .removePrefix("matching_")
+                .substringBeforeLast("_p")
+        }
+
+        /**
+         * Reconstructs a [MatchingWallpaperItem] from a saved favorite [AppWallpaper] snapshot
+         * when the Matching repository has not hydrated yet or the device is offline.
+         */
+        fun fromFavoriteWallpaper(wallpaper: AppWallpaper): MatchingWallpaperItem? {
+            val parts = parsePartsFromFavorite(wallpaper)
+            if (parts.isEmpty()) return null
+            val rawId = extractRawMatchingId(wallpaper.id).ifBlank { wallpaper.id }
+            val cleanTitle = wallpaper.animeSeries.ifBlank {
+                wallpaper.title.substringBefore(" — Phone ").ifBlank { "Matching Set" }
+            }
+            val groupType = when {
+                parts.size >= 3 || wallpaper.tags.any { it.contains("3_friends") } -> MatchingFilterTab.THREE_FRIENDS.tagKey
+                wallpaper.tags.any { it.equals("couple", ignoreCase = true) } -> MatchingFilterTab.COUPLE.tagKey
+                else -> MatchingFilterTab.TWO_FRIENDS.tagKey
+            }
+            return MatchingWallpaperItem(
+                id = rawId,
+                title = cleanTitle,
+                groupType = groupType,
+                isHot = wallpaper.tags.any { it.equals("hot", ignoreCase = true) },
+                addedAt = "",
+                parts = parts,
+                category = "Matching",
+                tags = wallpaper.tags,
+                phoneCount = maxOf(parts.size, 2),
+                width = wallpaper.width.takeIf { it > 0 } ?: 2160,
+                height = wallpaper.height.takeIf { it > 0 } ?: 3840,
+                dominantColor = wallpaper.dominantColor,
+                tone = wallpaper.tone,
+            )
+        }
     }
 }
 

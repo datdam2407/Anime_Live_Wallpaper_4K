@@ -8,6 +8,9 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.opengl.GLSurfaceView
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Spring
@@ -16,7 +19,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +43,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Layers
@@ -108,6 +115,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @Composable
 fun SpatialDetailScreen(
@@ -118,6 +127,8 @@ fun SpatialDetailScreen(
     onApply3DWallpaper: (SpatialWallpaperItem) -> Unit,
     onApplyStatic: (SpatialWallpaperItem) -> Unit,
     onDownloadWithAd: (SpatialWallpaperItem) -> Unit,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (SpatialWallpaperItem) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BackHandler {
@@ -126,7 +137,6 @@ fun SpatialDetailScreen(
 
     if (item == null) {
         Box(
-            contentAlignment = Alignment.Center,
             modifier = modifier
                 .fillMaxSize()
                 .background(ObsidianVoid)
@@ -134,9 +144,27 @@ fun SpatialDetailScreen(
                 .displayCutoutPadding()
                 .navigationBarsPadding(),
         ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(16.dp)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.52f))
+                    .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape)
+                    .testTag("spatial_detail_back_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = stringResource(id = R.string.spatial_back_cd),
+                    tint = InkWhite,
+                )
+            }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.align(Alignment.Center),
             ) {
                 CircularProgressIndicator(color = CrimsonBlade)
                 Text(
@@ -180,7 +208,11 @@ fun SpatialDetailScreen(
     var glReloadTick by remember(item.id) { mutableIntStateOf(0) }
     val glRenderer = remember(item.id) {
         SpatialDepthGlRenderer(
-            onSurfaceNeedsBitmaps = { glReloadTick += 1 },
+            onSurfaceNeedsBitmaps = {
+                Handler(Looper.getMainLooper()).post {
+                    glReloadTick += 1
+                }
+            },
         )
     }
     var glTexturesReady by remember(item.id) { mutableStateOf(false) }
@@ -212,6 +244,8 @@ fun SpatialDetailScreen(
         var smoothedX = 0f
         var smoothedY = 0f
         var sensorRegistered = false
+        val sensorThread = HandlerThread("SpatialPreviewSensor").apply { start() }
+        val sensorHandler = Handler(sensorThread.looper)
 
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
@@ -256,11 +290,6 @@ fun SpatialDetailScreen(
                 if (moved) {
                     sensorTiltXState.floatValue = smoothedX
                     sensorTiltYState.floatValue = smoothedY
-                    glRenderer.updateTilt(
-                        (smoothedX + animatedDragXState.value).coerceIn(-1f, 1f),
-                        (smoothedY + animatedDragYState.value).coerceIn(-1f, 1f),
-                    )
-                    glSurfaceViewRef?.requestRender()
                 }
             }
 
@@ -271,7 +300,7 @@ fun SpatialDetailScreen(
             if (!sensorRegistered && sensorManager != null && activeSensor != null) {
                 calibrated = false
                 sensorRegistered = runCatching {
-                    sensorManager.registerListener(listener, activeSensor, 33_333, 66_000)
+                    sensorManager.registerListener(listener, activeSensor, 33_333, 66_000, sensorHandler)
                 }.getOrDefault(false)
             }
         }
@@ -313,6 +342,8 @@ fun SpatialDetailScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             unregisterSensorIfNeeded()
+            sensorHandler.removeCallbacksAndMessages(null)
+            runCatching { sensorThread.quitSafely() }
             glSurfaceViewRef?.onPause()
         }
     }
@@ -402,7 +433,7 @@ fun SpatialDetailScreen(
                         factory = { ctx ->
                             GLSurfaceView(ctx).apply {
                                 setEGLContextClientVersion(2)
-                                preserveEGLContextOnPause = true
+                                preserveEGLContextOnPause = false
                                 setRenderer(glRenderer)
                                 renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
                                 glSurfaceViewRef = this
@@ -410,8 +441,18 @@ fun SpatialDetailScreen(
                             }
                         },
                         onRelease = { view ->
-                            view.onPause()
-                            view.queueEvent { glRenderer.releaseGl() }
+                            val releaseLatch = CountDownLatch(1)
+                            runCatching {
+                                view.queueEvent {
+                                    try {
+                                        glRenderer.releaseGl()
+                                    } finally {
+                                        releaseLatch.countDown()
+                                    }
+                                }
+                                releaseLatch.await(120L, TimeUnit.MILLISECONDS)
+                            }
+                            runCatching { view.onPause() }
                             if (glSurfaceViewRef === view) {
                                 glSurfaceViewRef = null
                             }
@@ -457,10 +498,8 @@ fun SpatialDetailScreen(
                         ),
                 )
 
-                // Top overlay controls: Back + "3D SPATIAL" pill
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                // Top overlay controls: Back + centered "3D SPATIAL" pill + Favorite
+                Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
@@ -470,6 +509,7 @@ fun SpatialDetailScreen(
                         onClick = { if (!isProcessing) onBack() },
                         enabled = !isProcessing,
                         modifier = Modifier
+                            .align(Alignment.CenterStart)
                             .size(48.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.52f))
@@ -487,6 +527,7 @@ fun SpatialDetailScreen(
                         shape = RoundedCornerShape(50),
                         color = Color.Black.copy(alpha = 0.54f),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                        modifier = Modifier.align(Alignment.Center),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -508,6 +549,25 @@ fun SpatialDetailScreen(
                                 color = InkWhite,
                             )
                         }
+                    }
+
+                    IconButton(
+                        onClick = { if (!isProcessing) onToggleFavorite(item) },
+                        enabled = !isProcessing,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.52f))
+                            .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape)
+                            .testTag("spatial_detail_favorite_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = if (isFavorite) "Remove favorite" else "Save favorite",
+                            tint = if (isFavorite) CrimsonBlade else InkWhite,
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
                 }
 
@@ -787,7 +847,13 @@ fun SpatialDetailScreen(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.62f)),
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = true,
+                        onClick = {},
+                    ),
             ) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),

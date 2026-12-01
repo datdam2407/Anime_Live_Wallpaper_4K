@@ -111,6 +111,9 @@ class SpatialLiveWallpaperService : WallpaperService() {
         @Volatile
         private var lastLoadedDepthStamp: Long = -1L
 
+        @Volatile
+        private var lastLoadedImagePath: String = ""
+
         private val rotationMatrix = FloatArray(9)
         private val orientationAngles = FloatArray(3)
         private var baselinePitch: Float? = null
@@ -460,7 +463,13 @@ class SpatialLiveWallpaperService : WallpaperService() {
             val lowPower = isPowerSaveActive || isThermalThrottled
             val samplingPeriodUs = if (lowPower) SENSOR_SAMPLING_LOW_POWER_US else SENSOR_SAMPLING_NORMAL_US
             isSensorRegistered = runCatching {
-                manager.registerListener(this, sensor, samplingPeriodUs, SENSOR_MAX_REPORT_LATENCY_US)
+                manager.registerListener(
+                    this,
+                    sensor,
+                    samplingPeriodUs,
+                    SENSOR_MAX_REPORT_LATENCY_US,
+                    renderHandler,
+                )
             }.getOrDefault(false)
         }
 
@@ -571,16 +580,23 @@ class SpatialLiveWallpaperService : WallpaperService() {
             val hadColorTexture = programSnapshot.hasColorTexture
             val prevImgStamp = lastLoadedImageStamp
             val prevDepthStamp = lastLoadedDepthStamp
+            val prevImgPath = lastLoadedImagePath
+            val isPreviewEngine = isPreviewSafe()
             val gen = ++decodeGeneration
 
             runCatching {
                 decodeExecutor.execute {
                     if (gen != decodeGeneration) return@execute
 
-                    val imageFile = SpatialWallpaperStorage.getActiveImageFile(applicationContext)
-                    val hasActiveFile = imageFile.exists() && imageFile.length() > 0L
+                    val useStaged = isPreviewEngine && SpatialWallpaperStorage.hasStagedPreview(applicationContext)
+                    val imageFile = if (useStaged) {
+                        SpatialWallpaperStorage.getStagedImageFile(applicationContext)
+                    } else {
+                        SpatialWallpaperStorage.getActiveImageFile(applicationContext)
+                    }
+                    val hasSourceFile = imageFile.exists() && imageFile.length() > 0L
 
-                    if (!hasActiveFile) {
+                    if (!hasSourceFile) {
                         if (!force && hadColorTexture) {
                             renderHandler?.post {
                                 if (gen != decodeGeneration) return@post
@@ -599,15 +615,26 @@ class SpatialLiveWallpaperService : WallpaperService() {
                             depthBitmap = null,
                             imgStamp = -1L,
                             depthStamp = 0L,
+                            imgPath = "",
                         )
                         return@execute
                     }
 
-                    val depthFile = SpatialWallpaperStorage.getActiveDepthFile(applicationContext)
+                    val depthFile = if (useStaged) {
+                        SpatialWallpaperStorage.getStagedDepthFile(applicationContext)
+                    } else {
+                        SpatialWallpaperStorage.getActiveDepthFile(applicationContext)
+                    }
                     val imgStamp = imageFile.lastModified()
                     val depthStamp = if (depthFile.exists() && depthFile.length() > 0L) depthFile.lastModified() else 0L
+                    val currentImgPath = imageFile.absolutePath
 
-                    if (!force && hadColorTexture && imgStamp == prevImgStamp && depthStamp == prevDepthStamp) {
+                    if (!force &&
+                        hadColorTexture &&
+                        currentImgPath == prevImgPath &&
+                        imgStamp == prevImgStamp &&
+                        depthStamp == prevDepthStamp
+                    ) {
                         renderHandler?.post {
                             if (gen != decodeGeneration) return@post
                             texturesDirty = false
@@ -643,6 +670,7 @@ class SpatialLiveWallpaperService : WallpaperService() {
                         depthBitmap = depthBitmap,
                         imgStamp = imgStamp,
                         depthStamp = depthStamp,
+                        imgPath = currentImgPath,
                     )
                 }
             }
@@ -654,6 +682,7 @@ class SpatialLiveWallpaperService : WallpaperService() {
             depthBitmap: Bitmap?,
             imgStamp: Long,
             depthStamp: Long,
+            imgPath: String,
         ) {
             val handler = renderHandler
             val posted = handler?.post {
@@ -663,6 +692,7 @@ class SpatialLiveWallpaperService : WallpaperService() {
                         program.uploadTextures(colorBitmap, depthBitmap)
                         lastLoadedImageStamp = imgStamp
                         lastLoadedDepthStamp = depthStamp
+                        lastLoadedImagePath = imgPath
                         texturesDirty = false
                         if (isVisibleEngine || isPreviewSafe()) {
                             renderSingleFrame()
@@ -749,6 +779,7 @@ class SpatialLiveWallpaperService : WallpaperService() {
         private fun releaseEglAndGl() {
             lastLoadedImageStamp = -1L
             lastLoadedDepthStamp = -1L
+            lastLoadedImagePath = ""
             runCatching { glProgram?.releaseGl() }
             glProgram = null
             if (eglDisplay != EGL14.EGL_NO_DISPLAY) {

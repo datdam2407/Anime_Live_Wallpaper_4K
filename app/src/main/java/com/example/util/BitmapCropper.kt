@@ -881,7 +881,9 @@ class BitmapCropper(
                 runCatching {
                     wallpaperManager.suggestDesiredDimensions(screenWidth, screenHeight)
                 }.onFailure { err ->
-                    runCatching { Log.w(TAG, "suggestDesiredDimensions($screenWidth x $screenHeight) ignored: ${err.message}") }
+                    if (BuildConfig.DEBUG) {
+                        runCatching { Log.w(TAG, "suggestDesiredDimensions($screenWidth x $screenHeight) ignored: ${err.message}") }
+                    }
                 }
             }
 
@@ -901,8 +903,10 @@ class BitmapCropper(
                     if (validCropHint == null) throw cropErr
                     // Fallback for OEM ROMs that reject explicit visibleCropHint: slice at FULL native
                     // cropped pixel resolution (zero downscaling!) and apply cleanly.
-                    runCatching {
-                        Log.w(TAG, "setBitmap with visibleCropHint failed for flag=$flag, retrying native slice", cropErr)
+                    if (BuildConfig.DEBUG) {
+                        runCatching {
+                            Log.w(TAG, "setBitmap with visibleCropHint failed for flag=$flag, retrying native slice", cropErr)
+                        }
                     }
                     val nativeSlice = Bitmap.createBitmap(
                         safeBitmap,
@@ -930,9 +934,18 @@ class BitmapCropper(
                     } catch (combinedErr: Exception) {
                         // Some OEM ROMs (including certain MIUI/HyperOS builds) reject combined flags;
                         // apply Home and Lock sequentially as a safe fallback.
-                        runCatching { Log.w(TAG, "Combined setBitmap failed, falling back to sequential flags", combinedErr) }
+                        if (BuildConfig.DEBUG) {
+                            runCatching { Log.w(TAG, "Combined setBitmap failed, falling back to sequential flags", combinedErr) }
+                        }
                         applyForFlag(WallpaperManager.FLAG_SYSTEM)
-                        runCatching { applyForFlag(WallpaperManager.FLAG_LOCK) }
+                        try {
+                            applyForFlag(WallpaperManager.FLAG_LOCK)
+                        } catch (lockErr: Exception) {
+                            throw IOException(
+                                "Homescreen wallpaper applied, but Lockscreen failed to update.",
+                                lockErr,
+                            )
+                        }
                     }
                 }
             }

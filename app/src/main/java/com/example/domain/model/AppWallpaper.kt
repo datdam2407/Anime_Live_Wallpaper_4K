@@ -25,6 +25,7 @@ data class AppWallpaper(
     val dominantColor: String? = null,
     val tone: String? = null,
     val colorMask: Int = 0,
+    val extraUrlsCsv: String = "",
 ) {
     /**
      * Lightweight preview clip URL (~350 KB) used in DetailPreviewScreen ExoPlayer

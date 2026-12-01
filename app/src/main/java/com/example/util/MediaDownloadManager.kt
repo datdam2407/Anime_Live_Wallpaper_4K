@@ -37,6 +37,7 @@ sealed interface LiveDownloadState {
  * requiring zero broad storage permissions) and caching MP4 files locally using A/B alternating
  * slots (wallpaper_a.mp4 <-> wallpaper_b.mp4) serialized by [downloadMutex] with atomic temp files.
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class MediaDownloadManager(
     private val context: Context,
     private val mediaOkHttpClient: OkHttpClient,
@@ -79,8 +80,55 @@ class MediaDownloadManager(
 
         private val stagedSlotBackups = ConcurrentHashMap<String, StagedSlotBackup>()
 
+        @Volatile
+        private var isWarmedUp: Boolean = false
+
         private fun serviceKeySuffix(serviceClassName: String): String {
             return serviceClassName.substringAfterLast('.').replace(SAFE_ID_REGEX, "_")
+        }
+
+        /**
+         * Preloads `SharedPreferences` and validates active/per-service slot paths on `Dispatchers.IO`
+         * so subsequent Main-thread calls to [stageServiceSlotForPicker], [confirmStagedServiceSlot],
+         * [rollbackStagedServiceSlot], and [hasBoundServiceSlot] operate purely from in-memory caches.
+         */
+        fun warmUp(context: Context) {
+            if (isWarmedUp) return
+            val appCtx = context.applicationContext ?: context
+            val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val filesRoot = appCtx.filesDir
+            val cacheDir = appCtx.cacheDir
+            val externalCacheDir = appCtx.externalCacheDir
+
+            val activePath = prefs.getString(KEY_ACTIVE_FILE_PATH, null)?.trim()
+            if (!activePath.isNullOrEmpty() && cachedActiveFilePath == null) {
+                resolveValidInternalFile(activePath, filesRoot, cacheDir, externalCacheDir)?.let { valid ->
+                    cachedActiveFilePath = valid.absolutePath
+                }
+            }
+            if (cachedActiveUpdatedAt < 0L) {
+                cachedActiveUpdatedAt = prefs.getLong(KEY_ACTIVE_UPDATED_AT, 0L)
+            }
+            prefs.all.forEach { (key, value) ->
+                if (key.startsWith(PREFIX_SERVICE_PATH) && value is String) {
+                    val suffix = key.removePrefix(PREFIX_SERVICE_PATH)
+                    val trimmed = value.trim()
+                    if (suffix.isNotEmpty() && trimmed.isNotEmpty() && !cachedServiceSlots.containsKey(suffix)) {
+                        val ts = prefs.getLong("$PREFIX_SERVICE_UPDATED_AT$suffix", 0L)
+                        val resolved = resolveValidInternalFile(trimmed, filesRoot, cacheDir, externalCacheDir)
+                        if (resolved != null) {
+                            cachedServiceSlots[suffix] = resolved.absolutePath to ts
+                        }
+                    }
+                }
+            }
+            if (cachedActiveFilePath == null) {
+                val activeFile = getActiveLiveVideoFile(appCtx)
+                if (activeFile.exists() && activeFile.length() > 128L) {
+                    cachedActiveFilePath = activeFile.absolutePath
+                }
+            }
+            isWarmedUp = true
         }
 
         /**
@@ -107,25 +155,29 @@ class MediaDownloadManager(
         ): File? {
             if (serviceClassName.isBlank()) return null
             val appCtx = context.applicationContext ?: context
-            val candidateFile = pendingPickerVideoPath
-                ?.let { raw ->
-                    resolveValidInternalFile(raw, appCtx.filesDir, appCtx.cacheDir, appCtx.externalCacheDir)
-                        ?: File(raw).takeIf { it.exists() && it.length() > 0L }
-                }
-                ?: getActiveLiveVideoFile(appCtx)
-            if (!candidateFile.exists() || candidateFile.length() <= 0L) return null
+            val candidatePath = pendingPickerVideoPath
+                ?.takeIf { it.isNotBlank() }
+                ?: cachedActiveFilePath
+                ?: getActiveLiveVideoFile(appCtx).absolutePath
+            val candidateFile = File(candidatePath)
+            if (pendingPickerVideoPath == null && cachedActiveFilePath == null) {
+                if (!candidateFile.exists() || candidateFile.length() <= 0L) return null
+            }
 
             val suffix = serviceKeySuffix(serviceClassName)
             val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             val now = System.currentTimeMillis()
             val absPath = candidateFile.absolutePath
+            val existingInMem = cachedServiceSlots[suffix]
 
             stagedSlotBackups.putIfAbsent(
                 suffix,
                 StagedSlotBackup(
-                    previousInMemory = cachedServiceSlots[suffix],
-                    previousPersistedPath = prefs.getString("$PREFIX_SERVICE_PATH$suffix", null),
-                    previousPersistedUpdatedAt = prefs.getLong("$PREFIX_SERVICE_UPDATED_AT$suffix", 0L),
+                    previousInMemory = existingInMem,
+                    previousPersistedPath = existingInMem?.first
+                        ?: if (isWarmedUp) null else prefs.getString("$PREFIX_SERVICE_PATH$suffix", null),
+                    previousPersistedUpdatedAt = existingInMem?.second
+                        ?: if (isWarmedUp) 0L else prefs.getLong("$PREFIX_SERVICE_UPDATED_AT$suffix", 0L),
                     candidatePath = absPath,
                     candidateTitle = pendingPickerTitle,
                     candidateUpdatedAt = now,
@@ -270,6 +322,7 @@ class MediaDownloadManager(
             stagedSlotBackups.clear()
             pendingPickerVideoPath = null
             pendingPickerTitle = null
+            isWarmedUp = false
         }
 
         fun hasBoundServiceSlot(
@@ -279,9 +332,16 @@ class MediaDownloadManager(
             if (serviceClassName.isBlank()) return false
             val suffix = serviceKeySuffix(serviceClassName)
             if (cachedServiceSlots.containsKey(suffix)) return true
+            if (isWarmedUp) return false
             val appCtx = context.applicationContext ?: context
             val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            return !prefs.getString("$PREFIX_SERVICE_PATH$suffix", null).isNullOrBlank()
+            val storedPath = prefs.getString("$PREFIX_SERVICE_PATH$suffix", null)?.trim()
+            if (!storedPath.isNullOrEmpty()) {
+                val ts = prefs.getLong("$PREFIX_SERVICE_UPDATED_AT$suffix", 0L)
+                cachedServiceSlots[suffix] = storedPath to ts
+                return true
+            }
+            return false
         }
 
         fun getActiveLiveUpdatedAt(
@@ -373,6 +433,48 @@ class MediaDownloadManager(
             }
             return null
         }
+
+        /**
+         * Returns all active/bound/staged live video paths across both alternating services
+         * (`AnimeLiveWallpaperService` and `AnimeLiveWallpaperAlternateService`) so cache cleanup
+         * never deletes an MP4 currently running on either Home screen or Lock screen.
+         */
+        fun getAllActiveLiveVideoPaths(context: Context): Set<String> {
+            val appCtx = context.applicationContext ?: context
+            val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            return buildSet {
+                fun addIfNonBlank(path: String?) {
+                    path?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                }
+                addIfNonBlank(cachedActiveFilePath)
+                addIfNonBlank(pendingPickerVideoPath)
+                addIfNonBlank(prefs.getString(KEY_ACTIVE_FILE_PATH, null))
+                cachedServiceSlots.values.forEach { (path, _) -> addIfNonBlank(path) }
+                stagedSlotBackups.values.forEach { backup ->
+                    addIfNonBlank(backup.previousInMemory?.first)
+                    addIfNonBlank(backup.previousPersistedPath)
+                    addIfNonBlank(backup.candidatePath)
+                }
+                prefs.all.forEach { (key, value) ->
+                    if (key.startsWith(PREFIX_SERVICE_PATH) && value is String) {
+                        addIfNonBlank(value)
+                    }
+                }
+                addIfNonBlank(getActiveLiveVideoFile(appCtx).absolutePath)
+                addIfNonBlank(
+                    getActiveLiveVideoFile(
+                        appCtx,
+                        com.example.service.AnimeLiveWallpaperService::class.java.name,
+                    ).absolutePath,
+                )
+                addIfNonBlank(
+                    getActiveLiveVideoFile(
+                        appCtx,
+                        com.example.service.AnimeLiveWallpaperAlternateService::class.java.name,
+                    ).absolutePath,
+                )
+            }
+        }
     }
 
     // Serializes live MP4 downloads and A/B slot swaps to prevent concurrent file corruption.
@@ -420,78 +522,96 @@ class MediaDownloadManager(
                 wallpaper.imageUrl
             }
             val safeUrl = validateHttpsUrl(rawUrl)
-            val cleanUrlPath = safeUrl.substringBefore("?")
-            val isMp4 = wallpaper.isLive || cleanUrlPath.endsWith(".mp4", ignoreCase = true)
-            val isPng = !isMp4 && cleanUrlPath.endsWith(".png", ignoreCase = true)
-            val extension = when {
-                isMp4 -> "mp4"
-                isPng -> "png"
-                else -> "jpg"
-            }
-            val mimeType = when {
-                isMp4 -> "video/mp4"
-                isPng -> "image/png"
-                else -> "image/jpeg"
-            }
-
-            val safeId = sanitizeFileId(wallpaper.id)
-            val safeName = "KuroWall_${safeId}_${System.currentTimeMillis()}.$extension"
-            val collection = if (isMp4) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                } else {
-                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                }
-            } else {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                } else {
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                }
-            }
-
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
-                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val relativeDir = if (isMp4) {
-                        "${Environment.DIRECTORY_MOVIES}/KuroWall"
-                    } else {
-                        "${Environment.DIRECTORY_PICTURES}/KuroWall"
-                    }
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
-                }
-            }
-
+            val cleanUrlPath = safeUrl.substringBefore("?").substringBefore("#")
             val resolver = context.contentResolver
-            val uri = resolver.insert(collection, values)
-                ?: error("Could not create MediaStore entry.")
+            val safeId = sanitizeFileId(wallpaper.id)
 
-            try {
-                val request = Request.Builder().url(safeUrl).build()
-                videoDownloadClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        error("Download failed with HTTP ${response.code}")
+            val request = Request.Builder().url(safeUrl).build()
+            videoDownloadClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    error("Download failed with HTTP ${response.code}")
+                }
+                val body = response.body ?: error("Empty response body")
+                val headerMime = response.header("Content-Type")
+                    ?.substringBefore(';')
+                    ?.trim()
+                    ?.lowercase()
+                    .orEmpty()
+
+                val isMp4 = wallpaper.isLive ||
+                    cleanUrlPath.endsWith(".mp4", ignoreCase = true) ||
+                    headerMime == "video/mp4"
+                val isWebp = !isMp4 && (
+                    cleanUrlPath.endsWith(".webp", ignoreCase = true) ||
+                        headerMime == "image/webp"
+                    )
+                val isPng = !isMp4 && !isWebp && (
+                    cleanUrlPath.endsWith(".png", ignoreCase = true) ||
+                        headerMime == "image/png"
+                    )
+                val extension = when {
+                    isMp4 -> "mp4"
+                    isWebp -> "webp"
+                    isPng -> "png"
+                    else -> "jpg"
+                }
+                val mimeType = when {
+                    isMp4 -> "video/mp4"
+                    isWebp -> "image/webp"
+                    isPng -> "image/png"
+                    else -> "image/jpeg"
+                }
+
+                val safeName = "KuroWall_${safeId}_${System.currentTimeMillis()}.$extension"
+                val collection = if (isMp4) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    } else {
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                     }
-                    val body = response.body ?: error("Empty response body")
+                } else {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    } else {
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    }
+                }
+
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val relativeDir = if (isMp4) {
+                            "${Environment.DIRECTORY_MOVIES}/KuroWall"
+                        } else {
+                            "${Environment.DIRECTORY_PICTURES}/KuroWall"
+                        }
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                }
+
+                val uri = resolver.insert(collection, values)
+                    ?: error("Could not create MediaStore entry.")
+
+                try {
                     resolver.openOutputStream(uri)?.use { out ->
                         body.byteStream().copyTo(out)
                     } ?: error("Failed to open output stream")
-                }
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    values.clear()
-                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        values.clear()
+                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                    }
+                    Result.success(uri)
+                } catch (e: CancellationException) {
+                    resolver.delete(uri, null, null)
+                    throw e
+                } catch (e: Throwable) {
+                    resolver.delete(uri, null, null)
+                    throw e
                 }
-                Result.success(uri)
-            } catch (e: CancellationException) {
-                resolver.delete(uri, null, null)
-                throw e
-            } catch (e: Throwable) {
-                resolver.delete(uri, null, null)
-                throw e
             }
         } catch (e: CancellationException) {
             throw e

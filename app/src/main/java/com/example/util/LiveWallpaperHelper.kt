@@ -10,6 +10,7 @@ import com.example.service.AnimeLiveWallpaperAlternateService
 import com.example.service.AnimeLiveWallpaperService
 import com.example.service.SpatialLiveWallpaperService
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 object LiveWallpaperHelper {
 
     fun isAnimeLiveWallpaperActive(context: Context): Boolean {
@@ -124,8 +125,10 @@ object LiveWallpaperHelper {
         context: Context,
         resultCode: Int,
         expectedComponent: ComponentName?,
+        wasAlreadyActiveBeforeLaunch: Boolean = false,
     ): Boolean {
         if (resultCode == Activity.RESULT_OK) return true
+        if (wasAlreadyActiveBeforeLaunch) return false
         return expectedComponent != null && isComponentCurrentlyActive(context, expectedComponent)
     }
 

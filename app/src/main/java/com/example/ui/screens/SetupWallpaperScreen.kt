@@ -148,12 +148,20 @@ fun SetupWallpaperScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    BackHandler(enabled = isProcessing) {}
     var brightness by rememberSaveable(wallpaper?.id) { mutableFloatStateOf(1.0f) }
     var selectedFilterName by rememberSaveable(wallpaper?.id) {
         mutableStateOf(WallpaperColorFilter.ORIGINAL.name)
     }
     var showDownloadSheet by rememberSaveable(wallpaper?.id) { mutableStateOf(false) }
+
+    BackHandler {
+        when {
+            isProcessing -> Unit
+            appliedSuccessTarget != null -> onDismissAppliedSuccess()
+            showDownloadSheet -> showDownloadSheet = false
+            else -> onBack()
+        }
+    }
 
     val selectedFilter = remember(selectedFilterName) {
         WallpaperColorFilter.entries.firstOrNull { it.name == selectedFilterName }

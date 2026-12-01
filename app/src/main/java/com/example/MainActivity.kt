@@ -75,6 +75,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -85,10 +88,13 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import androidx.core.content.FileProvider
+import com.example.ads.AdMobConstants
 import com.example.ads.AdaptiveBannerAd
 import com.example.ads.findActivity
 import com.example.core.util.UserFacingErrorMapper
+import com.example.domain.model.DoubleWallpaperItem
 import com.example.domain.model.HomeTab
+import com.example.domain.model.MatchingWallpaperItem
 import com.example.domain.model.WallpaperTarget
 import com.example.ui.components.KuroSideDrawer
 import com.example.ui.navigation.AllAnimeSeriesRoute
@@ -98,6 +104,8 @@ import com.example.ui.navigation.DoubleDetailRoute
 import com.example.ui.navigation.FavoritesRoute
 import com.example.ui.navigation.HomeRoute
 import com.example.ui.navigation.MatchingDetailRoute
+import com.example.ui.navigation.PrivacyPolicyRoute
+import com.example.ui.navigation.RatingDetailRoute
 import com.example.ui.navigation.SearchRoute
 import com.example.ui.navigation.SettingsRoute
 import com.example.ui.navigation.SetupWallpaperRoute
@@ -110,17 +118,26 @@ import com.example.ui.screens.DoubleDetailScreen
 import com.example.ui.screens.FavoritesScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MatchingDetailScreen
+import com.example.ui.screens.PrivacyPolicyScreen
+import com.example.ui.screens.RatingDetailScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SetupWallpaperScreen
 import com.example.ui.screens.SpatialDetailScreen
 import com.example.ui.screens.SplashScreen
+import com.example.ui.screens.isDoubleFavorite
+import com.example.ui.screens.isMatchingFavorite
+import com.example.ui.screens.isSpatialFavorite
+import com.example.service.SpatialLiveWallpaperService
+import com.example.spatial.SpatialWallpaperStorage
 import com.example.ui.state.FeedStatus
 import com.example.ui.state.MainViewModel
 import com.example.ui.state.UiEvent
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.ui.theme.CrimsonBlade
 import com.example.ui.theme.CrimsonContainer
 import com.example.ui.theme.CyberCyan
@@ -182,9 +199,28 @@ private fun KuroWallAppRoot(
     val canRequestAds by consentManager.canRequestAds.collectAsStateWithLifecycle()
     val isPrivacyOptionsRequired by consentManager.privacyOptionsRequired.collectAsStateWithLifecycle()
     val coroutineScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
 
+    // Track Activity background/foreground transitions for 30-min Interstitial session cap reset
+    DisposableEffect(lifecycleOwner, interstitialAdManager) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> interstitialAdManager.onAppBackgrounded()
+                Lifecycle.Event.ON_START -> interstitialAdManager.onAppForegrounded()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    var liveApplySuccessTick by rememberSaveable { mutableIntStateOf(0) }
+    var spatialApplySuccessTick by rememberSaveable { mutableIntStateOf(0) }
     var pendingLiveWallpaperComponent by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingLiveWallpaperTarget by rememberSaveable { mutableStateOf(WallpaperTarget.BOTH.name) }
+    var pendingWasComponentAlreadyActive by rememberSaveable { mutableStateOf(false) }
     var pendingLegacyStorageAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
@@ -228,31 +264,55 @@ private fun KuroWallAppRoot(
         val expectedComponent = pendingLiveWallpaperComponent?.let(ComponentName::unflattenFromString)
         val target = runCatching { WallpaperTarget.valueOf(pendingLiveWallpaperTarget) }
             .getOrDefault(WallpaperTarget.BOTH)
+        val wasAlreadyActive = pendingWasComponentAlreadyActive
         pendingLiveWallpaperComponent = null
         pendingLiveWallpaperTarget = WallpaperTarget.BOTH.name
+        pendingWasComponentAlreadyActive = false
         val isSpatialComponent = expectedComponent?.className ==
             LiveWallpaperHelper.getSpatialLiveWallpaperComponent(context).className
         val applied = LiveWallpaperHelper.wasLiveWallpaperApplied(
             context = context,
             resultCode = result.resultCode,
             expectedComponent = expectedComponent,
+            wasAlreadyActiveBeforeLaunch = wasAlreadyActive,
         )
-        if (applied) {
-            val committed = if (!isSpatialComponent) {
-                com.example.util.MediaDownloadManager.confirmStagedServiceSlot(
-                    context = context,
-                    serviceClassName = expectedComponent?.className,
-                )
+        if (isSpatialComponent) {
+            if (applied) {
+                coroutineScope.launch {
+                    val committedOk = withContext(Dispatchers.IO) {
+                        val ok = SpatialWallpaperStorage.commitStagedToActive(context)
+                        if (ok) {
+                            runCatching {
+                                val reloadIntent = Intent(
+                                    SpatialLiveWallpaperService.ACTION_RELOAD_SPATIAL_WALLPAPER,
+                                ).setPackage(context.packageName)
+                                context.sendBroadcast(reloadIntent)
+                            }
+                        }
+                        ok
+                    }
+                    if (committedOk) {
+                        spatialApplySuccessTick += 1
+                        viewModel.onLiveWallpaperAppliedSuccess(target = target)
+                    }
+                }
             } else {
-                null
+                coroutineScope.launch(Dispatchers.IO) {
+                    SpatialWallpaperStorage.rollbackStaged(context)
+                }
             }
-            interstitialAdManager.markWallpaperApplied()
+        } else if (applied) {
+            val committed = com.example.util.MediaDownloadManager.confirmStagedServiceSlot(
+                context = context,
+                serviceClassName = expectedComponent?.className,
+            )
+            liveApplySuccessTick += 1
             viewModel.onLiveWallpaperAppliedSuccess(
                 target = target,
                 committedFilePath = committed?.first,
                 committedTitle = committed?.second,
             )
-        } else if (!isSpatialComponent) {
+        } else {
             com.example.util.MediaDownloadManager.rollbackStagedServiceSlot(
                 context = context,
                 serviceClassName = expectedComponent?.className,
@@ -273,6 +333,7 @@ private fun KuroWallAppRoot(
             return
         }
         val targetComponent = LiveWallpaperHelper.getNextLiveWallpaperComponent(context)
+        val alreadyActive = LiveWallpaperHelper.isComponentCurrentlyActive(context, targetComponent)
         // Synchronously stage candidate slot in memory + async apply() BEFORE launching Picker so
         // preview reads the new video immediately without sending premature reload broadcasts.
         com.example.util.MediaDownloadManager.stageServiceSlotForPicker(
@@ -281,6 +342,7 @@ private fun KuroWallAppRoot(
         )
         pendingLiveWallpaperComponent = targetComponent.flattenToString()
         pendingLiveWallpaperTarget = target.name
+        pendingWasComponentAlreadyActive = alreadyActive
         val changeIntent = LiveWallpaperHelper.createChangeLiveWallpaperIntent(targetComponent)
         try {
             liveWallpaperLauncher.launch(changeIntent)
@@ -294,6 +356,7 @@ private fun KuroWallAppRoot(
                 )
                 pendingLiveWallpaperComponent = null
                 pendingLiveWallpaperTarget = WallpaperTarget.BOTH.name
+                pendingWasComponentAlreadyActive = false
                 coroutineScope.launch {
                     snackbarHostState.currentSnackbarData?.dismiss()
                     snackbarHostState.showSnackbar(
@@ -307,6 +370,9 @@ private fun KuroWallAppRoot(
 
     fun launchSpatialLiveWallpaperPicker() {
         if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_LIVE_WALLPAPER)) {
+            coroutineScope.launch(Dispatchers.IO) {
+                SpatialWallpaperStorage.rollbackStaged(context)
+            }
             coroutineScope.launch {
                 snackbarHostState.currentSnackbarData?.dismiss()
                 snackbarHostState.showSnackbar(
@@ -319,6 +385,7 @@ private fun KuroWallAppRoot(
         val targetComponent = LiveWallpaperHelper.getSpatialLiveWallpaperComponent(context)
         pendingLiveWallpaperComponent = targetComponent.flattenToString()
         pendingLiveWallpaperTarget = WallpaperTarget.BOTH.name
+        pendingWasComponentAlreadyActive = LiveWallpaperHelper.isComponentCurrentlyActive(context, targetComponent)
         val changeIntent = LiveWallpaperHelper.createSpatialLiveWallpaperIntent(context)
         try {
             liveWallpaperLauncher.launch(changeIntent)
@@ -328,6 +395,10 @@ private fun KuroWallAppRoot(
             }.onFailure {
                 pendingLiveWallpaperComponent = null
                 pendingLiveWallpaperTarget = WallpaperTarget.BOTH.name
+                pendingWasComponentAlreadyActive = false
+                coroutineScope.launch(Dispatchers.IO) {
+                    SpatialWallpaperStorage.rollbackStaged(context)
+                }
                 coroutineScope.launch {
                     snackbarHostState.currentSnackbarData?.dismiss()
                     snackbarHostState.showSnackbar(
@@ -418,7 +489,8 @@ private fun KuroWallAppRoot(
                     }
                 }
                 UiEvent.WallpaperApplied -> {
-                    interstitialAdManager.markWallpaperApplied()
+                    // Apply completion is tracked per-screen (Setup / Detail / Double / Spatial)
+                    // to eliminate stale cross-screen carry-over flags.
                 }
                 is UiEvent.ShareImageFile -> {
                     runCatching {
@@ -434,7 +506,12 @@ private fun KuroWallAppRoot(
                             putExtra(Intent.EXTRA_TEXT, "${event.title} — ${event.partLabel}")
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        val chooser = Intent.createChooser(shareIntent, "Share ${event.partLabel} to Friend").apply {
+                        val chooserTitle = if (event.partLabel.equals("Wallpaper", ignoreCase = true)) {
+                            "Share Wallpaper"
+                        } else {
+                            "Share ${event.partLabel} to Friend"
+                        }
+                        val chooser = Intent.createChooser(shareIntent, chooserTitle).apply {
                             if (activity == null) {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
@@ -492,7 +569,12 @@ private fun KuroWallAppRoot(
         )
     }
 
+    val isFavoritesRoute = currentDestination?.hasRoute<FavoritesRoute>() == true
+    val isRatingDetailRoute = currentDestination?.hasRoute<RatingDetailRoute>() == true
+    val isPrivacyPolicyRoute = currentDestination?.hasRoute<PrivacyPolicyRoute>() == true
+    val hideBottomChromeCompletely = isFavoritesRoute || isRatingDetailRoute || isPrivacyPolicyRoute
     val isFullScreenRoute = currentDestination?.hasRoute<SplashRoute>() == true ||
+            hideBottomChromeCompletely ||
             currentDestination?.hasRoute<DetailRoute>() == true ||
             currentDestination?.hasRoute<SetupWallpaperRoute>() == true ||
             currentDestination?.hasRoute<DoubleDetailRoute>() == true ||
@@ -529,7 +611,7 @@ private fun KuroWallAppRoot(
     val drawerCategories by viewModel.sidebarCategories.collectAsStateWithLifecycle()
     val drawerSelectedTab by remember(viewModel) {
         viewModel.homeState.map { it.selectedTab }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = viewModel.homeState.value.selectedTab)
+    }.collectAsStateWithLifecycle(initialValue = HomeTab.DISCOVER)
 
     val configuration = LocalConfiguration.current
     val useNavigationRail = configuration.screenWidthDp >= 600 && !isFullScreenRoute
@@ -556,52 +638,53 @@ private fun KuroWallAppRoot(
                 }
             },
             bottomBar = {
-                AnimatedVisibility(
-                    visible = !isFullScreenRoute && !useNavigationRail,
-                    enter = fadeIn(animationSpec = tween(420, easing = FastOutSlowInEasing)) +
-                            expandVertically(
-                                animationSpec = tween(380, easing = FastOutSlowInEasing),
-                                expandFrom = Alignment.Top,
-                            ) +
-                            slideInVertically(
-                                animationSpec = tween(420, easing = FastOutSlowInEasing),
-                            ) { it / 2 },
-                    exit = fadeOut(animationSpec = tween(160)) +
-                            shrinkVertically(animationSpec = tween(160)),
-                ) {
+                if (!useNavigationRail && !hideBottomChromeCompletely) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(ObsidianSurface)
-                            .navigationBarsPadding(),
+                            .then(if (!isFullScreenRoute) Modifier.navigationBarsPadding() else Modifier),
                     ) {
-                        NavigationBar(
-                            containerColor = ObsidianSurface,
-                            tonalElevation = 0.dp,
-                            windowInsets = WindowInsets(0, 0, 0, 0),
+                        AnimatedVisibility(
+                            visible = !isFullScreenRoute,
+                            enter = fadeIn(animationSpec = tween(420, easing = FastOutSlowInEasing)) +
+                                    expandVertically(
+                                        animationSpec = tween(380, easing = FastOutSlowInEasing),
+                                        expandFrom = Alignment.Top,
+                                    ) +
+                                    slideInVertically(
+                                        animationSpec = tween(420, easing = FastOutSlowInEasing),
+                                    ) { it / 2 },
+                            exit = fadeOut(animationSpec = tween(160)) +
+                                    shrinkVertically(animationSpec = tween(160)),
                         ) {
-                            topDestinations.forEach { dest ->
-                                val selected = currentDestination?.hasRoute(dest.route::class) == true ||
-                                    (dest.route == CategoriesRoute && currentDestination?.hasRoute<AllAnimeSeriesRoute>() == true) ||
-                                    (dest.route == SettingsRoute && currentDestination?.hasRoute<FavoritesRoute>() == true)
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { navigateTopLevel(dest.route) },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = stringResource(id = dest.labelRes),
-                                        )
-                                    },
-                                    label = { Text(stringResource(id = dest.labelRes)) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = CrimsonBlade,
-                                        selectedTextColor = InkWhite,
-                                        indicatorColor = CrimsonContainer,
-                                        unselectedIconColor = InkMuted,
-                                        unselectedTextColor = InkMuted,
-                                    ),
-                                )
+                            NavigationBar(
+                                containerColor = ObsidianSurface,
+                                tonalElevation = 0.dp,
+                                windowInsets = WindowInsets(0, 0, 0, 0),
+                            ) {
+                                topDestinations.forEach { dest ->
+                                    val selected = currentDestination?.hasRoute(dest.route::class) == true ||
+                                        (dest.route == CategoriesRoute && currentDestination?.hasRoute<AllAnimeSeriesRoute>() == true)
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { navigateTopLevel(dest.route) },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                contentDescription = stringResource(id = dest.labelRes),
+                                            )
+                                        },
+                                        label = { Text(stringResource(id = dest.labelRes)) },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = CrimsonBlade,
+                                            selectedTextColor = InkWhite,
+                                            indicatorColor = CrimsonContainer,
+                                            unselectedIconColor = InkMuted,
+                                            unselectedTextColor = InkMuted,
+                                        ),
+                                    )
+                                }
                             }
                         }
 
@@ -609,6 +692,7 @@ private fun KuroWallAppRoot(
                             AdaptiveBannerAd(
                                 adUnitId = BuildConfig.ADMOB_BANNER_AD_UNIT_ID,
                                 topSafeMargin = 24.dp,
+                                isVisible = !isFullScreenRoute,
                             )
                         }
                     }
@@ -627,8 +711,7 @@ private fun KuroWallAppRoot(
                     ) {
                         topDestinations.forEach { dest ->
                             val selected = currentDestination?.hasRoute(dest.route::class) == true ||
-                                (dest.route == CategoriesRoute && currentDestination?.hasRoute<AllAnimeSeriesRoute>() == true) ||
-                                (dest.route == SettingsRoute && currentDestination?.hasRoute<FavoritesRoute>() == true)
+                                (dest.route == CategoriesRoute && currentDestination?.hasRoute<AllAnimeSeriesRoute>() == true)
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { navigateTopLevel(dest.route) },
@@ -695,16 +778,23 @@ private fun KuroWallAppRoot(
                                 val homeState by viewModel.homeState.collectAsStateWithLifecycle()
                                 val staticFacets by viewModel.staticCatalogFacets.collectAsStateWithLifecycle()
                                 val favoriteIdsState = viewModel.favoriteIds.collectAsStateWithLifecycle()
+                                val settings by viewModel.settings.collectAsStateWithLifecycle()
                                 val doubleWallpapers by viewModel.doubleWallpapers.collectAsStateWithLifecycle()
                                 val isDoubleLoading by viewModel.isDoubleWallpapersLoading.collectAsStateWithLifecycle()
+                                val doubleErrorMessage by viewModel.doubleErrorMessage.collectAsStateWithLifecycle()
                                 val matchingWallpapers by viewModel.matchingWallpapers.collectAsStateWithLifecycle()
                                 val isMatchingLoading by viewModel.isMatchingWallpapersLoading.collectAsStateWithLifecycle()
+                                val matchingErrorMessage by viewModel.matchingErrorMessage.collectAsStateWithLifecycle()
                                 val spatialWallpapers by viewModel.spatialWallpapers.collectAsStateWithLifecycle()
                                 val isSpatialLoading by viewModel.isSpatialWallpapersLoading.collectAsStateWithLifecycle()
+                                val spatialErrorMessage by viewModel.spatialErrorMessage.collectAsStateWithLifecycle()
                                 val isRatingLoading by viewModel.isRatingWallpapersLoading.collectAsStateWithLifecycle()
                                 val ratingErrorMessage by viewModel.ratingErrorMessage.collectAsStateWithLifecycle()
                                 val homeFeedReady = (homeState.feedStatus as? FeedStatus.Success)
                                     ?.items?.isNotEmpty() == true
+                                LaunchedEffect(interstitialAdManager) {
+                                    interstitialAdManager.onHomeEntered()
+                                }
                                 LaunchedEffect(
                                     canRequestAds,
                                     homeFeedReady,
@@ -804,32 +894,36 @@ private fun KuroWallAppRoot(
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     doubleWallpapers = doubleWallpapers,
                                     isDoubleLoading = isDoubleLoading,
+                                    doubleErrorMessage = doubleErrorMessage,
                                     onSelectDoubleFilterMode = viewModel::selectDoubleFilterMode,
                                     onOpenDoubleDetail = { item ->
                                         viewModel.selectDoubleWallpaper(item)
                                         navController.navigate(DoubleDetailRoute(doubleId = item.id))
                                     },
+                                    unlockedDoubleIds = settings.unlockedDoubleIds,
+                                    onToggleDoubleFavorite = viewModel::toggleDoubleFavorite,
                                     matchingWallpapers = matchingWallpapers,
                                     isMatchingLoading = isMatchingLoading,
+                                    matchingErrorMessage = matchingErrorMessage,
                                     onSelectMatchingFilterTab = viewModel::selectMatchingFilterTab,
                                     onOpenMatchingDetail = { item ->
                                         viewModel.selectMatchingWallpaper(item)
                                         navController.navigate(MatchingDetailRoute(matchingId = item.id))
                                     },
+                                    onToggleMatchingFavorite = viewModel::toggleMatchingFavorite,
                                     spatialWallpapers = spatialWallpapers,
                                     isSpatialLoading = isSpatialLoading,
+                                    spatialErrorMessage = spatialErrorMessage,
                                     onOpenSpatialDetail = { item ->
                                         viewModel.selectSpatialWallpaper(item)
                                         navController.navigate(SpatialDetailRoute(spatialId = item.id))
                                     },
                                     isRatingLoading = isRatingLoading,
                                     ratingErrorMessage = ratingErrorMessage,
-                                    onOpenRatingWallpaper = { clickedIndex, _ ->
+                                    onOpenRatingWallpaper = { _, clickedWallpaper ->
+                                        viewModel.selectRatingWallpaper(clickedWallpaper)
                                         navController.navigate(
-                                            DetailRoute(
-                                                startIndex = clickedIndex,
-                                                feedSource = DetailRoute.FEED_RATING,
-                                            ),
+                                            RatingDetailRoute(wallpaperId = clickedWallpaper.id),
                                         )
                                     },
                                     scrollToTopTick = homeScrollTopTick,
@@ -844,6 +938,8 @@ private fun KuroWallAppRoot(
                                 val matchingWallpapers by viewModel.matchingWallpapers.collectAsStateWithLifecycle()
                                 val moreWallpapers by viewModel.collectionMoreWallpapers.collectAsStateWithLifecycle()
                                 val favoriteIdsState = viewModel.favoriteIds.collectAsStateWithLifecycle()
+                                val isCollectionLoading by viewModel.isCollectionLoading.collectAsStateWithLifecycle()
+                                val collectionErrorMessage by viewModel.collectionErrorMessage.collectAsStateWithLifecycle()
                                 LaunchedEffect(Unit) {
                                     viewModel.ensureCollectionDataLoaded()
                                 }
@@ -903,7 +999,19 @@ private fun KuroWallAppRoot(
                                             ),
                                         )
                                     },
+                                    onViewAllMore = {
+                                        viewModel.selectHomeTab(HomeTab.AI_ART)
+                                        navigateTopLevel(HomeRoute, forceScrollToTop = true)
+                                    },
                                     onToggleFavorite = viewModel::toggleFavorite,
+                                    onOpenFavorites = {
+                                        navController.navigate(FavoritesRoute) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    isLoading = isCollectionLoading,
+                                    errorMessage = collectionErrorMessage,
+                                    onRetry = viewModel::retryCollectionData,
                                     scrollToTopTick = categoriesScrollTopTick,
                                 )
                             }
@@ -911,6 +1019,12 @@ private fun KuroWallAppRoot(
                             composable<AllAnimeSeriesRoute> {
                                 val staticFacets by viewModel.staticCatalogFacets.collectAsStateWithLifecycle()
                                 val categoryFilterText by viewModel.categoryFilterText.collectAsStateWithLifecycle()
+                                val isCollectionLoading by viewModel.isCollectionLoading.collectAsStateWithLifecycle()
+                                val collectionErrorMessage by viewModel.collectionErrorMessage.collectAsStateWithLifecycle()
+                                val isSplashPreloadComplete by viewModel.isSplashPreloadComplete.collectAsStateWithLifecycle()
+                                LaunchedEffect(Unit) {
+                                    viewModel.ensureCollectionDataLoaded()
+                                }
                                 CategoriesScreen(
                                     seriesCollections = staticFacets.allSeriesCollections,
                                     filterText = categoryFilterText,
@@ -933,7 +1047,20 @@ private fun KuroWallAppRoot(
                                             ),
                                         )
                                     },
-                                    onBack = { navController.popBackStack() },
+                                    onBack = {
+                                        interstitialAdManager.onNaturalExit(
+                                            activity = activity,
+                                            appliedInThisScreen = false,
+                                            watchedRewardedInThisScreen = false,
+                                            viewThreshold = AdMobConstants.SERIES_LIST_FALLBACK_VIEW_THRESHOLD,
+                                            triggerLabel = "all_series_back_fallback",
+                                            onNavigate = { navController.popBackStack() },
+                                        )
+                                    },
+                                    isLoading = isCollectionLoading ||
+                                        (staticFacets.allSeriesCollections.isEmpty() && !isSplashPreloadComplete),
+                                    errorMessage = collectionErrorMessage,
+                                    onRetry = viewModel::retryCollectionData,
                                     scrollToTopTick = categoriesScrollTopTick,
                                     nativeAdManager = nativeAdManager,
                                 )
@@ -945,13 +1072,61 @@ private fun KuroWallAppRoot(
                                 val verifiedStaticTags by viewModel.searchVerifiedStaticTags.collectAsStateWithLifecycle()
                                 val trendingBanners by viewModel.searchTrendingBanners.collectAsStateWithLifecycle()
                                 val searchCategoryCovers by viewModel.searchCategoryCovers.collectAsStateWithLifecycle()
+                                val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
+                                val favoriteIdsState = viewModel.favoriteIds.collectAsStateWithLifecycle()
+                                val doubleBannerPreviewUrl by viewModel.searchDoubleBannerPreviewUrl.collectAsStateWithLifecycle()
                                 SearchScreen(
                                     liveFacets = liveFacets,
                                     staticFacets = staticFacets,
                                     verifiedStaticTags = verifiedStaticTags,
                                     trendingBanners = trendingBanners,
                                     categoryCovers = searchCategoryCovers,
+                                    recentSearches = recentSearches,
+                                    favoriteIdsState = favoriteIdsState,
+                                    doubleBannerPreviewUrl = doubleBannerPreviewUrl,
+                                    onOpenDoubleTab = {
+                                        viewModel.selectHomeTab(HomeTab.DOUBLE)
+                                        navigateTopLevel(HomeRoute, forceScrollToTop = true)
+                                    },
                                     onComputeSuggestions = viewModel::getUnifiedSearchSuggestions,
+                                    onExecuteSearch = viewModel::executeUnifiedSearch,
+                                    onAddRecentSearch = viewModel::addRecentSearch,
+                                    onRemoveRecentSearch = viewModel::removeRecentSearch,
+                                    onClearRecentSearches = viewModel::clearRecentSearches,
+                                    onRestoreRecentSearches = viewModel::restoreRecentSearches,
+                                    onSeeAllSeries = {
+                                        navController.navigate(AllAnimeSeriesRoute) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenResultWallpaper = { results, clickedIndex ->
+                                        val clickedWallpaper = results.getOrNull(clickedIndex)
+                                        if (clickedWallpaper != null && clickedWallpaper.id.startsWith("spatial_")) {
+                                            val rawId = clickedWallpaper.id.removePrefix("spatial_")
+                                            val spatialItem = viewModel.resolveSpatialWallpaper(rawId)
+                                            if (spatialItem != null) {
+                                                viewModel.selectSpatialWallpaper(spatialItem)
+                                                navController.navigate(SpatialDetailRoute(spatialId = spatialItem.id))
+                                            } else {
+                                                viewModel.openSearchResultsInDetail(results, clickedIndex)
+                                                navController.navigate(
+                                                    DetailRoute(
+                                                        startIndex = clickedIndex,
+                                                        feedSource = DetailRoute.FEED_SERIES,
+                                                    ),
+                                                )
+                                            }
+                                        } else {
+                                            viewModel.openSearchResultsInDetail(results, clickedIndex)
+                                            navController.navigate(
+                                                DetailRoute(
+                                                    startIndex = clickedIndex,
+                                                    feedSource = DetailRoute.FEED_SERIES,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                    onToggleFavorite = viewModel::toggleFavorite,
                                     onSearchSubmit = { query, isColorSearch, preferLive, facetType ->
                                         viewModel.searchFromSearchScreen(
                                             query = query,
@@ -971,78 +1146,68 @@ private fun KuroWallAppRoot(
                                 val favorites by viewModel.favorites.collectAsStateWithLifecycle()
                                 FavoritesScreen(
                                     favorites = favorites,
-                                    onOpenDetail = { index, feedSource ->
-                                        navController.navigate(
-                                            DetailRoute(
-                                                startIndex = index,
-                                                feedSource = feedSource,
-                                            ),
-                                        )
-                                    },
-                                    onOpenWallpaper = { wallpaper, filteredIndex, feedSource ->
+                                    onOpenWallpaper = { wallpaper, sortedLiveWallpapers ->
                                         when {
-                                            wallpaper.id.startsWith("spatial_") -> {
+                                            isSpatialFavorite(wallpaper) -> {
                                                 val rawId = wallpaper.id.removePrefix("spatial_")
                                                 val spatialItem = viewModel.resolveSpatialWallpaper(rawId)
+                                                    ?: com.example.domain.model.SpatialWallpaperItem.fromFavoriteWallpaper(wallpaper)
                                                 if (spatialItem != null) {
                                                     viewModel.selectSpatialWallpaper(spatialItem)
                                                     navController.navigate(SpatialDetailRoute(spatialId = spatialItem.id))
                                                 } else {
-                                                    viewModel.openWallpaperInSeriesDetail(wallpaper)
-                                                    navController.navigate(
-                                                        DetailRoute(
-                                                            startIndex = 0,
-                                                            feedSource = DetailRoute.FEED_SERIES,
-                                                        ),
-                                                    )
+                                                    viewModel.selectWallpaperForSetup(wallpaper)
+                                                    navController.navigate(SetupWallpaperRoute(wallpaperId = wallpaper.id))
                                                 }
                                             }
-                                            wallpaper.id.startsWith("matching_") -> {
-                                                val rawMatchingId = wallpaper.id
-                                                    .removePrefix("matching_")
-                                                    .substringBeforeLast("_p")
+                                            isMatchingFavorite(wallpaper) -> {
+                                                val rawMatchingId = MatchingWallpaperItem.extractRawMatchingId(wallpaper.id)
                                                 val matchingItem = viewModel.resolveMatchingWallpaper(rawMatchingId)
+                                                    ?: MatchingWallpaperItem.fromFavoriteWallpaper(wallpaper)
                                                 if (matchingItem != null) {
                                                     viewModel.selectMatchingWallpaper(matchingItem)
                                                     navController.navigate(MatchingDetailRoute(matchingId = matchingItem.id))
                                                 } else {
-                                                    viewModel.openWallpaperInSeriesDetail(wallpaper)
-                                                    navController.navigate(
-                                                        DetailRoute(
-                                                            startIndex = 0,
-                                                            feedSource = DetailRoute.FEED_SERIES,
-                                                        ),
-                                                    )
+                                                    viewModel.selectWallpaperForSetup(wallpaper)
+                                                    navController.navigate(SetupWallpaperRoute(wallpaperId = wallpaper.id))
                                                 }
                                             }
-                                            wallpaper.id.startsWith("double_") ||
-                                                wallpaper.id.startsWith("dbl_") ||
-                                                wallpaper.category.equals("Double", ignoreCase = true) -> {
+                                            isDoubleFavorite(wallpaper) -> {
                                                 val doubleItem = viewModel.resolveDoubleWallpaper(wallpaper.id)
+                                                    ?: DoubleWallpaperItem.fromFavoriteWallpaper(wallpaper)
                                                 if (doubleItem != null) {
+                                                    viewModel.markDoubleWallpaperUnlocked(doubleItem.id)
                                                     viewModel.selectDoubleWallpaper(doubleItem)
                                                     navController.navigate(DoubleDetailRoute(doubleId = doubleItem.id))
                                                 } else {
-                                                    viewModel.openWallpaperInSeriesDetail(wallpaper)
-                                                    navController.navigate(
-                                                        DetailRoute(
-                                                            startIndex = 0,
-                                                            feedSource = DetailRoute.FEED_SERIES,
-                                                        ),
-                                                    )
+                                                    viewModel.selectWallpaperForSetup(wallpaper)
+                                                    navController.navigate(SetupWallpaperRoute(wallpaperId = wallpaper.id))
                                                 }
                                             }
-                                            else -> {
+                                            wallpaper.isLive -> {
+                                                val liveFeed = sortedLiveWallpapers
+                                                    .ifEmpty { listOf(wallpaper) }
+                                                    .distinctBy { it.id }
+                                                val liveIndex = liveFeed.indexOfFirst { it.id == wallpaper.id }.coerceAtLeast(0)
+                                                viewModel.openSearchResultsInDetail(liveFeed, liveIndex)
                                                 navController.navigate(
                                                     DetailRoute(
-                                                        startIndex = filteredIndex,
-                                                        feedSource = feedSource,
+                                                        startIndex = liveIndex,
+                                                        feedSource = DetailRoute.FEED_SERIES,
                                                     ),
                                                 )
                                             }
+                                            else -> {
+                                                // Static / Artworks / AI Art / Rating -> Direct Apply via SetupWallpaperScreen
+                                                viewModel.selectWallpaperForSetup(wallpaper)
+                                                navController.navigate(SetupWallpaperRoute(wallpaperId = wallpaper.id))
+                                            }
                                         }
                                     },
-                                    onToggleFavorite = viewModel::toggleFavorite,
+                                    onResolveDoubleWallpaper = viewModel::resolveDoubleWallpaper,
+                                    onResolveMatchingWallpaper = viewModel::resolveMatchingWallpaper,
+                                    onRemoveFavorites = viewModel::removeFavoritesQuietly,
+                                    onRestoreFavorites = viewModel::restoreFavorites,
                                     onExploreClick = { navigateTopLevel(HomeRoute) },
                                     onBack = { navController.popBackStack() },
                                 )
@@ -1068,14 +1233,20 @@ private fun KuroWallAppRoot(
                                     onPushNotificationPermissionDenied = viewModel::notifyNotificationPermissionDenied,
                                     onClearCache = viewModel::clearAllAppCache,
                                     onSubmitWallpaperRequest = viewModel::submitWallpaperRequest,
+                                    onOpenPrivacyPolicy = {
+                                        navController.navigate(PrivacyPolicyRoute) {
+                                            launchSingleTop = true
+                                        }
+                                    },
                                     showPrivacyOptionsButton = isPrivacyOptionsRequired,
                                     onOpenPrivacyOptions = {
                                         activity?.let { act ->
+                                            val privacyErrorMsg = act.resources.getString(R.string.settings_ad_privacy_error)
                                             consentManager.showPrivacyOptionsForm(act) { formError ->
                                                 if (formError != null) {
                                                     coroutineScope.launch {
                                                         snackbarHostState.showSnackbar(
-                                                            message = context.getString(R.string.settings_ad_privacy_error),
+                                                            message = privacyErrorMsg,
                                                             duration = SnackbarDuration.Short,
                                                         )
                                                     }
@@ -1084,6 +1255,86 @@ private fun KuroWallAppRoot(
                                         }
                                     },
                                     scrollToTopTick = settingsScrollTopTick,
+                                )
+                            }
+
+                            composable<PrivacyPolicyRoute> {
+                                val openWebError = stringResource(id = R.string.privacy_policy_open_web_error)
+                                PrivacyPolicyScreen(
+                                    onBack = { navController.popBackStack() },
+                                    onOpenWebFailed = {
+                                        coroutineScope.launch {
+                                            snackbarHostState.currentSnackbarData?.dismiss()
+                                            snackbarHostState.showSnackbar(
+                                                message = openWebError,
+                                                duration = SnackbarDuration.Short,
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+
+                            composable<RatingDetailRoute>(
+                                enterTransition = {
+                                    fadeIn(animationSpec = tween(260, easing = FastOutSlowInEasing)) +
+                                            scaleIn(
+                                                initialScale = 0.96f,
+                                                animationSpec = tween(260, easing = FastOutSlowInEasing),
+                                            )
+                                },
+                                popExitTransition = {
+                                    fadeOut(animationSpec = tween(220, easing = FastOutSlowInEasing)) +
+                                            scaleOut(
+                                                targetScale = 0.96f,
+                                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                            )
+                                },
+                            ) { entry ->
+                                val route = entry.toRoute<RatingDetailRoute>()
+                                val selectedRating by viewModel.selectedRatingWallpaper.collectAsStateWithLifecycle()
+                                val homeState by viewModel.homeState.collectAsStateWithLifecycle()
+                                val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
+                                val actionState by viewModel.detailActionState.collectAsStateWithLifecycle()
+                                val resolvedRating = remember(route.wallpaperId, selectedRating, homeState.ratingItems) {
+                                    selectedRating?.takeIf { it.id == route.wallpaperId }
+                                        ?: homeState.ratingItems.firstOrNull { it.id == route.wallpaperId }
+                                        ?: viewModel.resolveRatingWallpaper(route.wallpaperId)
+                                }
+                                LaunchedEffect(route.wallpaperId) {
+                                    interstitialAdManager.onDetailImageViewed("rating_${route.wallpaperId}")
+                                }
+                                RatingDetailScreen(
+                                    wallpaper = resolvedRating,
+                                    isFavorite = resolvedRating?.id != null && resolvedRating.id in favoriteIds,
+                                    isProcessing = actionState.isProcessingAction,
+                                    processingLabel = actionState.processingLabel,
+                                    progressPercent = actionState.liveDownloadProgress,
+                                    onBack = {
+                                        if (actionState.isProcessingAction) return@RatingDetailScreen
+                                        interstitialAdManager.onNaturalExit(
+                                            activity = activity,
+                                            appliedInThisScreen = false,
+                                            watchedRewardedInThisScreen = false,
+                                            triggerLabel = "rating_back_browse",
+                                            onNavigate = { navController.popBackStack() },
+                                        )
+                                    },
+                                    onDownload = { wp ->
+                                        runWithGalleryWritePermission {
+                                            viewModel.downloadFilteredWallpaper(
+                                                wallpaper = wp,
+                                                cropToPortrait = false,
+                                            )
+                                        }
+                                    },
+                                    onShare = viewModel::shareWallpaperImage,
+                                    onApplyWallpaper = { wp ->
+                                        viewModel.selectWallpaperForSetup(wp)
+                                        navController.navigate(
+                                            SetupWallpaperRoute(wallpaperId = wp.id),
+                                        )
+                                    },
+                                    onToggleFavorite = viewModel::toggleFavorite,
                                 )
                             }
 
@@ -1172,6 +1423,26 @@ private fun KuroWallAppRoot(
                                     }
                                 }
 
+                                var appliedInDetailScreen by rememberSaveable(route.feedSource, route.startIndex) {
+                                    mutableStateOf(false)
+                                }
+                                var initialLiveTick by rememberSaveable(route.feedSource, route.startIndex) {
+                                    mutableIntStateOf(liveApplySuccessTick)
+                                }
+                                LaunchedEffect(liveApplySuccessTick) {
+                                    if (liveApplySuccessTick > initialLiveTick) {
+                                        initialLiveTick = liveApplySuccessTick
+                                        appliedInDetailScreen = true
+                                    }
+                                }
+                                LaunchedEffect(actionState.appliedSuccessTarget, currentDestination) {
+                                    if (actionState.appliedSuccessTarget != null &&
+                                        currentDestination?.hasRoute<DetailRoute>() == true
+                                    ) {
+                                        appliedInDetailScreen = true
+                                    }
+                                }
+
                                 DetailPreviewScreen(
                                     wallpapers = feed,
                                     initialIndex = if (isSeriesSource) {
@@ -1186,9 +1457,16 @@ private fun KuroWallAppRoot(
                                     appliedSuccessTarget = actionState.appliedSuccessTarget,
                                     muteLiveAudio = settings.muteLiveWallpaper,
                                     onBack = {
-                                        interstitialAdManager.onDetailBackClicked(activity) {
-                                            navController.popBackStack()
-                                        }
+                                        if (actionState.isProcessingAction) return@DetailPreviewScreen
+                                        val wasApplied = appliedInDetailScreen
+                                        appliedInDetailScreen = false
+                                        interstitialAdManager.onNaturalExit(
+                                            activity = activity,
+                                            appliedInThisScreen = wasApplied,
+                                            watchedRewardedInThisScreen = false,
+                                            triggerLabel = if (wasApplied) "detail_back_after_apply" else "detail_back_browse",
+                                            onNavigate = { navController.popBackStack() },
+                                        )
                                     },
                                     onSetStaticWallpaper = { wp, target, scaleMode ->
                                         viewModel.setStaticWallpaper(
@@ -1246,6 +1524,17 @@ private fun KuroWallAppRoot(
                                     selectedForSetup?.takeIf { it.id == route.wallpaperId }
                                         ?: viewModel.resolveWallpaperForSetup(route.wallpaperId)
                                 }
+                                var appliedInSetupScreen by rememberSaveable(route.wallpaperId) {
+                                    mutableStateOf(false)
+                                }
+                                var watchedRewardedInSetupScreen by rememberSaveable(route.wallpaperId) {
+                                    mutableStateOf(false)
+                                }
+                                LaunchedEffect(actionState.appliedSuccessTarget) {
+                                    if (actionState.appliedSuccessTarget != null) {
+                                        appliedInSetupScreen = true
+                                    }
+                                }
 
                                 SetupWallpaperScreen(
                                     wallpaper = resolvedWallpaper,
@@ -1253,7 +1542,24 @@ private fun KuroWallAppRoot(
                                     processingLabel = actionState.processingLabel,
                                     progressPercent = actionState.liveDownloadProgress,
                                     appliedSuccessTarget = actionState.appliedSuccessTarget,
-                                    onBack = { navController.popBackStack() },
+                                    onBack = {
+                                        if (actionState.isProcessingAction) return@SetupWallpaperScreen
+                                        val wasApplied = appliedInSetupScreen
+                                        val watchedRewarded = watchedRewardedInSetupScreen
+                                        appliedInSetupScreen = false
+                                        if (wasApplied) {
+                                            interstitialAdManager.onNaturalExit(
+                                                activity = activity,
+                                                appliedInThisScreen = true,
+                                                watchedRewardedInThisScreen = watchedRewarded,
+                                                viewThreshold = Int.MAX_VALUE,
+                                                triggerLabel = "setup_back_after_static_apply",
+                                                onNavigate = { navController.popBackStack() },
+                                            )
+                                        } else {
+                                            navController.popBackStack()
+                                        }
+                                    },
                                     onApplyWallpaper = { wp, target, filter, brightness ->
                                         viewModel.setStaticWallpaper(
                                             wallpaper = wp,
@@ -1274,9 +1580,13 @@ private fun KuroWallAppRoot(
                                             }
                                             rewardedAdManager.show(
                                                 activity = activity,
-                                                onRewardEarned = startPortraitDownload,
+                                                onRewardEarned = {
+                                                    watchedRewardedInSetupScreen = true
+                                                    startPortraitDownload()
+                                                },
                                                 onFallback = startPortraitDownload,
                                                 onDismissedWithoutReward = {
+                                                    watchedRewardedInSetupScreen = true
                                                     coroutineScope.launch {
                                                         snackbarHostState.currentSnackbarData?.dismiss()
                                                         snackbarHostState.showSnackbar(
@@ -1300,9 +1610,13 @@ private fun KuroWallAppRoot(
                                             }
                                             rewardedAdManager.show(
                                                 activity = activity,
-                                                onRewardEarned = startOriginalDownload,
+                                                onRewardEarned = {
+                                                    watchedRewardedInSetupScreen = true
+                                                    startOriginalDownload()
+                                                },
                                                 onFallback = startOriginalDownload,
                                                 onDismissedWithoutReward = {
+                                                    watchedRewardedInSetupScreen = true
                                                     coroutineScope.launch {
                                                         snackbarHostState.currentSnackbarData?.dismiss()
                                                         snackbarHostState.showSnackbar(
@@ -1314,7 +1628,22 @@ private fun KuroWallAppRoot(
                                             )
                                         }
                                     },
-                                    onDismissAppliedSuccess = viewModel::dismissAppliedSuccess,
+                                    onDismissAppliedSuccess = {
+                                        viewModel.dismissAppliedSuccess()
+                                        val wasApplied = appliedInSetupScreen
+                                        val watchedRewarded = watchedRewardedInSetupScreen
+                                        appliedInSetupScreen = false
+                                        if (wasApplied) {
+                                            interstitialAdManager.onNaturalExit(
+                                                activity = activity,
+                                                appliedInThisScreen = true,
+                                                watchedRewardedInThisScreen = watchedRewarded,
+                                                viewThreshold = Int.MAX_VALUE,
+                                                triggerLabel = "setup_done_after_static_apply",
+                                                onNavigate = {},
+                                            )
+                                        }
+                                    },
                                 )
                             }
 
@@ -1338,10 +1667,26 @@ private fun KuroWallAppRoot(
                                 val selectedDouble by viewModel.selectedDoubleWallpaper.collectAsStateWithLifecycle()
                                 val doubleList by viewModel.doubleWallpapers.collectAsStateWithLifecycle()
                                 val actionState by viewModel.detailActionState.collectAsStateWithLifecycle()
+                                val settings by viewModel.settings.collectAsStateWithLifecycle()
+                                val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
                                 val resolvedDouble = remember(route.doubleId, selectedDouble, doubleList) {
                                     selectedDouble?.takeIf { it.id == route.doubleId }
                                         ?: doubleList.firstOrNull { it.id == route.doubleId }
                                         ?: viewModel.resolveDoubleWallpaper(route.doubleId)
+                                }
+                                var appliedInDoubleScreen by rememberSaveable(route.doubleId) {
+                                    mutableStateOf(false)
+                                }
+                                var watchedRewardedInDoubleScreen by rememberSaveable(route.doubleId) {
+                                    mutableStateOf(false)
+                                }
+                                LaunchedEffect(route.doubleId) {
+                                    interstitialAdManager.onDetailImageViewed("double_${route.doubleId}")
+                                }
+                                LaunchedEffect(actionState.appliedSuccessTarget) {
+                                    if (actionState.appliedSuccessTarget != null) {
+                                        appliedInDoubleScreen = true
+                                    }
                                 }
 
                                 DoubleDetailScreen(
@@ -1350,13 +1695,38 @@ private fun KuroWallAppRoot(
                                     processingLabel = actionState.processingLabel,
                                     progressPercent = actionState.liveDownloadProgress,
                                     appliedSuccessTarget = actionState.appliedSuccessTarget,
-                                    onBack = { navController.popBackStack() },
+                                    onBack = {
+                                        if (actionState.isProcessingAction) return@DoubleDetailScreen
+                                        val wasApplied = appliedInDoubleScreen
+                                        val watchedRewarded = watchedRewardedInDoubleScreen
+                                        appliedInDoubleScreen = false
+                                        interstitialAdManager.onNaturalExit(
+                                            activity = activity,
+                                            appliedInThisScreen = wasApplied,
+                                            watchedRewardedInThisScreen = watchedRewarded,
+                                            triggerLabel = if (wasApplied) "double_back_after_apply" else "double_back_browse",
+                                            onNavigate = { navController.popBackStack() },
+                                        )
+                                    },
                                     onRequestUnlock = { onUnlocked ->
+                                        val unlockAndPersist = {
+                                            resolvedDouble?.let { viewModel.markDoubleWallpaperUnlocked(it.id) }
+                                            onUnlocked()
+                                        }
                                         rewardedAdManager.show(
                                             activity = activity,
-                                            onRewardEarned = onUnlocked,
-                                            onFallback = onUnlocked,
+                                            onRewardEarned = {
+                                                watchedRewardedInDoubleScreen = true
+                                                unlockAndPersist()
+                                            },
+                                            onFallback = {
+                                                // Treat unlocked-in-this-visit as same-flow immune so only
+                                                // previously unlocked pairs trigger Post-Apply Interstitial.
+                                                watchedRewardedInDoubleScreen = true
+                                                unlockAndPersist()
+                                            },
                                             onDismissedWithoutReward = {
+                                                watchedRewardedInDoubleScreen = true
                                                 coroutineScope.launch {
                                                     snackbarHostState.currentSnackbarData?.dismiss()
                                                     snackbarHostState.showSnackbar(
@@ -1368,7 +1738,26 @@ private fun KuroWallAppRoot(
                                         )
                                     },
                                     onApplyDoubleWallpaper = viewModel::applyDoubleWallpaper,
-                                    onDismissAppliedSuccess = viewModel::dismissAppliedSuccess,
+                                    onDismissAppliedSuccess = {
+                                        viewModel.dismissAppliedSuccess()
+                                        val wasApplied = appliedInDoubleScreen
+                                        val watchedRewarded = watchedRewardedInDoubleScreen
+                                        appliedInDoubleScreen = false
+                                        if (wasApplied && !watchedRewarded) {
+                                            interstitialAdManager.onNaturalExit(
+                                                activity = activity,
+                                                appliedInThisScreen = true,
+                                                watchedRewardedInThisScreen = false,
+                                                viewThreshold = Int.MAX_VALUE,
+                                                triggerLabel = "double_done_after_apply",
+                                                onNavigate = {},
+                                            )
+                                        }
+                                    },
+                                    isUnlocked = resolvedDouble?.id != null &&
+                                        (resolvedDouble.id in settings.unlockedDoubleIds || resolvedDouble.id in favoriteIds),
+                                    isFavorite = resolvedDouble?.id != null && resolvedDouble.id in favoriteIds,
+                                    onToggleFavorite = viewModel::toggleDoubleFavorite,
                                 )
                             }
 
@@ -1392,17 +1781,33 @@ private fun KuroWallAppRoot(
                                 val selectedMatching by viewModel.selectedMatchingWallpaper.collectAsStateWithLifecycle()
                                 val matchingList by viewModel.matchingWallpapers.collectAsStateWithLifecycle()
                                 val actionState by viewModel.detailActionState.collectAsStateWithLifecycle()
+                                val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
                                 val resolvedMatching = remember(route.matchingId, selectedMatching, matchingList) {
                                     selectedMatching?.takeIf { it.id == route.matchingId }
                                         ?: matchingList.firstOrNull { it.id == route.matchingId }
                                         ?: viewModel.resolveMatchingWallpaper(route.matchingId)
+                                }
+                                var watchedRewardedInMatchingScreen by rememberSaveable(route.matchingId) {
+                                    mutableStateOf(false)
+                                }
+                                LaunchedEffect(route.matchingId) {
+                                    interstitialAdManager.onDetailImageViewed("matching_${route.matchingId}")
                                 }
 
                                 MatchingDetailScreen(
                                     item = resolvedMatching,
                                     isProcessing = actionState.isProcessingAction,
                                     processingLabel = actionState.processingLabel,
-                                    onBack = { navController.popBackStack() },
+                                    onBack = {
+                                        if (actionState.isProcessingAction) return@MatchingDetailScreen
+                                        interstitialAdManager.onNaturalExit(
+                                            activity = activity,
+                                            appliedInThisScreen = false,
+                                            watchedRewardedInThisScreen = watchedRewardedInMatchingScreen,
+                                            triggerLabel = "matching_back_browse",
+                                            onNavigate = { navController.popBackStack() },
+                                        )
+                                    },
                                     onApplyThisPart = { item, partIndex ->
                                         val selectedPartWallpaper = item.toAppWallpaper(partIndex)
                                         viewModel.selectWallpaperForSetup(selectedPartWallpaper)
@@ -1417,9 +1822,13 @@ private fun KuroWallAppRoot(
                                             }
                                             rewardedAdManager.show(
                                                 activity = activity,
-                                                onRewardEarned = startPartDownload,
+                                                onRewardEarned = {
+                                                    watchedRewardedInMatchingScreen = true
+                                                    startPartDownload()
+                                                },
                                                 onFallback = startPartDownload,
                                                 onDismissedWithoutReward = {
+                                                    watchedRewardedInMatchingScreen = true
                                                     coroutineScope.launch {
                                                         snackbarHostState.currentSnackbarData?.dismiss()
                                                         snackbarHostState.showSnackbar(
@@ -1431,6 +1840,8 @@ private fun KuroWallAppRoot(
                                             )
                                         }
                                     },
+                                    favoriteIds = favoriteIds,
+                                    onToggleFavorite = viewModel::toggleMatchingPartFavorite,
                                 )
                             }
 
@@ -1454,17 +1865,48 @@ private fun KuroWallAppRoot(
                                 val selectedSpatial by viewModel.selectedSpatialWallpaper.collectAsStateWithLifecycle()
                                 val spatialList by viewModel.spatialWallpapers.collectAsStateWithLifecycle()
                                 val actionState by viewModel.detailActionState.collectAsStateWithLifecycle()
+                                val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
                                 val resolvedSpatial = remember(route.spatialId, selectedSpatial, spatialList) {
                                     selectedSpatial?.takeIf { it.id == route.spatialId }
                                         ?: spatialList.firstOrNull { it.id == route.spatialId }
                                         ?: viewModel.resolveSpatialWallpaper(route.spatialId)
+                                }
+                                var appliedInSpatialScreen by rememberSaveable(route.spatialId) {
+                                    mutableStateOf(false)
+                                }
+                                var watchedRewardedInSpatialScreen by rememberSaveable(route.spatialId) {
+                                    mutableStateOf(false)
+                                }
+                                var initialSpatialTick by rememberSaveable(route.spatialId) {
+                                    mutableIntStateOf(spatialApplySuccessTick)
+                                }
+                                LaunchedEffect(route.spatialId) {
+                                    interstitialAdManager.onDetailImageViewed("spatial_${route.spatialId}")
+                                }
+                                LaunchedEffect(spatialApplySuccessTick) {
+                                    if (spatialApplySuccessTick > initialSpatialTick) {
+                                        initialSpatialTick = spatialApplySuccessTick
+                                        appliedInSpatialScreen = true
+                                    }
                                 }
 
                                 SpatialDetailScreen(
                                     item = resolvedSpatial,
                                     isProcessing = actionState.isProcessingAction,
                                     processingLabel = actionState.processingLabel,
-                                    onBack = { navController.popBackStack() },
+                                    onBack = {
+                                        if (actionState.isProcessingAction) return@SpatialDetailScreen
+                                        val wasApplied = appliedInSpatialScreen
+                                        val watchedRewarded = watchedRewardedInSpatialScreen
+                                        appliedInSpatialScreen = false
+                                        interstitialAdManager.onNaturalExit(
+                                            activity = activity,
+                                            appliedInThisScreen = wasApplied,
+                                            watchedRewardedInThisScreen = watchedRewarded,
+                                            triggerLabel = if (wasApplied) "spatial_back_after_3d_apply" else "spatial_back_browse",
+                                            onNavigate = { navController.popBackStack() },
+                                        )
+                                    },
                                     onApply3DWallpaper = viewModel::applySpatial3DWallpaper,
                                     onApplyStatic = { item ->
                                         val staticWallpaper = item.toAppWallpaper()
@@ -1480,9 +1922,13 @@ private fun KuroWallAppRoot(
                                             }
                                             rewardedAdManager.show(
                                                 activity = activity,
-                                                onRewardEarned = startSpatialDownload,
+                                                onRewardEarned = {
+                                                    watchedRewardedInSpatialScreen = true
+                                                    startSpatialDownload()
+                                                },
                                                 onFallback = startSpatialDownload,
                                                 onDismissedWithoutReward = {
+                                                    watchedRewardedInSpatialScreen = true
                                                     coroutineScope.launch {
                                                         snackbarHostState.currentSnackbarData?.dismiss()
                                                         snackbarHostState.showSnackbar(
@@ -1494,14 +1940,17 @@ private fun KuroWallAppRoot(
                                             )
                                         }
                                     },
+                                    isFavorite = resolvedSpatial?.let { "spatial_${it.id}" in favoriteIds } == true,
+                                    onToggleFavorite = viewModel::toggleSpatialFavorite,
                                 )
                             }
                         }
                     }
-                    if (!isFullScreenRoute && useNavigationRail && canRequestAds) {
+                    if (useNavigationRail && canRequestAds) {
                         AdaptiveBannerAd(
                             adUnitId = BuildConfig.ADMOB_BANNER_AD_UNIT_ID,
                             topSafeMargin = 24.dp,
+                            isVisible = !isFullScreenRoute,
                         )
                     }
                 }

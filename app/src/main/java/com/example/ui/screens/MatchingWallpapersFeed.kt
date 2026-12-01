@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LocalFireDepartment
@@ -92,9 +93,12 @@ fun MatchingWallpapersFeed(
     onSelectFilterTab: (MatchingFilterTab) -> Unit = {},
     onItemClick: (MatchingWallpaperItem) -> Unit,
     onRetry: () -> Unit,
+    errorMessage: String? = null,
     scrollToTopSignal: Int = 0,
     scrollToTopTick: Int = 0,
     isActivePage: Boolean = true,
+    favoriteIds: Set<String> = emptySet(),
+    onToggleFavorite: (MatchingWallpaperItem) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -132,7 +136,10 @@ fun MatchingWallpapersFeed(
                         .fillMaxWidth(),
                     contentAlignment = Alignment.TopCenter,
                 ) {
-                    MatchingWallpapersEmptyCard(onRetry = onRetry)
+                    MatchingWallpapersEmptyCard(
+                        errorMessage = errorMessage,
+                        onRetry = onRetry,
+                    )
                 }
             }
 
@@ -224,6 +231,9 @@ fun MatchingWallpapersFeed(
                         MatchingShowcaseCard(
                             item = item,
                             onClick = { onItemClick(item) },
+                            isFavorite = item.isFavoritedIn(favoriteIds),
+                            onToggleFavorite = onToggleFavorite,
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
                 }
@@ -249,6 +259,7 @@ private fun MatchingFilterBar(
         items(
             items = MatchingFilterTab.entries,
             key = { it.name },
+            contentType = { "matching_filter_chip" },
         ) { tab ->
             val isSelected = tab == selectedTab
             val icon = when (tab) {
@@ -293,9 +304,12 @@ private fun MatchingFilterBar(
 }
 
 @Composable
-private fun MatchingShowcaseCard(
+internal fun MatchingShowcaseCard(
     item: MatchingWallpaperItem,
     onClick: () -> Unit,
+    isFavorite: Boolean = false,
+    onToggleFavorite: ((MatchingWallpaperItem) -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val cardShape = RoundedCornerShape(20.dp)
     val displayParts = remember(item.parts) {
@@ -305,82 +319,116 @@ private fun MatchingShowcaseCard(
     val phoneSpacing = if (displayParts.size >= 3) 6.dp else 10.dp
     val horizontalInset = if (displayParts.size >= 3) 12.dp else 24.dp
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
+    Box(
+        modifier = modifier
             .clip(cardShape)
             .background(ObsidianSurfaceElevated)
             .border(1.dp, HairlineBorder, cardShape)
             .clickable(onClick = onClick)
-            .padding(top = 14.dp, bottom = 12.dp, start = 14.dp, end = 14.dp)
             .testTag("matching_wallpaper_card_${item.id}"),
     ) {
-        // Centered 2-phone or 3-phone mockup showcase
-        Box(
-            contentAlignment = Alignment.Center,
+        Column(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = horizontalInset),
+                .fillMaxSize()
+                .padding(top = 14.dp, bottom = 12.dp, start = 14.dp, end = 14.dp),
         ) {
+            // Centered 2-phone or 3-phone mockup showcase
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = horizontalInset),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(phoneSpacing),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    displayParts.forEach { part ->
+                        MatchingPhoneFrame(
+                            part = part,
+                            contentDescription = "${item.title} ${part.label}",
+                            isCompactThreeUp = displayParts.size >= 3,
+                            modifier = Modifier
+                                .weight(1f)
+                                .aspectRatio(0.49f),
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Bottom info row: Title (1 line, ellipsize) + "2 Phones" / "3 Phones" badge
             Row(
-                horizontalArrangement = Arrangement.spacedBy(phoneSpacing),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                displayParts.forEach { part ->
-                    MatchingPhoneFrame(
-                        part = part,
-                        contentDescription = "${item.title} ${part.label}",
-                        isCompactThreeUp = displayParts.size >= 3,
-                        modifier = Modifier
-                            .weight(1f)
-                            .aspectRatio(0.49f),
-                    )
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = InkWhite,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = ObsidianVoid.copy(alpha = 0.85f),
+                    modifier = Modifier.border(0.8.dp, HairlineBorder, RoundedCornerShape(50)),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PhoneAndroid,
+                            contentDescription = null,
+                            tint = CrimsonBlade,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = item.phoneCountBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkWhite.copy(alpha = 0.92f),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Bottom info row: Title (1 line, ellipsize) + "2 Phones" / "3 Phones" badge
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                text = item.title,
-                style = MaterialTheme.typography.titleSmall,
-                color = InkWhite,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = ObsidianVoid.copy(alpha = 0.85f),
-                modifier = Modifier.border(0.8.dp, HairlineBorder, RoundedCornerShape(50)),
+        // Right-edge 34.dp circular Favorite button (with 48.dp touch target)
+        if (onToggleFavorite != null) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 4.dp, end = 4.dp)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable { onToggleFavorite(item) }
+                    .testTag("matching_card_favorite_${item.id}"),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .border(1.dp, HairlineBorder, CircleShape),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.PhoneAndroid,
-                        contentDescription = null,
-                        tint = CrimsonBlade,
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Text(
-                        text = item.phoneCountBadge,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = InkWhite.copy(alpha = 0.92f),
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
+                        imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = if (isFavorite) "Remove favorite" else "Add to favorite",
+                        tint = if (isFavorite) CrimsonBlade else InkWhite,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -524,7 +572,10 @@ private fun MatchingShowcaseSkeleton() {
 }
 
 @Composable
-private fun MatchingWallpapersEmptyCard(onRetry: () -> Unit) {
+private fun MatchingWallpapersEmptyCard(
+    errorMessage: String? = null,
+    onRetry: () -> Unit,
+) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -544,7 +595,8 @@ private fun MatchingWallpapersEmptyCard(onRetry: () -> Unit) {
             textAlign = TextAlign.Center,
         )
         Text(
-            text = stringResource(id = R.string.matching_empty_body),
+            text = errorMessage?.takeIf { it.isNotBlank() }
+                ?: stringResource(id = R.string.matching_empty_body),
             style = MaterialTheme.typography.bodyMedium,
             color = InkMuted,
             textAlign = TextAlign.Center,

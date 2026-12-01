@@ -108,7 +108,7 @@ private val RATING_FALLBACK_ACCENTS = listOf(
     Color(0xFFFFAB00),
 )
 
-private fun resolveMaterialYouSeed(wallpaper: AppWallpaper): Color {
+internal fun resolveMaterialYouSeed(wallpaper: AppWallpaper): Color {
     val raw = wallpaper.dominantColor?.trim()
     if (!raw.isNullOrEmpty()) {
         val normalized = if (raw.startsWith("#")) raw else "#$raw"
@@ -183,7 +183,10 @@ fun RatingWallpapersFeed(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(4) {
+                    items(
+                        count = 4,
+                        contentType = { "rating_shimmer_card" },
+                    ) {
                         ShimmerBox(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -221,6 +224,7 @@ fun RatingWallpapersFeed(
                     itemsIndexed(
                         items = safeItems,
                         key = { _, item -> "rating_${item.id}" },
+                        contentType = { _, _ -> "rating_showcase_card" },
                     ) { index, wallpaper ->
                         RatingThreePhoneShowcaseCard(
                             wallpaper = wallpaper,

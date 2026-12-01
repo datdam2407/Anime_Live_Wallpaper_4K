@@ -34,6 +34,8 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Mic
@@ -85,6 +87,8 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Scale
+import com.example.ads.NativeAdCard
+import com.example.ads.NativeAdStyle
 import com.example.domain.model.DoubleFilterMode
 import com.example.domain.model.DoubleWallpaperItem
 import com.example.ui.components.ShimmerBox
@@ -103,7 +107,13 @@ import java.util.Locale
 
 private const val DOUBLE_TRANSITION_DURATION_MS = 450
 private const val DOUBLE_CYCLE_INTERVAL_MS = 1_600L
+private const val DOUBLE_NATIVE_AD_INTERVAL = 3
 private val DOUBLE_CARD_DARK_BACKDROP = Color(0xFF0E0D15)
+
+private sealed interface DoubleFeedEntry {
+    data class Wallpaper(val item: DoubleWallpaperItem) : DoubleFeedEntry
+    data class NativeAd(val slotKey: String) : DoubleFeedEntry
+}
 
 private data class MockAppIconSpec(
     val icon: ImageVector,
@@ -132,19 +142,46 @@ fun DoubleWallpapersFeed(
     onSelectMode: (DoubleFilterMode) -> Unit = {},
     onItemClick: (DoubleWallpaperItem) -> Unit,
     onRetry: () -> Unit,
+    errorMessage: String? = null,
     scrollToTopSignal: Int = 0,
     scrollToTopTick: Int = 0,
     isActivePage: Boolean = true,
+    unlockedDoubleIds: Set<String> = emptySet(),
+    favoriteIds: Set<String> = emptySet(),
+    onToggleFavorite: (DoubleWallpaperItem) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val doubleFilterMode = selectedMode
     val safeItems = remember(items) {
         items.distinctBy { it.id }
+    }
+    val feedEntries = remember(items, doubleFilterMode) {
+        val distinctItems = items.distinctBy { it.id }
+        if (distinctItems.isEmpty()) {
+            emptyList()
+        } else {
+            val result = ArrayList<DoubleFeedEntry>(
+                distinctItems.size + distinctItems.size / DOUBLE_NATIVE_AD_INTERVAL + 1,
+            )
+            var adIndex = 0
+            distinctItems.forEachIndexed { index, wallpaperItem ->
+                result += DoubleFeedEntry.Wallpaper(wallpaperItem)
+                if ((index + 1) % DOUBLE_NATIVE_AD_INTERVAL == 0) {
+                    adIndex += 1
+                    result += DoubleFeedEntry.NativeAd(
+                        slotKey = "double_${doubleFilterMode.name}_ad_$adIndex",
+                    )
+                }
+            }
+            result
+        }
     }
 
     // Keep local clock fresh for Lockscreen mockup overlays without excessive recomposition.
     var clockSnapshot by remember { mutableStateOf(formatCurrentLockClock()) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isActivePage) {
+        if (!isActivePage) return@LaunchedEffect
         while (true) {
             clockSnapshot = formatCurrentLockClock()
             delay(30_000L)
@@ -153,7 +190,7 @@ fun DoubleWallpapersFeed(
 
     Column(modifier = modifier.fillMaxSize()) {
         DoubleFilterBar(
-            selectedMode = selectedMode,
+            selectedMode = doubleFilterMode,
             onSelectMode = onSelectMode,
         )
 
@@ -172,27 +209,30 @@ fun DoubleWallpapersFeed(
                 }
             }
 
-            safeItems.isEmpty() -> {
+            feedEntries.isEmpty() -> {
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
                     contentAlignment = Alignment.TopCenter,
                 ) {
-                    DoubleWallpapersEmptyCard(onRetry = onRetry)
+                    DoubleWallpapersEmptyCard(
+                        errorMessage = errorMessage,
+                        onRetry = onRetry,
+                    )
                 }
             }
 
             else -> {
-                key(selectedMode) {
+                key(doubleFilterMode) {
                     val pagerState = rememberPagerState(
                         initialPage = 0,
-                        pageCount = { safeItems.size },
+                        pageCount = { feedEntries.size },
                     )
-                    var lastHandledFeedSignal by rememberSaveable(selectedMode.name) {
+                    var lastHandledFeedSignal by rememberSaveable(doubleFilterMode.name) {
                         mutableIntStateOf(scrollToTopSignal)
                     }
-                    var lastHandledNavTick by rememberSaveable(selectedMode.name) {
+                    var lastHandledNavTick by rememberSaveable(doubleFilterMode.name) {
                         mutableIntStateOf(scrollToTopTick)
                     }
 
@@ -219,15 +259,19 @@ fun DoubleWallpapersFeed(
                         }
                     }
 
-                    // Prefetch Lockscreen & Homescreen thumbnails for the next 3 cards ahead of the settled page
-                    // so swiping downward shows crisp images immediately without dark loading flashes.
-                    LaunchedEffect(pagerState.settledPage, safeItems) {
-                        if (safeItems.isEmpty()) return@LaunchedEffect
+                    // Prefetch Lockscreen & Homescreen thumbnails for the next 3 DoubleFeedEntry.Wallpaper cards
+                    // ahead of the settled page (skipping NativeAd entries safely via getOrNull).
+                    LaunchedEffect(pagerState.settledPage, feedEntries) {
+                        if (feedEntries.isEmpty()) return@LaunchedEffect
                         val imageLoader = context.imageLoader
                         val startIdx = (pagerState.settledPage + 1).coerceAtLeast(0)
-                        val endIdx = minOf(pagerState.settledPage + 3, safeItems.lastIndex)
-                        for (idx in startIdx..endIdx) {
-                            val nextItem = safeItems.getOrNull(idx) ?: continue
+                        var prefetchedWallpapers = 0
+                        var idx = startIdx
+                        while (idx <= feedEntries.lastIndex && prefetchedWallpapers < 3) {
+                            val entry = feedEntries.getOrNull(idx)
+                            idx += 1
+                            val nextItem = (entry as? DoubleFeedEntry.Wallpaper)?.item ?: continue
+                            prefetchedWallpapers += 1
                             val nextLock = nextItem.lockThumbUrl.ifBlank { nextItem.lockFullUrl }
                             val nextHome = nextItem.homeThumbUrl.ifBlank { nextItem.homeFullUrl }
                             if (nextLock.isNotBlank()) {
@@ -269,22 +313,48 @@ fun DoubleWallpapersFeed(
                             state = pagerState,
                             pagerSnapDistance = PagerSnapDistance.atMost(1),
                         ),
-                        key = { index -> safeItems.getOrNull(index)?.id ?: "double_fallback_$index" },
+                        key = { index ->
+                            when (val e = feedEntries.getOrNull(index)) {
+                                is DoubleFeedEntry.Wallpaper -> e.item.id
+                                is DoubleFeedEntry.NativeAd -> e.slotKey
+                                null -> "double_fallback_$index"
+                            }
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
                             .testTag("double_wallpapers_list"),
                     ) { page ->
-                        val item = safeItems.getOrNull(page) ?: return@VerticalPager
-                        val isCentered = pagerState.settledPage == page
-                        DoubleWallpaperShowcaseCard(
-                            item = item,
-                            isCentered = isCentered,
-                            isActivePage = isActivePage,
-                            clockTime = clockSnapshot.first,
-                            clockDate = clockSnapshot.second,
-                            onClick = { onItemClick(item) },
-                        )
+                        when (val entry = feedEntries.getOrNull(page)) {
+                            is DoubleFeedEntry.Wallpaper -> {
+                                val isCentered = pagerState.settledPage == page
+                                DoubleWallpaperShowcaseCard(
+                                    item = entry.item,
+                                    isCentered = isCentered,
+                                    isActivePage = isActivePage,
+                                    clockTime = clockSnapshot.first,
+                                    clockDate = clockSnapshot.second,
+                                    onClick = { onItemClick(entry.item) },
+                                    isUnlocked = entry.item.id in unlockedDoubleIds,
+                                    isFavorite = entry.item.id in favoriteIds,
+                                    onToggleFavorite = onToggleFavorite,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+
+                            is DoubleFeedEntry.NativeAd -> {
+                                NativeAdCard(
+                                    style = NativeAdStyle.DOUBLE_VERTICAL,
+                                    slotKey = entry.slotKey,
+                                    requestEnabled = true,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+
+                            null -> Unit
+                        }
                     }
                 }
             }
@@ -350,13 +420,17 @@ private fun DoubleFilterBar(
 }
 
 @Composable
-private fun DoubleWallpaperShowcaseCard(
+internal fun DoubleWallpaperShowcaseCard(
     item: DoubleWallpaperItem,
     isCentered: Boolean,
     isActivePage: Boolean,
     clockTime: String,
     clockDate: String,
     onClick: () -> Unit,
+    isUnlocked: Boolean = false,
+    isFavorite: Boolean = false,
+    onToggleFavorite: ((DoubleWallpaperItem) -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var isHomeScreen by remember(item.id) { mutableStateOf(false) }
@@ -407,8 +481,7 @@ private fun DoubleWallpaperShowcaseCard(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
+        modifier = modifier
             .background(DOUBLE_CARD_DARK_BACKDROP)
             .clickable(onClick = onClick)
             .testTag("double_wallpaper_card_${item.id}"),
@@ -524,6 +597,36 @@ private fun DoubleWallpaperShowcaseCard(
                     .background(Color.Black)
                     .border(0.6.dp, Color.White.copy(alpha = 0.22f), CircleShape),
             )
+        }
+
+        // Favorite button shown ONLY after this Double pair is unlocked
+        if (isUnlocked && onToggleFavorite != null) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable { onToggleFavorite(item) }
+                    .testTag("double_card_favorite_${item.id}"),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .border(1.dp, HairlineBorder, CircleShape),
+                ) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = if (isFavorite) "Remove favorite" else "Add to favorite",
+                        tint = if (isFavorite) CrimsonBlade else InkWhite,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -747,7 +850,10 @@ private fun DoubleWallpaperShowcaseSkeleton() {
 }
 
 @Composable
-private fun DoubleWallpapersEmptyCard(onRetry: () -> Unit) {
+private fun DoubleWallpapersEmptyCard(
+    errorMessage: String? = null,
+    onRetry: () -> Unit,
+) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -767,7 +873,8 @@ private fun DoubleWallpapersEmptyCard(onRetry: () -> Unit) {
             textAlign = TextAlign.Center,
         )
         Text(
-            text = "Pull to refresh or tap Retry to load paired Lockscreen & Homescreen anime artworks.",
+            text = errorMessage?.takeIf { it.isNotBlank() }
+                ?: "Pull to refresh or tap Retry to load paired Lockscreen & Homescreen anime artworks.",
             style = MaterialTheme.typography.bodyMedium,
             color = InkMuted,
             textAlign = TextAlign.Center,
@@ -786,9 +893,352 @@ private fun DoubleWallpapersEmptyCard(onRetry: () -> Unit) {
     }
 }
 
-private fun formatCurrentLockClock(): Pair<String, String> {
+internal fun formatCurrentLockClock(): Pair<String, String> {
     val now = Date()
     val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(now)
     val date = SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(now)
     return time to date
+}
+
+private const val COMPACT_DOUBLE_TRANSITION_MS = 450
+private val COMPACT_HOME_DOT_GREEN = Color(0xFF10B981)
+private val COMPACT_MINI_ICON_TINTS = listOf(
+    Color(0xB8FFFFFF),
+    Color(0xB893C5FD),
+    Color(0xB8FDA4AF),
+    Color(0xB86EE7B7),
+)
+
+/**
+ * Compact 3-column 9:16 mini-phone card for Double wallpapers in SearchScreen and FavoritesScreen.
+ * Uses permanently mounted bottom (Homescreen) and top (Lockscreen) AsyncImages with Coil 320x568
+ * INEXACT sizing (crossfade disabled) and GPU-only [graphicsLayer] reveal transitions driven by a
+ * single grid-level [showHome] toggle — zero recompositions per animation frame.
+ */
+@Composable
+fun CompactDoubleGridCard(
+    itemId: String,
+    title: String,
+    lockThumbUrl: String,
+    homeThumbUrl: String,
+    showHome: Boolean,
+    onClick: () -> Unit,
+    isUnlocked: Boolean = false,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
+    clockTime: String = "10:28",
+    clockDate: String = "Mon, Dec 1",
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val cardShape = RoundedCornerShape(14.dp)
+    val resolvedLockUrl = lockThumbUrl.ifBlank { homeThumbUrl }
+    val resolvedHomeUrl = homeThumbUrl.ifBlank { resolvedLockUrl }
+    val hasDistinctHome = resolvedHomeUrl.isNotBlank() && resolvedHomeUrl != resolvedLockUrl
+    val showFavoriteButton = isUnlocked && onToggleFavorite != null
+
+    // Read revealProgressState.value strictly inside graphicsLayer {} to avoid frame-by-frame recompositions.
+    val revealProgressState = animateFloatAsState(
+        targetValue = if (showHome && hasDistinctHome) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = COMPACT_DOUBLE_TRANSITION_MS,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "compact_double_reveal_$itemId",
+    )
+
+    val homeRequest = remember(resolvedHomeUrl) {
+        ImageRequest.Builder(context)
+            .data(resolvedHomeUrl)
+            .size(320, 568)
+            .scale(Scale.FILL)
+            .precision(Precision.INEXACT)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .crossfade(false)
+            .build()
+    }
+    val lockRequest = remember(resolvedLockUrl) {
+        ImageRequest.Builder(context)
+            .data(resolvedLockUrl)
+            .size(320, 568)
+            .scale(Scale.FILL)
+            .precision(Precision.INEXACT)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .crossfade(false)
+            .build()
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(9f / 16f)
+            .clip(cardShape)
+            .background(DOUBLE_CARD_DARK_BACKDROP)
+            .border(1.dp, HairlineBorder, cardShape)
+            .clickable(onClick = onClick)
+            .testTag("compact_double_card_$itemId"),
+    ) {
+        // Bottom layer: Homescreen always ready underneath
+        AsyncImage(
+            model = homeRequest,
+            contentDescription = "$title homescreen",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // Top layer: Lockscreen glides upward & fades cleanly on GPU when unlocking
+        if (hasDistinctHome) {
+            AsyncImage(
+                model = lockRequest,
+                contentDescription = "$title lockscreen",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = revealProgressState.value
+                        alpha = 1f - p
+                        translationY = -p * 28f
+                    },
+            )
+        }
+
+        // Mini Lockscreen UI overlay (fades out cleanly with lockscreen reveal)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val p = revealProgressState.value
+                    alpha = 1f - p
+                    translationY = -p * 12f
+                },
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.38f)
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.42f),
+                                Color.Transparent,
+                            ),
+                        ),
+                    ),
+            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 18.dp, start = 4.dp, end = 4.dp),
+            ) {
+                Text(
+                    text = clockTime,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        shadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.65f),
+                            offset = Offset(0f, 1.5f),
+                            blurRadius = 5f,
+                        ),
+                    ),
+                )
+                Text(
+                    text = clockDate,
+                    color = Color.White.copy(alpha = 0.88f),
+                    fontSize = 7.sp,
+                    lineHeight = 8.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        shadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.55f),
+                            offset = Offset(0f, 1f),
+                            blurRadius = 4f,
+                        ),
+                    ),
+                )
+            }
+            // Mini bottom lockscreen swipe indicator
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 6.dp)
+                    .width(22.dp)
+                    .height(2.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.72f)),
+            )
+        }
+
+        // Mini Homescreen UI overlay (4 translucent app icon squares at bottom dock)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = revealProgressState.value
+                },
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.34f)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.48f),
+                            ),
+                        ),
+                    ),
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .align(if (showFavoriteButton) Alignment.BottomStart else Alignment.BottomCenter)
+                    .padding(
+                        start = if (showFavoriteButton) 8.dp else 0.dp,
+                        bottom = 9.dp,
+                    ),
+            ) {
+                COMPACT_MINI_ICON_TINTS.forEach { tint ->
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(tint)
+                            .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(3.dp)),
+                    )
+                }
+            }
+        }
+
+        // Mini camera / notch bar centered at the top edge
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 5.dp)
+                .width(20.dp)
+                .height(3.5.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.Black)
+                .border(0.5.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50)),
+        )
+
+        // Compact top-right badge: smooth GPU crossfade LOCK <-> HOME (or "Double" if single image)
+        Surface(
+            color = Color.Black.copy(alpha = 0.60f),
+            shape = RoundedCornerShape(50),
+            border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.22f)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(5.dp)
+                .testTag("compact_double_badge_$itemId"),
+        ) {
+            if (hasDistinctHome) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.graphicsLayer {
+                            alpha = 1f - revealProgressState.value
+                        },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(4.dp)
+                                .clip(CircleShape)
+                                .background(CrimsonBlade),
+                        )
+                        Text(
+                            text = "LOCK",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 7.5.sp,
+                                lineHeight = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = InkWhite,
+                            maxLines = 1,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.graphicsLayer {
+                            alpha = revealProgressState.value
+                        },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(4.dp)
+                                .clip(CircleShape)
+                                .background(COMPACT_HOME_DOT_GREEN),
+                        )
+                        Text(
+                            text = "HOME",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 7.5.sp,
+                                lineHeight = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = InkWhite,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = "Double",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 7.5.sp,
+                        lineHeight = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = InkWhite,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                )
+            }
+        }
+
+        // Bottom-right Favorite button — shown strictly when this Double pair is unlocked
+        if (showFavoriteButton) {
+            Box(
+                contentAlignment = Alignment.BottomEnd,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(48.dp)
+                    .clickable(onClick = { onToggleFavorite?.invoke() })
+                    .padding(6.dp)
+                    .testTag("compact_double_fav_$itemId"),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.58f))
+                        .border(0.8.dp, HairlineBorder, CircleShape),
+                ) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = if (isFavorite) "Remove favorite" else "Add to favorite",
+                        tint = if (isFavorite) CrimsonBlade else InkWhite,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        }
+    }
 }
