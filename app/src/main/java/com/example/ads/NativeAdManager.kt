@@ -22,6 +22,7 @@ class NativeAdBuffer<T>(
     val bufferSize: Int = AdMobConstants.NATIVE_AD_BUFFER_SIZE,
     private val maxAgeMs: Long = AdMobConstants.NATIVE_AD_MAX_AGE_MS,
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
+    private val canRequestAds: () -> Boolean = { true },
     private val onDestroy: (T) -> Unit,
     private val startLoad: (onLoaded: (T) -> Unit, onFailed: () -> Unit) -> Unit,
 ) {
@@ -62,6 +63,7 @@ class NativeAdBuffer<T>(
      * Triggers background loads until buffered + in-flight count reaches [bufferSize].
      */
     fun preloadBuffer() {
+        if (!canRequestAds()) return
         synchronized(lock) {
             isCleared = false
         }
@@ -70,9 +72,10 @@ class NativeAdBuffer<T>(
 
     /**
      * Synchronously pulls a preloaded ad from the queue if available, and immediately
-     * refills the queue in the background. Returns null if the buffer is empty.
+     * refills the queue in the background. Returns null if the buffer is empty or consent is denied.
      */
     fun popAd(): T? {
+        if (!canRequestAds()) return null
         val popped: T?
         val expired: List<T>
         synchronized(lock) {
@@ -96,6 +99,10 @@ class NativeAdBuffer<T>(
         onLoaded: (T) -> Unit,
         onFailed: () -> Unit,
     ): () -> Unit {
+        if (!canRequestAds()) {
+            onFailed()
+            return {}
+        }
         val immediate = popAd()
         if (immediate != null) {
             onLoaded(immediate)
@@ -134,9 +141,10 @@ class NativeAdBuffer<T>(
     }
 
     private fun ensureBufferFilled() {
+        if (!canRequestAds()) return
         var expired: List<T> = emptyList()
         val needed = synchronized(lock) {
-            if (isCleared) return
+            if (isCleared || !canRequestAds()) return
             expired = pruneExpiredLocked()
             val desired = maxOf(bufferSize, waiters.size.coerceAtMost(bufferSize))
             (desired - (queue.size + inFlightCount)).coerceAtLeast(0)
@@ -151,7 +159,7 @@ class NativeAdBuffer<T>(
 
     private fun launchSingleLoad() {
         synchronized(lock) {
-            if (isCleared) return
+            if (isCleared || !canRequestAds()) return
             inFlightCount += 1
         }
         startLoad(
@@ -167,7 +175,7 @@ class NativeAdBuffer<T>(
 
         synchronized(lock) {
             inFlightCount = (inFlightCount - 1).coerceAtLeast(0)
-            if (isCleared) {
+            if (isCleared || !canRequestAds()) {
                 shouldDestroyExcess = true
             } else {
                 while (waiters.isNotEmpty()) {
@@ -370,6 +378,7 @@ class NativeAdManager(
     appContext: Context,
     val adUnitId: String = BuildConfig.ADMOB_NATIVE_AD_UNIT_ID,
     val bufferSize: Int = AdMobConstants.NATIVE_AD_BUFFER_SIZE,
+    private val canRequestAds: () -> Boolean = { true },
 ) {
     companion object {
         private const val MAX_CACHED_SLOTS = 12
@@ -384,6 +393,7 @@ class NativeAdManager(
 
     private val buffer = NativeAdBuffer<NativeAd>(
         bufferSize = bufferSize.coerceIn(1, 2),
+        canRequestAds = canRequestAds,
         onDestroy = { ad -> ad.destroy() },
         startLoad = { onLoaded, onFailed -> loadNativeAd(onLoaded, onFailed) },
     )
@@ -392,15 +402,25 @@ class NativeAdManager(
         get() = buffer.bufferedCount
 
     fun preloadBuffer() {
+        if (!canRequestAds()) return
         buffer.preloadBuffer()
     }
 
-    fun popAd(): NativeAd? = buffer.popAd()
+    fun popAd(): NativeAd? {
+        if (!canRequestAds()) return null
+        return buffer.popAd()
+    }
 
-    fun getCachedSlotAd(slotKey: String, ownerToken: Any? = null): NativeAd? =
-        slotCache.get(slotKey = slotKey, ownerToken = ownerToken)
+    fun getCachedSlotAd(slotKey: String, ownerToken: Any? = null): NativeAd? {
+        if (!canRequestAds()) return null
+        return slotCache.get(slotKey = slotKey, ownerToken = ownerToken)
+    }
 
     fun putCachedSlotAd(slotKey: String, ad: NativeAd, ownerToken: Any? = null) {
+        if (!canRequestAds()) {
+            ad.destroy()
+            return
+        }
         slotCache.put(slotKey = slotKey, ad = ad, ownerToken = ownerToken)
     }
 
@@ -411,17 +431,34 @@ class NativeAdManager(
     fun requestAd(
         onLoaded: (NativeAd) -> Unit,
         onFailed: () -> Unit,
-    ): () -> Unit = buffer.requestAd(onLoaded = onLoaded, onFailed = onFailed)
+    ): () -> Unit {
+        if (!canRequestAds()) {
+            onFailed()
+            return {}
+        }
+        return buffer.requestAd(onLoaded = onLoaded, onFailed = onFailed)
+    }
 
-    fun clearBuffer() {
+    /**
+     * Destroys all buffered and slot-cached [NativeAd] instances and cancels pending waiters.
+     */
+    fun clearCachedAds() {
         slotCache.clear()
         buffer.clear()
+    }
+
+    fun clearBuffer() {
+        clearCachedAds()
     }
 
     private fun loadNativeAd(
         onLoaded: (NativeAd) -> Unit,
         onFailed: () -> Unit,
     ) {
+        if (!canRequestAds()) {
+            onFailed()
+            return
+        }
         val videoOptions = VideoOptions.Builder()
             .setStartMuted(true)
             .build()
@@ -433,7 +470,12 @@ class NativeAdManager(
         runCatching {
             val loader = AdLoader.Builder(context, adUnitId)
                 .forNativeAd { nativeAd ->
-                    onLoaded(nativeAd)
+                    if (!canRequestAds()) {
+                        nativeAd.destroy()
+                        onFailed()
+                    } else {
+                        onLoaded(nativeAd)
+                    }
                 }
                 .withAdListener(
                     object : AdListener() {

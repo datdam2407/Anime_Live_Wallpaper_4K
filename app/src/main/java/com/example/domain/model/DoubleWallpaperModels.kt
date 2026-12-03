@@ -105,12 +105,18 @@ data class DoubleWallpaperItem(
 
 @JsonClass(generateAdapter = true)
 data class DoubleCatalogResponse(
-    @Json(name = "version") val version: Int = 1,
+    @Json(name = "version") val version: Int? = null,
     @Json(name = "updatedAt") val updatedAt: String? = null,
     @Json(name = "total") val total: Int? = null,
-    @Json(name = "items") val items: List<DoubleWallpaperDto> = emptyList(),
-    @Json(name = "wallpapers") val wallpapers: List<DoubleWallpaperDto> = emptyList(),
-)
+    @Json(name = "items") val items: List<DoubleWallpaperDto>? = null,
+    @Json(name = "wallpapers") val wallpapers: List<DoubleWallpaperDto>? = null,
+) {
+    val resolvedVersion: Int
+        get() = version ?: 1
+
+    val resolvedItems: List<DoubleWallpaperDto>
+        get() = items.orEmpty().ifEmpty { wallpapers.orEmpty() }
+}
 
 @JsonClass(generateAdapter = true)
 data class DoubleWallpaperDto(

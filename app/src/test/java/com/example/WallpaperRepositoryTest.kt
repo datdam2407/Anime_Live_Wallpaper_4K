@@ -56,8 +56,16 @@ class WallpaperRepositoryTest {
         override suspend fun insertFavorite(entity: FavoriteWallpaperEntity) {
             favorites.value = favorites.value.filterNot { it.id == entity.id } + entity
         }
+        override suspend fun insertFavorites(entities: List<FavoriteWallpaperEntity>) {
+            val newIds = entities.map { it.id }.toSet()
+            favorites.value = favorites.value.filterNot { it.id in newIds } + entities
+        }
         override suspend fun deleteFavoriteById(id: String) {
             favorites.value = favorites.value.filterNot { it.id == id }
+        }
+        override suspend fun deleteFavoritesByIds(ids: List<String>) {
+            val idSet = ids.toSet()
+            favorites.value = favorites.value.filterNot { it.id in idSet }
         }
         override fun observeCachedWallpapers(cacheKey: String): Flow<List<CachedWallpaperEntity>> =
             cacheFlow.map { map -> map[cacheKey].orEmpty() }
@@ -2851,13 +2859,16 @@ class WallpaperRepositoryTest {
         assertTrue(palette.qsActiveTile != palette.qsInactiveTile)
         assertTrue(palette.qsBackground != palette.qsActiveTile)
 
-        val sections = com.example.ui.screens.OFFICIAL_PRIVACY_POLICY_SECTIONS
+        val sections = com.example.ui.screens.buildOfficialPrivacyPolicySections("damtiendat24072000@gmail.com")
         assertEquals(13, sections.size)
         assertEquals((1..13).toList(), sections.map { it.number })
         assertEquals(4, sections[1].subsections.size)
         assertTrue(sections[1].subsections[3].body.contains("SET_WALLPAPER"))
         assertTrue(sections[3].paragraphs.joinToString("\n").contains("AdMob"))
-        assertTrue(sections[3].paragraphs.joinToString("\n").contains("Firebase"))
+        assertTrue(sections[3].paragraphs.joinToString("\n").contains("UMP"))
+        val fullPolicyText = sections.flatMap { it.paragraphs + it.subsections.map { sub -> sub.body } }.joinToString("\n")
+        assertFalse(fullPolicyText.contains("Firebase"))
+        assertFalse(fullPolicyText.contains("Crashlytics"))
         assertTrue(sections[0].paragraphs.joinToString("\n").contains("damtiendat24072000@gmail.com"))
         assertTrue(sections[11].paragraphs.joinToString("\n").contains("damtiendat24072000@gmail.com"))
         assertEquals("https://codewjollyd.netlify.app/privacy", com.example.ui.screens.PRIVACY_POLICY_WEB_URL)

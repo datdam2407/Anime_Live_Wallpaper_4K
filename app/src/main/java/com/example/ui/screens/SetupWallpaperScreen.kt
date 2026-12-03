@@ -36,32 +36,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.BrightnessHigh
-import androidx.compose.material.icons.rounded.BrightnessLow
-import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Email
-import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Map
-import androidx.compose.material.icons.rounded.Message
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Photo
-import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.ShoppingBag
-import androidx.compose.material.icons.rounded.Smartphone
-import androidx.compose.material.icons.rounded.StayCurrentPortrait
-import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -124,6 +106,7 @@ import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkWhite
+import com.example.ui.theme.KuroIcons
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianVoid
@@ -360,7 +343,7 @@ fun SetupWallpaperScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.BrightnessLow,
+                            imageVector = KuroIcons.BrightnessLow,
                             contentDescription = null,
                             tint = InkMuted,
                             modifier = Modifier.size(20.dp),
@@ -382,7 +365,7 @@ fun SetupWallpaperScreen(
                                 .testTag("setup_brightness_slider"),
                         )
                         Icon(
-                            imageVector = Icons.Rounded.BrightnessHigh,
+                            imageVector = KuroIcons.BrightnessHigh,
                             contentDescription = null,
                             tint = PremiumGoldLight,
                             modifier = Modifier.size(20.dp),
@@ -430,7 +413,6 @@ fun SetupWallpaperScreen(
                                 FilterThumbnailTile(
                                     wallpaper = wallpaper,
                                     filter = filter,
-                                    brightness = brightness,
                                     isSelected = filter == selectedFilter,
                                     onClick = { selectedFilterName = filter.name },
                                     modifier = Modifier.width(74.dp),
@@ -515,7 +497,7 @@ fun SetupWallpaperScreen(
                                 )
                                 SetupTargetSegmentButton(
                                     label = stringResource(id = R.string.setup_wallpaper_both_screen),
-                                    icon = Icons.Rounded.Smartphone,
+                                    icon = KuroIcons.Smartphone,
                                     enabled = !isProcessing,
                                     accent = true,
                                     onClick = {
@@ -575,7 +557,7 @@ fun SetupWallpaperScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Download,
+                                        imageVector = KuroIcons.Download,
                                         contentDescription = null,
                                         tint = CrimsonBlade,
                                         modifier = Modifier.size(20.dp),
@@ -637,7 +619,7 @@ fun SetupWallpaperScreen(
                     )
 
                     DownloadOptionRow(
-                        icon = Icons.Rounded.StayCurrentPortrait,
+                        icon = KuroIcons.StayCurrentPortrait,
                         iconTint = CyberCyan,
                         title = stringResource(id = R.string.setup_wallpaper_portrait),
                         subtitle = "$portraitQualityLabel, ${portraitWidth}x${portraitHeight}px",
@@ -655,7 +637,7 @@ fun SetupWallpaperScreen(
                     )
 
                     DownloadOptionRow(
-                        icon = Icons.Rounded.Image,
+                        icon = KuroIcons.Image,
                         iconTint = PremiumGoldLight,
                         title = stringResource(id = R.string.setup_wallpaper_original),
                         subtitle = originalSubtitle,
@@ -745,6 +727,7 @@ private fun PhonePreviewFrame(
             .size(540, 1080)
             .precision(Precision.INEXACT)
             .scale(Scale.FILL)
+            .allowHardware(false)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .crossfade(false)
@@ -889,7 +872,7 @@ private fun LockscreenOverlayContent() {
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.PhotoCamera,
+                    imageVector = KuroIcons.PhotoCamera,
                     contentDescription = null,
                     tint = InkWhite,
                     modifier = Modifier.size(12.dp),
@@ -929,22 +912,20 @@ private data class MockAppIcon(
 
 @Composable
 private fun HomescreenOverlayContent() {
-    val mockApps = remember {
-        listOf(
-            MockAppIcon(Icons.Rounded.Photo, Color(0xFF3A7BD5)),
-            MockAppIcon(Icons.Rounded.MusicNote, Color(0xFFE53935)),
-            MockAppIcon(Icons.Rounded.CameraAlt, Color(0xFF455A64)),
-            MockAppIcon(Icons.Rounded.Settings, Color(0xFF546E7A)),
-            MockAppIcon(Icons.Rounded.Explore, Color(0xFF00ACC1)),
-            MockAppIcon(Icons.Rounded.WbSunny, Color(0xFFFFB300)),
-            MockAppIcon(Icons.Rounded.CalendarMonth, Color(0xFF1E88E5)),
-            MockAppIcon(Icons.Rounded.Email, Color(0xFFD81B60)),
-            MockAppIcon(Icons.Rounded.Message, Color(0xFF43A047)),
-            MockAppIcon(Icons.Rounded.Map, Color(0xFF00897B)),
-            MockAppIcon(Icons.Rounded.ShoppingBag, Color(0xFF8E24AA)),
-            MockAppIcon(Icons.Rounded.Call, Color(0xFF2E7D32)),
-        )
-    }
+    val mockApps = listOf(
+        MockAppIcon(KuroIcons.Photo, Color(0xFF3A7BD5)),
+        MockAppIcon(KuroIcons.MusicNote, Color(0xFFE53935)),
+        MockAppIcon(KuroIcons.CameraAlt, Color(0xFF455A64)),
+        MockAppIcon(Icons.Rounded.Settings, Color(0xFF546E7A)),
+        MockAppIcon(KuroIcons.Explore, Color(0xFF00ACC1)),
+        MockAppIcon(KuroIcons.WbSunny, Color(0xFFFFB300)),
+        MockAppIcon(KuroIcons.CalendarMonth, Color(0xFF1E88E5)),
+        MockAppIcon(Icons.Rounded.Email, Color(0xFFD81B60)),
+        MockAppIcon(KuroIcons.Message, Color(0xFF43A047)),
+        MockAppIcon(KuroIcons.Map, Color(0xFF00897B)),
+        MockAppIcon(KuroIcons.ShoppingBag, Color(0xFF8E24AA)),
+        MockAppIcon(Icons.Rounded.Call, Color(0xFF2E7D32)),
+    )
 
     Column(
         modifier = Modifier
@@ -1013,7 +994,7 @@ private fun HomescreenOverlayContent() {
                 modifier = Modifier.size(11.dp),
             )
             Icon(
-                imageVector = Icons.Rounded.Mic,
+                imageVector = KuroIcons.Mic,
                 contentDescription = null,
                 tint = InkWhite.copy(alpha = 0.9f),
                 modifier = Modifier.size(11.dp),
@@ -1036,7 +1017,6 @@ private fun HomescreenOverlayContent() {
 private fun FilterThumbnailTile(
     wallpaper: AppWallpaper,
     filter: WallpaperColorFilter,
-    brightness: Float,
     isSelected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1045,8 +1025,8 @@ private fun FilterThumbnailTile(
     val thumbUrl = remember(wallpaper.id, wallpaper.thumbnailUrl, wallpaper.imageUrl) {
         wallpaper.thumbnailUrl.ifBlank { wallpaper.imageUrl }
     }
-    val tileColorFilter = remember(filter, brightness) {
-        ColorFilter.colorMatrix(ColorMatrix(buildWallpaperColorMatrix(filter, brightness)))
+    val tileColorFilter = remember(filter) {
+        ColorFilter.colorMatrix(ColorMatrix(buildWallpaperColorMatrix(filter, 1.0f)))
     }
     val request = remember(thumbUrl) {
         ImageRequest.Builder(context)
@@ -1054,6 +1034,7 @@ private fun FilterThumbnailTile(
             .size(180, 180)
             .precision(Precision.INEXACT)
             .scale(Scale.FILL)
+            .allowHardware(false)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .crossfade(false)
@@ -1221,7 +1202,7 @@ private fun DownloadOptionRow(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.PlayCircleOutline,
+                            imageVector = KuroIcons.PlayCircleOutline,
                             contentDescription = null,
                             tint = PremiumGoldLight,
                             modifier = Modifier.size(14.dp),

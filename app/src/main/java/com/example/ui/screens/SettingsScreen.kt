@@ -21,14 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
-import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Policy
-import androidx.compose.material.icons.rounded.PrivacyTip
-import androidx.compose.material.icons.rounded.SupportAgent
-import androidx.compose.material.icons.rounded.Wallpaper
-import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,6 +60,7 @@ import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkWhite
+import com.example.ui.theme.KuroIcons
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianSurfaceHighest
@@ -213,7 +207,7 @@ fun SettingsScreen(
             // 2. Data usage group: Wi-Fi only downloads Switch
             SettingsSwitchGroupCard(
                 sectionTitle = stringResource(id = R.string.settings_data_usage_section),
-                icon = Icons.Rounded.Wifi,
+                icon = KuroIcons.Wifi,
                 iconTint = CyberCyan,
                 title = stringResource(id = R.string.settings_wifi_only_title),
                 subtitle = stringResource(id = R.string.settings_wifi_only_subtitle),
@@ -225,7 +219,7 @@ fun SettingsScreen(
             // 3. Setting wallpaper group: KURO Direct Installer Switch
             SettingsSwitchGroupCard(
                 sectionTitle = stringResource(id = R.string.settings_setting_wallpaper_section),
-                icon = Icons.Rounded.Wallpaper,
+                icon = KuroIcons.Wallpaper,
                 iconTint = CrimsonBlade,
                 title = stringResource(id = R.string.settings_direct_installer_title),
                 subtitle = stringResource(id = R.string.settings_direct_installer_subtitle),
@@ -244,7 +238,7 @@ fun SettingsScreen(
                 Column(modifier = Modifier.padding(18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Rounded.SupportAgent,
+                            imageVector = KuroIcons.SupportAgent,
                             contentDescription = null,
                             tint = CyberCyan,
                         )
@@ -274,7 +268,7 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.CleaningServices,
+                                imageVector = KuroIcons.CleaningServices,
                                 contentDescription = null,
                                 tint = CyberCyan,
                                 modifier = Modifier.size(22.dp),
@@ -318,7 +312,7 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.AddPhotoAlternate,
+                                imageVector = KuroIcons.AddPhotoAlternate,
                                 contentDescription = null,
                                 tint = CrimsonBlade,
                                 modifier = Modifier.size(22.dp),
@@ -377,7 +371,7 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Policy,
+                                imageVector = KuroIcons.Policy,
                                 contentDescription = null,
                                 tint = CyberCyan,
                                 modifier = Modifier.size(22.dp),
@@ -421,7 +415,7 @@ fun SettingsScreen(
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.PrivacyTip,
+                                    imageVector = KuroIcons.PrivacyTip,
                                     contentDescription = null,
                                     tint = ElectricViolet,
                                     modifier = Modifier.size(22.dp),
@@ -574,7 +568,7 @@ private fun RequestWallpapersDialog(
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = Icons.Rounded.AddPhotoAlternate,
+                    imageVector = KuroIcons.AddPhotoAlternate,
                     contentDescription = null,
                     tint = CrimsonBlade,
                 )

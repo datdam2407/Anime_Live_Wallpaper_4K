@@ -52,6 +52,8 @@ class InterstitialAdManager(
     private val wallClockMillis: () -> Long = { System.currentTimeMillis() },
     private val fullScreenAdGate: FullScreenAdGate? = null,
     private val sharedPrefsProvider: (() -> SharedPreferences?)? = null,
+    private val canRequestAds: () -> Boolean = { true },
+    private val customAdLoader: ((String, (InterstitialAd) -> Unit, (LoadAdError?) -> Unit) -> Unit)? = null,
 ) {
     companion object {
         private const val TAG = "InterstitialAdManager"
@@ -243,11 +245,26 @@ class InterstitialAdManager(
     }
 
     /**
+     * Clears any cached InterstitialAd and resets load state (e.g., on UMP consent revocation).
+     */
+    fun clearCachedAds() {
+        interstitialAd?.fullScreenContentCallback = null
+        interstitialAd = null
+        interstitialLoadedAtMs = 0L
+        isLoading = false
+    }
+
+    /**
      * Pre-loads an interstitial ad in the background ONLY if:
+     * - UMP consent currently allows ad requests,
      * - No fresh ad is already loaded or currently loading, AND
      * - Neither Session Cap (4) nor Daily Cap (10) has been reached (Show Rate protection).
      */
     fun preload(context: Context? = appContext) {
+        if (!canRequestAds()) {
+            logD("Skipping interstitial preload: UMP consent does not allow ad requests")
+            return
+        }
         val nowMs = clockMillis()
         val nowEpochMs = wallClockMillis()
         discardExpiredAdIfNeeded(nowMs)
@@ -256,6 +273,29 @@ class InterstitialAdManager(
             return
         }
         if (interstitialAd != null || isLoading) return
+        val loader = customAdLoader
+        if (loader != null) {
+            isLoading = true
+            loader(
+                adUnitId,
+                { ad ->
+                    isLoading = false
+                    if (!canRequestAds()) {
+                        interstitialAd = null
+                        interstitialLoadedAtMs = 0L
+                    } else {
+                        interstitialAd = ad
+                        interstitialLoadedAtMs = clockMillis()
+                    }
+                },
+                { _ ->
+                    isLoading = false
+                    interstitialAd = null
+                    interstitialLoadedAtMs = 0L
+                },
+            )
+            return
+        }
         val safeContext = context?.applicationContext ?: return
         isLoading = true
 
@@ -269,6 +309,11 @@ class InterstitialAdManager(
                 object : InterstitialAdLoadCallback() {
                     override fun onAdLoaded(ad: InterstitialAd) {
                         isLoading = false
+                        if (!canRequestAds()) {
+                            interstitialAd = null
+                            interstitialLoadedAtMs = 0L
+                            return
+                        }
                         interstitialAd = ad
                         interstitialLoadedAtMs = clockMillis()
                         logD("Interstitial preloaded and ready")
@@ -301,6 +346,7 @@ class InterstitialAdManager(
         nowEpochMs: Long = wallClockMillis(),
         isPostApply: Boolean = true,
     ): Boolean {
+        if (!canRequestAds()) return false
         ensurePrefsLoaded()
 
         // Layer 1a: First-Install Grace Period (120s from first app open)
@@ -446,6 +492,11 @@ class InterstitialAdManager(
         isPostApply: Boolean = true,
         onComplete: () -> Unit = {},
     ): Boolean {
+        if (!canRequestAds()) {
+            logD("Blocked '$triggerName': UMP consent does not allow ad requests")
+            onComplete()
+            return false
+        }
         val nowMs = clockMillis()
         val nowEpochMs = wallClockMillis()
         discardExpiredAdIfNeeded(nowMs)
@@ -536,4 +587,15 @@ class InterstitialAdManager(
     internal fun setLoadedTimestampForTest(loadedAtMs: Long) {
         interstitialLoadedAtMs = loadedAtMs
     }
+
+    internal val loadedTimestampForTest: Long
+        get() = interstitialLoadedAtMs
+
+    internal fun setCachedAdForTest(ad: InterstitialAd?, loadedAtMs: Long = clockMillis()) {
+        interstitialAd = ad
+        interstitialLoadedAtMs = if (ad != null) loadedAtMs else 0L
+    }
+
+    internal val hasCachedAdForTest: Boolean
+        get() = interstitialAd != null
 }

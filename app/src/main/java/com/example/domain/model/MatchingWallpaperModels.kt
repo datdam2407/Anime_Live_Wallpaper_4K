@@ -228,12 +228,18 @@ data class MatchingWallpaperItem(
 
 @JsonClass(generateAdapter = true)
 data class MatchingCatalogResponse(
-    @Json(name = "version") val version: Int = 1,
+    @Json(name = "version") val version: Int? = null,
     @Json(name = "updatedAt") val updatedAt: String? = null,
     @Json(name = "total") val total: Int? = null,
     @Json(name = "filterTags") val filterTags: List<String>? = null,
-    @Json(name = "wallpapers") val wallpapers: List<MatchingWallpaperDto> = emptyList(),
-)
+    @Json(name = "wallpapers") val wallpapers: List<MatchingWallpaperDto>? = null,
+) {
+    val resolvedVersion: Int
+        get() = version ?: 1
+
+    val resolvedWallpapers: List<MatchingWallpaperDto>
+        get() = wallpapers.orEmpty()
+}
 
 @JsonClass(generateAdapter = true)
 data class MatchingImageDto(

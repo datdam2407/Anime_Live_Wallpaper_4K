@@ -42,15 +42,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Fullscreen
-import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -83,6 +78,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -135,6 +131,7 @@ import com.example.data.remote.NetworkModule
 import com.example.domain.model.AppWallpaper
 import com.example.domain.model.WallpaperScaleMode
 import com.example.domain.model.WallpaperTarget
+import com.example.service.VideoCompatibilityInspector
 import com.example.ui.components.PremiumGoldBorderBrush
 import com.example.ui.theme.CrimsonBlade
 import com.example.ui.theme.CyberCyan
@@ -142,6 +139,7 @@ import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkWhite
+import com.example.ui.theme.KuroIcons
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianVoid
@@ -368,49 +366,26 @@ fun DetailPreviewScreen(
             )
             .testTag("detail_preview_screen"),
     ) {
-        if (isFullScreen && currentWallpaper != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {
-                        isFullScreen = false
+        val fullScreenActive = isFullScreen && currentWallpaper != null
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (!fullScreenActive) {
+                        Modifier
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .displayCutoutPadding()
+                    } else {
+                        Modifier
                     },
-            ) {
-                WallpaperMediaContent(
-                    item = currentWallpaper,
-                    isActive = !isProcessing,
-                    muted = muteLiveAudio,
-                    sharedExoPlayer = sharedExoPlayer,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                IconButton(
-                    onClick = { isFullScreen = false },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .displayCutoutPadding()
-                        .padding(16.dp)
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.52f)),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.FullscreenExit,
-                        contentDescription = "Exit fullscreen preview",
-                        tint = InkWhite,
-                    )
-                }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .displayCutoutPadding(),
+                ),
+        ) {
+            AnimatedVisibility(
+                visible = !fullScreenActive,
+                enter = fadeIn(),
+                exit = fadeOut(),
             ) {
                 Row(
                     modifier = Modifier
@@ -540,7 +515,7 @@ fun DetailPreviewScreen(
                                 .testTag("detail_fullscreen_button"),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Fullscreen,
+                                imageVector = KuroIcons.Fullscreen,
                                 contentDescription = "Full screen preview",
                                 tint = InkWhite,
                             )
@@ -549,36 +524,41 @@ fun DetailPreviewScreen(
                         Spacer(modifier = Modifier.size(48.dp))
                     }
                 }
+            }
 
 
-                HorizontalPager(
-                    state = pagerState,
-                    key = { page ->
-                        when (val entry = pagerEntries.getOrNull(page)) {
-                            is DetailPagerEntry.WallpaperPage -> entry.wallpaper.id
-                            is DetailPagerEntry.NativeAdPage -> entry.slotKey
-                            null -> "detail_fallback_$page"
-                        }
-                    },
-                    contentPadding = PaddingValues(horizontal = 42.dp),
-                    pageSpacing = 24.dp,
-                    beyondViewportPageCount = 1,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .heightIn(min = 240.dp)
-                        .testTag("detail_carousel_pager"),
-                ) { page ->
-                    val entry = pagerEntries.getOrNull(page) ?: return@HorizontalPager
-                    val isCurrentPage by remember(pagerState, page) {
-                        derivedStateOf { pagerState.currentPage == page }
+            HorizontalPager(
+                state = pagerState,
+                key = { page ->
+                    when (val entry = pagerEntries.getOrNull(page)) {
+                        is DetailPagerEntry.WallpaperPage -> entry.wallpaper.id
+                        is DetailPagerEntry.NativeAdPage -> entry.slotKey
+                        null -> "detail_fallback_$page"
                     }
-                    val isSettledPage by remember(pagerState, page) {
-                        derivedStateOf { pagerState.settledPage == page }
-                    }
+                },
+                userScrollEnabled = !fullScreenActive,
+                contentPadding = if (fullScreenActive) PaddingValues(0.dp) else PaddingValues(horizontal = 42.dp),
+                pageSpacing = if (fullScreenActive) 0.dp else 24.dp,
+                beyondViewportPageCount = 1,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .heightIn(min = 240.dp)
+                    .testTag("detail_carousel_pager"),
+            ) { page ->
+                val entry = pagerEntries.getOrNull(page) ?: return@HorizontalPager
+                val isCurrentPage by remember(pagerState, page) {
+                    derivedStateOf { pagerState.currentPage == page }
+                }
+                val isSettledPage by remember(pagerState, page) {
+                    derivedStateOf { pagerState.settledPage == page }
+                }
 
 
-                    val cardTransformModifier = Modifier
+                val cardTransformModifier = if (fullScreenActive) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier
                         .fillMaxSize()
                         .padding(vertical = 6.dp)
                         .graphicsLayer {
@@ -590,182 +570,219 @@ fun DetailPreviewScreen(
                             scaleY = cardScale
                             alpha = lerp(1f, 0.68f, pageOffset)
                         }
+                }
 
 
-                    when (entry) {
-                        is DetailPagerEntry.WallpaperPage -> {
-                            val item = entry.wallpaper
-                            val itemIsFavorite by remember(item.id, favoriteIdsState) {
-                                derivedStateOf { item.id in favoriteIdsState.value }
-                            }
-                            CarouselWallpaperCard(
-                                item = item,
-                                isActive = isCurrentPage,
-                                isVideoActive = isSettledPage,
-                                isFavorite = itemIsFavorite,
-                                isProcessing = isProcessing,
-                                muted = muteLiveAudio,
-                                sharedExoPlayer = sharedExoPlayer,
-                                onCardClick = {
-                                    if (isCurrentPage) {
-                                        isFullScreen = true
-                                    } else {
-                                        coroutineScope.launch {
-                                            if (pagerState.pageCount > 0) {
-                                                pagerState.animateScrollToPage(page.coerceIn(0, pagerState.pageCount - 1))
-                                            }
+                when (entry) {
+                    is DetailPagerEntry.WallpaperPage -> {
+                        val item = entry.wallpaper
+                        val itemIsFavorite by remember(item.id, favoriteIdsState) {
+                            derivedStateOf { item.id in favoriteIdsState.value }
+                        }
+                        CarouselWallpaperCard(
+                            item = item,
+                            isActive = isCurrentPage,
+                            isVideoActive = isSettledPage,
+                            isFullScreen = fullScreenActive,
+                            isFavorite = itemIsFavorite,
+                            isProcessing = isProcessing,
+                            muted = muteLiveAudio,
+                            sharedExoPlayer = sharedExoPlayer,
+                            onCardClick = {
+                                if (fullScreenActive) {
+                                    isFullScreen = false
+                                } else if (isCurrentPage) {
+                                    isFullScreen = true
+                                } else {
+                                    coroutineScope.launch {
+                                        if (pagerState.pageCount > 0) {
+                                            pagerState.animateScrollToPage(page.coerceIn(0, pagerState.pageCount - 1))
                                         }
                                     }
-                                },
-                                onSetWallpaperClick = {
-                                    if (isCurrentPage) {
-                                        triggerSetWallpaper(item)
-                                    }
-                                },
-                                onToggleFavoriteClick = {
-                                    onToggleFavorite(item)
-                                },
-                                modifier = cardTransformModifier,
-                            )
-                        }
-
-
-                        is DetailPagerEntry.NativeAdPage -> {
-                            Box(modifier = cardTransformModifier) {
-                                NativeAdCard(
-                                    style = NativeAdStyle.FULL_PAGER,
-                                    slotKey = entry.slotKey,
-                                    requestEnabled = isCurrentPage,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                                if (!isSettledPage) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .pointerInput(page) {
-                                                awaitPointerEventScope {
-                                                    while (true) {
-                                                        val event = awaitPointerEvent()
-                                                        event.changes.forEach { it.consume() }
-                                                    }
-                                                }
-                                            },
-                                    )
                                 }
+                            },
+                            onSetWallpaperClick = {
+                                if (isCurrentPage) {
+                                    triggerSetWallpaper(item)
+                                }
+                            },
+                            onToggleFavoriteClick = {
+                                onToggleFavorite(item)
+                            },
+                            modifier = cardTransformModifier,
+                        )
+                    }
+
+
+                    is DetailPagerEntry.NativeAdPage -> {
+                        Box(modifier = cardTransformModifier) {
+                            NativeAdCard(
+                                style = NativeAdStyle.FULL_PAGER,
+                                slotKey = entry.slotKey,
+                                requestEnabled = isCurrentPage,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            if (!isSettledPage) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(page) {
+                                            awaitPointerEventScope {
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    event.changes.forEach { it.consume() }
+                                                }
+                                            }
+                                        },
+                                )
                             }
                         }
                     }
                 }
+            }
 
 
-                val hideDock by remember(pagerState, pagerEntries) {
-                    derivedStateOf {
-                        val pageIdx = pagerState.currentPage
-                        val entryAtPage = pagerEntries.getOrNull(pageIdx)
-                        entryAtPage !is DetailPagerEntry.WallpaperPage ||
-                            (pagerState.isScrollInProgress && (
-                                pagerEntries.getOrNull(pageIdx - 1) is DetailPagerEntry.NativeAdPage ||
-                                    pagerEntries.getOrNull(pageIdx + 1) is DetailPagerEntry.NativeAdPage
-                                ))
-                    }
-                }
-
-                if (currentWallpaper != null) {
-                    val showExploreMore = !fallbackCategory.isNullOrBlank() &&
-                        onExploreCategory != null &&
-                        (safeWallpapers.size <= 3 || currentWallpaperPage?.wallpaperIndex == safeWallpapers.lastIndex)
-
-                    if (showExploreMore) {
-                        Button(
-                            onClick = { onExploreCategory.invoke(fallbackCategory) },
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = CrimsonBlade.copy(alpha = 0.22f),
-                                contentColor = InkWhite,
-                            ),
-                            border = BorderStroke(1.dp, CrimsonBlade.copy(alpha = 0.65f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 4.dp)
-                                .heightIn(min = 48.dp)
-                                .testTag("detail_explore_more_category"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = CrimsonBlade,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(id = R.string.detail_more_in_category, fallbackCategory),
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+            AnimatedVisibility(
+                visible = !fullScreenActive,
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    val hideDock by remember(pagerState, pagerEntries) {
+                        derivedStateOf {
+                            val pageIdx = pagerState.currentPage
+                            val entryAtPage = pagerEntries.getOrNull(pageIdx)
+                            entryAtPage !is DetailPagerEntry.WallpaperPage ||
+                                (pagerState.isScrollInProgress && (
+                                    pagerEntries.getOrNull(pageIdx - 1) is DetailPagerEntry.NativeAdPage ||
+                                        pagerEntries.getOrNull(pageIdx + 1) is DetailPagerEntry.NativeAdPage
+                                    ))
                         }
                     }
-                }
 
-                // Keep DETAIL_BOTTOM dock space permanently reserved with fixed height and >=40.dp top safe margin
-                // so the pager/Apply button never shift vertically under the user's finger during swipes.
-                // When hideDock == true (e.g. on/swiping adjacent to a FULL_PAGER ad page), completely unmount
-                // NativeAdCard(DETAIL_BOTTOM) so two NativeAds are never active on screen simultaneously.
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .padding(top = 40.dp, bottom = if (currentWallpaper?.isLive == true) 6.dp else 10.dp)
-                        .heightIn(min = 172.dp)
-                        .testTag("detail_bottom_dock"),
-                ) {
-                    if (hideDock) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 172.dp),
-                        )
-                    } else {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            HorizontalDivider(
-                                thickness = 1.dp,
-                                color = HairlineBorder.copy(alpha = 0.6f),
-                                modifier = Modifier.padding(bottom = 10.dp),
-                            )
-                            NativeAdCard(
-                                style = NativeAdStyle.DETAIL_BOTTOM,
-                                slotKey = "detail_bottom_dock",
-                                requestEnabled = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                    if (currentWallpaper != null) {
+                        val showExploreMore = !fallbackCategory.isNullOrBlank() &&
+                            onExploreCategory != null &&
+                            (safeWallpapers.size <= 3 || currentWallpaperPage?.wallpaperIndex == safeWallpapers.lastIndex)
+
+                        if (showExploreMore) {
+                            Button(
+                                onClick = { onExploreCategory.invoke(fallbackCategory) },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = CrimsonBlade.copy(alpha = 0.22f),
+                                    contentColor = InkWhite,
+                                ),
+                                border = BorderStroke(1.dp, CrimsonBlade.copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("detail_explore_more_category"),
+                            ) {
+                                Icon(
+                                    imageVector = KuroIcons.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = CrimsonBlade,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(id = R.string.detail_more_in_category, fallbackCategory),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
-                }
 
-                if (currentWallpaper?.isLive == true) {
-                    Row(
+                    // Keep DETAIL_BOTTOM dock space permanently reserved with fixed height and >=40.dp top safe margin
+                    // so the pager/Apply button never shift vertically under the user's finger during swipes.
+                    // When hideDock == true (e.g. on/swiping adjacent to a FULL_PAGER ad page), completely unmount
+                    // NativeAdCard(DETAIL_BOTTOM) so two NativeAds are never active on screen simultaneously.
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp)
-                            .padding(bottom = 10.dp)
-                            .testTag("live_wallpaper_install_note"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
+                            .padding(top = 40.dp, bottom = if (currentWallpaper?.isLive == true) 6.dp else 10.dp)
+                            .heightIn(min = 172.dp)
+                            .testTag("detail_bottom_dock"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Info,
-                            contentDescription = null,
-                            tint = CyberCyan.copy(alpha = 0.85f),
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(id = R.string.live_wallpaper_keep_installed_note),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = InkMuted,
-                        )
+                        if (hideDock) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 172.dp),
+                            )
+                        } else {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                HorizontalDivider(
+                                    thickness = 1.dp,
+                                    color = HairlineBorder.copy(alpha = 0.6f),
+                                    modifier = Modifier.padding(bottom = 10.dp),
+                                )
+                                NativeAdCard(
+                                    style = NativeAdStyle.DETAIL_BOTTOM,
+                                    slotKey = "detail_bottom_dock",
+                                    requestEnabled = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+
+                    if (currentWallpaper?.isLive == true) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .padding(bottom = 10.dp)
+                                .testTag("live_wallpaper_install_note"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = null,
+                                tint = CyberCyan.copy(alpha = 0.85f),
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(id = R.string.live_wallpaper_keep_installed_note),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InkMuted,
+                            )
+                        }
                     }
                 }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = fullScreenActive,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .displayCutoutPadding()
+                .padding(16.dp),
+        ) {
+            IconButton(
+                onClick = { isFullScreen = false },
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.52f))
+                    .testTag("detail_exit_fullscreen_button"),
+            ) {
+                Icon(
+                    imageVector = KuroIcons.FullscreenExit,
+                    contentDescription = "Exit fullscreen preview",
+                    tint = InkWhite,
+                )
             }
         }
 
@@ -1002,6 +1019,7 @@ private fun CarouselWallpaperCard(
     item: AppWallpaper,
     isActive: Boolean,
     isVideoActive: Boolean,
+    isFullScreen: Boolean,
     isFavorite: Boolean,
     isProcessing: Boolean,
     muted: Boolean,
@@ -1011,7 +1029,7 @@ private fun CarouselWallpaperCard(
     onToggleFavoriteClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val cardShape = RoundedCornerShape(24.dp)
+    val cardShape = if (isFullScreen) RectangleShape else RoundedCornerShape(24.dp)
     // Always keep Apply enabled on the active card (when not already processing) so users never
     // get locked out while a high-res preview streams in; BitmapCropper / LiveWallpaperDownloader
     // manages its own verified download + progress bar.
@@ -1020,14 +1038,26 @@ private fun CarouselWallpaperCard(
     Surface(
         shape = cardShape,
         color = ObsidianSurfaceElevated,
-        border = BorderStroke(
-            width = if (isActive) 1.5.dp else 1.dp,
-            color = if (isActive) InkWhite.copy(alpha = 0.24f) else HairlineBorder,
-        ),
-        shadowElevation = if (isActive) 14.dp else 4.dp,
+        border = if (isFullScreen) {
+            null
+        } else {
+            BorderStroke(
+                width = if (isActive) 1.5.dp else 1.dp,
+                color = if (isActive) InkWhite.copy(alpha = 0.24f) else HairlineBorder,
+            )
+        },
+        shadowElevation = when {
+            isFullScreen -> 0.dp
+            isActive -> 14.dp
+            else -> 4.dp
+        },
         modifier = modifier
             .clip(cardShape)
-            .clickable(onClick = onCardClick),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onCardClick,
+            ),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             WallpaperMediaContent(
@@ -1038,92 +1068,101 @@ private fun CarouselWallpaperCard(
                 modifier = Modifier.fillMaxSize(),
             )
 
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(110.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
-                        ),
-                    ),
-            )
-
-            IconButton(
-                onClick = onToggleFavoriteClick,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 14.dp, bottom = 68.dp)
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (isFavorite) {
-                            CrimsonBlade.copy(alpha = 0.26f)
-                        } else {
-                            Color.Black.copy(alpha = 0.48f)
-                        },
-                    )
-                    .testTag(if (isActive) "detail_favorite_button" else "detail_favorite_side_${item.id}"),
+            AnimatedVisibility(
+                visible = !isFullScreen,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize(),
             ) {
-                Icon(
-                    imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = if (isFavorite) "Remove favorite" else "Save favorite",
-                    tint = if (isFavorite) CrimsonBlade else InkWhite,
-                    modifier = Modifier.size(24.dp),
-                )
-            }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(110.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
+                                ),
+                            ),
+                    )
 
-            if (isActive) {
-                Button(
-                    onClick = onSetWallpaperClick,
-                    enabled = isApplyEnabled,
-                    shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
-                    border = when {
-                        !isApplyEnabled -> BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.45f))
-                        item.isLive -> BorderStroke(1.dp, PremiumGoldBorderBrush)
-                        else -> null
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (item.isLive) Color(0xE63D196E) else Color(0xCC2A2836),
-                        contentColor = InkWhite,
-                        disabledContainerColor = Color(0xD91E1E26),
-                        disabledContentColor = InkMuted.copy(alpha = 0.52f),
-                    ),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .testTag("set_wallpaper_button"),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
+                    IconButton(
+                        onClick = onToggleFavoriteClick,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 14.dp, bottom = 68.dp)
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isFavorite) {
+                                    CrimsonBlade.copy(alpha = 0.26f)
+                                } else {
+                                    Color.Black.copy(alpha = 0.48f)
+                                },
+                            )
+                            .testTag(if (isActive) "detail_favorite_button" else "detail_favorite_side_${item.id}"),
                     ) {
-                        if (item.isLive) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_premium_crown),
-                                contentDescription = null,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .size(width = 21.dp, height = 15.dp)
-                                    .alpha(if (isApplyEnabled) 1f else 0.38f),
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Wallpaper,
-                                contentDescription = null,
-                                tint = if (isApplyEnabled) InkWhite else InkMuted.copy(alpha = 0.52f),
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (item.isLive) "Apply Live Wallpaper" else "Apply Wallpaper",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (isApplyEnabled) InkWhite else InkMuted.copy(alpha = 0.52f),
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = if (isFavorite) "Remove favorite" else "Save favorite",
+                            tint = if (isFavorite) CrimsonBlade else InkWhite,
+                            modifier = Modifier.size(24.dp),
                         )
+                    }
+
+                    if (isActive) {
+                        Button(
+                            onClick = onSetWallpaperClick,
+                            enabled = isApplyEnabled,
+                            shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
+                            border = when {
+                                !isApplyEnabled -> BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.45f))
+                                item.isLive -> BorderStroke(1.dp, PremiumGoldBorderBrush)
+                                else -> null
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (item.isLive) Color(0xE63D196E) else Color(0xCC2A2836),
+                                contentColor = InkWhite,
+                                disabledContainerColor = Color(0xD91E1E26),
+                                disabledContentColor = InkMuted.copy(alpha = 0.52f),
+                            ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(54.dp)
+                                .testTag("set_wallpaper_button"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                if (item.isLive) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.ic_premium_crown),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .size(width = 21.dp, height = 15.dp)
+                                            .alpha(if (isApplyEnabled) 1f else 0.38f),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = KuroIcons.Wallpaper,
+                                        contentDescription = null,
+                                        tint = if (isApplyEnabled) InkWhite else InkMuted.copy(alpha = 0.52f),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (item.isLive) "Apply Live Wallpaper" else "Apply Wallpaper",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isApplyEnabled) InkWhite else InkMuted.copy(alpha = 0.52f),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1155,10 +1194,22 @@ private fun WallpaperMediaContent(
             null
         } else {
             withContext(Dispatchers.IO) {
-                val appContainer = (context.applicationContext as? com.example.KuroWallApplication)?.container
+                val appCtx = context.applicationContext
+                val appContainer = (appCtx as? com.example.KuroWallApplication)?.container
                 val downloader = appContainer?.liveWallpaperDownloader
-                val localFile = downloader?.getCompatLocalFile(item.id)?.takeIf { it.exists() && it.length() > 0L }
-                    ?: downloader?.getLocalFile(item.id)?.takeIf { it.exists() && it.length() > 0L }
+                val localFile = downloader?.getCompatLocalFile(item.id)?.takeIf {
+                    VideoCompatibilityInspector.isReliableLocalVideoFile(
+                        it,
+                        appCtx.cacheDir,
+                        appCtx.externalCacheDir,
+                    )
+                } ?: downloader?.getLocalFile(item.id)?.takeIf {
+                    VideoCompatibilityInspector.isReliableLocalVideoFile(
+                        it,
+                        appCtx.cacheDir,
+                        appCtx.externalCacheDir,
+                    )
+                }
                 localFile?.let { android.net.Uri.fromFile(it).toString() }
                     ?: item.effectivePreviewVideoUrl
             }
@@ -1294,6 +1345,13 @@ internal object DetailVideoPreviewCache {
 
     fun getIfReady(): SimpleCache? = simpleCache
 
+    suspend fun getOrInit(context: Context): SimpleCache? {
+        simpleCache?.let { return it }
+        return withContext(Dispatchers.IO) {
+            get(context)
+        }
+    }
+
     fun get(context: Context): SimpleCache? {
         simpleCache?.let { return it }
         return synchronized(this) {
@@ -1361,7 +1419,7 @@ private class SharedDetailExoPlayer(
         }
     }
 
-    private fun getOrCreatePlayer(): ExoPlayer {
+    private fun getOrCreatePlayer(cache: SimpleCache?): ExoPlayer {
         internalPlayer?.let { return it }
         val renderersFactory = DefaultRenderersFactory(appContext)
             .setEnableDecoderFallback(true)
@@ -1372,10 +1430,10 @@ private class SharedDetailExoPlayer(
             .setConnectTimeoutMs(20_000)
             .setReadTimeoutMs(30_000)
         val upstreamFactory = DefaultDataSource.Factory(appContext, httpDataSourceFactory)
-        val cache = DetailVideoPreviewCache.getIfReady()
-        val dataSourceFactory = if (cache != null) {
+        val resolvedCache = cache ?: DetailVideoPreviewCache.getIfReady()
+        val dataSourceFactory = if (resolvedCache != null) {
             CacheDataSource.Factory()
-                .setCache(cache)
+                .setCache(resolvedCache)
                 .setUpstreamDataSourceFactory(upstreamFactory)
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         } else {
@@ -1407,8 +1465,9 @@ private class SharedDetailExoPlayer(
         shouldPlayNow: Boolean,
         listener: Player.Listener,
         onReadyStateSnapshot: (Boolean) -> Unit,
+        cache: SimpleCache? = DetailVideoPreviewCache.getIfReady(),
     ) {
-        val player = getOrCreatePlayer()
+        val player = getOrCreatePlayer(cache)
         activeListener?.let { prev ->
             if (prev !== listener) {
                 player.removeListener(prev)
@@ -1751,6 +1810,10 @@ private fun LiveMp4FullScreenPlayer(
 }
 
 
+private class PlayerViewHolder(
+    var view: PlayerView? = null,
+)
+
 @OptIn(UnstableApi::class)
 @Composable
 private fun ActiveExoPlayerOverlay(
@@ -1763,13 +1826,14 @@ private fun ActiveExoPlayerOverlay(
     onFatalError: (PlaybackException) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val ownerToken = remember { Any() }
     val latestOnReadyChanged by rememberUpdatedState(onReadyChanged)
     val latestOnFirstFrameRendered by rememberUpdatedState(onFirstFrameRendered)
     val latestOnFatalError by rememberUpdatedState(onFatalError)
     val latestMuted by rememberUpdatedState(muted)
     val latestIsHostResumed by rememberUpdatedState(isHostResumed)
-    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+    val playerViewHolder = remember { PlayerViewHolder() }
 
     val listener = remember(ownerToken, videoUrl) {
         object : Player.Listener {
@@ -1807,16 +1871,17 @@ private fun ActiveExoPlayerOverlay(
                 // Unmounted due to ON_STOP (picker / ad browser) -> release hardware MediaCodec immediately
                 sharedExoPlayer.releaseForStop(ownerToken = ownerToken)
             } else {
-                sharedExoPlayer.deactivate(ownerToken = ownerToken, playerView = playerViewRef)
+                sharedExoPlayer.deactivate(ownerToken = ownerToken, playerView = playerViewHolder.view)
             }
         }
     }
 
     LaunchedEffect(sharedExoPlayer, ownerToken, isHostResumed, videoUrl) {
         if (isHostResumed) {
+            val previewCache = DetailVideoPreviewCache.getOrInit(context)
             sharedExoPlayer.activate(
                 ownerToken = ownerToken,
-                playerView = playerViewRef,
+                playerView = playerViewHolder.view,
                 videoUrl = videoUrl,
                 muted = latestMuted,
                 shouldPlayNow = true,
@@ -1827,6 +1892,7 @@ private fun ActiveExoPlayerOverlay(
                         latestOnFirstFrameRendered()
                     }
                 },
+                cache = previewCache,
             )
         } else {
             sharedExoPlayer.pauseForLifecycle(ownerToken = ownerToken)
@@ -1845,18 +1911,18 @@ private fun ActiveExoPlayerOverlay(
                 useController = false
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                playerViewRef = this
+                playerViewHolder.view = this
                 sharedExoPlayer.bindView(ownerToken = ownerToken, playerView = this)
             }
         },
         update = { view ->
-            playerViewRef = view
+            playerViewHolder.view = view
             sharedExoPlayer.bindView(ownerToken = ownerToken, playerView = view)
         },
         onRelease = { view ->
             view.player = null
-            if (playerViewRef === view) {
-                playerViewRef = null
+            if (playerViewHolder.view === view) {
+                playerViewHolder.view = null
             }
         },
         modifier = modifier,
@@ -1931,7 +1997,7 @@ private fun WallpaperTargetDialog(
                     onClick = { onSelectTarget(WallpaperTarget.LOCK, selectedScaleMode) },
                 )
                 TargetOptionRow(
-                    icon = Icons.Rounded.PhoneAndroid,
+                    icon = KuroIcons.PhoneAndroid,
                     label = WallpaperTarget.BOTH.label,
                     onClick = { onSelectTarget(WallpaperTarget.BOTH, selectedScaleMode) },
                 )

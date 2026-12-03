@@ -797,34 +797,45 @@ class StaticCatalogRepository(
 
         val fullLower = cleaned.lowercase()
         val fullKey = cleaned.toSearchKey()
+        val tokenCriteria = tokens.map { token ->
+            token.lowercase() to token.toSearchKey()
+        }
 
         val scored = ArrayList<Pair<AppWallpaper, Int>>()
         for (wp in basePool) {
+            val precomputed = wp.precomputedSearchKey
+            val seriesKey = wp.normalizedSeries
             val titleLower = wp.title.lowercase()
-            val titleKey = wp.title.toSearchKey()
             val seriesLower = wp.animeSeries.lowercase()
-            val seriesKey = wp.normalizedSeries.ifEmpty { wp.animeSeries.toSearchKey() }
-            val tagsLower = wp.tags.map { it.trim().removePrefix("#").lowercase() }
-            val tagsKeys = tagsLower.map { it.toSearchKey() }
 
-            val matchesAll = tokens.all { token ->
-                val tokenLower = token.lowercase()
-                val tokenKey = token.toSearchKey()
-                titleLower.contains(tokenLower) ||
+            val matchesAll = tokenCriteria.all { (tokenLower, tokenKey) ->
+                precomputed.contains(tokenLower) ||
+                    titleLower.contains(tokenLower) ||
                     seriesLower.contains(tokenLower) ||
-                    (tokenKey.isNotEmpty() && (titleKey.contains(tokenKey) || seriesKey.contains(tokenKey))) ||
-                    tagsLower.any { it.contains(tokenLower) } ||
-                    (tokenKey.isNotEmpty() && tagsKeys.any { it.contains(tokenKey) }) ||
-                    wp.precomputedSearchKey.contains(tokenLower)
+                    (tokenKey.isNotEmpty() && (
+                        seriesKey.contains(tokenKey) ||
+                            precomputed.contains(tokenKey) ||
+                            containsAlnumNormalized(titleLower, tokenKey)
+                        )) ||
+                    wp.tags.any { tag ->
+                        val cleanTag = tag.trim().removePrefix("#")
+                        cleanTag.contains(tokenLower, ignoreCase = true) ||
+                            (tokenKey.isNotEmpty() && containsAlnumNormalized(cleanTag, tokenKey))
+                    }
             }
             if (!matchesAll) continue
 
             val score = when {
                 seriesLower == fullLower || (fullKey.isNotEmpty() && seriesKey == fullKey) -> 100
-                titleLower.startsWith(fullLower) || (fullKey.isNotEmpty() && titleKey.startsWith(fullKey)) -> 90
+                titleLower.startsWith(fullLower) ||
+                    (fullKey.isNotEmpty() && startsWithAlnumNormalized(titleLower, fullKey)) -> 90
                 seriesLower.startsWith(fullLower) || (fullKey.isNotEmpty() && seriesKey.startsWith(fullKey)) -> 85
-                tagsLower.any { it == fullLower || (fullKey.isNotEmpty() && it.toSearchKey() == fullKey) } -> 75
-                titleLower.contains(fullLower) -> 60
+                wp.tags.any { tag ->
+                    val cleanTag = tag.trim().removePrefix("#")
+                    cleanTag.equals(fullLower, ignoreCase = true) ||
+                        (fullKey.isNotEmpty() && equalsAlnumNormalized(cleanTag, fullKey))
+                } -> 75
+                titleLower.contains(fullLower) || precomputed.contains(fullLower) -> 60
                 else -> 40
             }
             scored.add(wp to score)
@@ -881,27 +892,34 @@ class StaticCatalogRepository(
 
             val title = wp.title.trim()
             if (title.isNotEmpty()) {
-                val titleLower = title.lowercase()
-                if (titleLower !in seenTitles) {
-                    val titleKey = title.toSearchKey()
-                    val isStartsWith = titleLower.startsWith(queryLower) ||
-                        (queryKey.isNotEmpty() && titleKey.startsWith(queryKey))
-                    val isContains = !isStartsWith && (
-                        titleLower.contains(queryLower) ||
-                            (queryKey.isNotEmpty() && titleKey.contains(queryKey))
-                        )
-                    if (isStartsWith || isContains) {
-                        seenTitles.add(titleLower)
-                        val suggestion = LiveSearchSuggestion(
-                            label = title,
-                            query = title,
-                            type = SearchSuggestionType.TITLE,
-                            count = 1,
-                        )
-                        if (isStartsWith) {
-                            titleStartsWith.add(suggestion)
-                        } else {
-                            titleContains.add(suggestion)
+                val precomputed = wp.precomputedSearchKey
+                val canSkipTitleCheck = precomputed.isNotEmpty() &&
+                    !precomputed.contains(queryLower) &&
+                    (queryKey.isEmpty() || !precomputed.contains(queryKey)) &&
+                    !title.contains(queryLower, ignoreCase = true) &&
+                    (queryKey.isEmpty() || !containsAlnumNormalized(title, queryKey))
+                if (!canSkipTitleCheck) {
+                    val titleLower = title.lowercase()
+                    if (titleLower !in seenTitles) {
+                        val isStartsWith = titleLower.startsWith(queryLower) ||
+                            (queryKey.isNotEmpty() && startsWithAlnumNormalized(titleLower, queryKey))
+                        val isContains = !isStartsWith && (
+                            titleLower.contains(queryLower) ||
+                                (queryKey.isNotEmpty() && containsAlnumNormalized(titleLower, queryKey))
+                            )
+                        if (isStartsWith || isContains) {
+                            seenTitles.add(titleLower)
+                            val suggestion = LiveSearchSuggestion(
+                                label = title,
+                                query = title,
+                                type = SearchSuggestionType.TITLE,
+                                count = 1,
+                            )
+                            if (isStartsWith) {
+                                titleStartsWith.add(suggestion)
+                            } else {
+                                titleContains.add(suggestion)
+                            }
                         }
                     }
                 }
@@ -949,12 +967,11 @@ class StaticCatalogRepository(
         // Priority 2: Tags (startsWith -> contains, then descending count)
         val matchedTags = tagCounts.entries.mapNotNull { (tagLower, pair) ->
             val (displayTag, count) = pair
-            val tagKey = displayTag.toSearchKey()
             val isStartsWith = tagLower.startsWith(queryLower) ||
-                (queryKey.isNotEmpty() && tagKey.startsWith(queryKey))
+                (queryKey.isNotEmpty() && startsWithAlnumNormalized(tagLower, queryKey))
             val isContains = !isStartsWith && (
                 tagLower.contains(queryLower) ||
-                    (queryKey.isNotEmpty() && tagKey.contains(queryKey))
+                    (queryKey.isNotEmpty() && containsAlnumNormalized(tagLower, queryKey))
                 )
             if (!isStartsWith && !isContains) return@mapNotNull null
             Triple(
@@ -987,11 +1004,59 @@ class StaticCatalogRepository(
         return merged.values.toList()
     }
 
+    private fun startsWithAlnumNormalized(source: String, normalizedNeedle: String): Boolean {
+        if (normalizedNeedle.isEmpty()) return true
+        var ni = 0
+        for (i in 0 until source.length) {
+            val ch = source[i].lowercaseChar()
+            if (ch !in 'a'..'z' && ch !in '0'..'9') continue
+            if (ch != normalizedNeedle[ni]) return false
+            ni++
+            if (ni == normalizedNeedle.length) return true
+        }
+        return false
+    }
+
+    private fun equalsAlnumNormalized(source: String, normalizedNeedle: String): Boolean {
+        var ni = 0
+        for (i in 0 until source.length) {
+            val ch = source[i].lowercaseChar()
+            if (ch !in 'a'..'z' && ch !in '0'..'9') continue
+            if (ni >= normalizedNeedle.length || ch != normalizedNeedle[ni]) return false
+            ni++
+        }
+        return ni == normalizedNeedle.length
+    }
+
+    private fun containsAlnumNormalized(source: String, normalizedNeedle: String): Boolean {
+        if (normalizedNeedle.isEmpty()) return true
+        val needleLen = normalizedNeedle.length
+        val firstChar = normalizedNeedle[0]
+        for (start in 0 until source.length) {
+            val sCh = source[start].lowercaseChar()
+            if (sCh != firstChar) continue
+            var ni = 1
+            if (ni == needleLen) return true
+            var j = start + 1
+            while (j < source.length && ni < needleLen) {
+                val ch = source[j].lowercaseChar()
+                if (ch in 'a'..'z' || ch in '0'..'9') {
+                    if (ch != normalizedNeedle[ni]) break
+                    ni++
+                }
+                j++
+            }
+            if (ni == needleLen) return true
+        }
+        return false
+    }
+
     internal fun isAiArtWallpaper(wp: AppWallpaper): Boolean {
-        val normSeries = wp.normalizedSeries.ifEmpty { wp.animeSeries.toSearchKey() }
+        val searchKey = wp.precomputedSearchKey
+        if (searchKey.contains("ai art") || searchKey.contains("aiart")) return true
+        val normSeries = wp.normalizedSeries
         if (normSeries.contains("aiart")) return true
-        val normCategory = wp.category.toSearchKey()
-        if (normCategory.contains("aiart")) return true
+        if (containsAlnumNormalized(wp.category, "aiart")) return true
         if (wp.animeSeries.contains("ai art", ignoreCase = true) ||
             wp.animeSeries.contains("aiart", ignoreCase = true)
         ) {
@@ -1002,15 +1067,11 @@ class StaticCatalogRepository(
         ) {
             return true
         }
-        if (wp.tags.any { tag ->
-                val key = tag.toSearchKey()
-                key == "aiart" || key.contains("aiart") || tag.contains("ai art", ignoreCase = true)
-            }
-        ) {
-            return true
+        return wp.tags.any { tag ->
+            tag.contains("ai art", ignoreCase = true) ||
+                tag.contains("aiart", ignoreCase = true) ||
+                containsAlnumNormalized(tag, "aiart")
         }
-        val searchKey = wp.precomputedSearchKey
-        return searchKey.contains("ai art") || searchKey.contains("aiart")
     }
 
     internal fun sortByPopularSeries(source: List<AppWallpaper>): List<AppWallpaper> {
@@ -1673,7 +1734,7 @@ class StaticCatalogRepository(
         val scoped = if (catTrimmed != null) {
             source.filter { wp ->
                 wp.category.equals(catTrimmed, ignoreCase = true) ||
-                    (catKey != null && catKey.isNotEmpty() && wp.category.toSearchKey() == catKey)
+                    (catKey != null && catKey.isNotEmpty() && equalsAlnumNormalized(wp.category, catKey))
             }
         } else {
             source

@@ -1,21 +1,8 @@
 package com.example.ui.screens
 
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.DirectionsCar
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Landscape
-import androidx.compose.material.icons.rounded.LocalCafe
-import androidx.compose.material.icons.rounded.LocationCity
-import androidx.compose.material.icons.rounded.MenuBook
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Pets
-import androidx.compose.material.icons.rounded.RocketLaunch
-import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.data.repository.StaticCatalogRepository
 import com.example.domain.model.AnimeCatalog
 import com.example.domain.model.AppWallpaper
@@ -24,6 +11,7 @@ import com.example.domain.model.LiveCatalogFacets
 import com.example.domain.model.LiveTagChip
 import com.example.domain.model.StaticCatalogFacets
 import com.example.domain.model.toSearchKey
+import com.kuroanimelivewallpapers.app.R
 
 // Unified Dark Mode color system for SearchScreen
 internal val SearchCanvas = Color(0xFF0A0A0F)
@@ -180,31 +168,31 @@ internal data class SearchTrendingCategoryItem(
     val clickKeyword: String,
     val coverUrl: String?,
     val isLiveCover: Boolean,
-    val icon: ImageVector,
+    @DrawableRes val iconRes: Int,
     val gradientStart: Color,
     val gradientEnd: Color,
 )
 
 @Immutable
 private data class SearchCategoryVisualStyle(
-    val icon: ImageVector,
+    @DrawableRes val iconRes: Int,
     val gradientStart: Color,
     val gradientEnd: Color,
 )
 
 private val SEARCH_CATEGORY_VISUALS: Map<String, SearchCategoryVisualStyle> = mapOf(
-    "Anime" to SearchCategoryVisualStyle(Icons.Rounded.AutoAwesome, Color(0xFF4A148C), Color(0xFF140B24)),
-    "Games" to SearchCategoryVisualStyle(Icons.Rounded.SportsEsports, Color(0xFF311B92), Color(0xFF0E1028)),
-    "City" to SearchCategoryVisualStyle(Icons.Rounded.LocationCity, Color(0xFF0D47A1), Color(0xFF071321)),
-    "Cars" to SearchCategoryVisualStyle(Icons.Rounded.DirectionsCar, Color(0xFFB71C1C), Color(0xFF1A0909)),
-    "Nature" to SearchCategoryVisualStyle(Icons.Rounded.Landscape, Color(0xFF1B5E20), Color(0xFF071912)),
-    "TV & Movies" to SearchCategoryVisualStyle(Icons.Rounded.Movie, Color(0xFF4E342E), Color(0xFF190C12)),
-    "Cute" to SearchCategoryVisualStyle(Icons.Rounded.Favorite, Color(0xFFAD1457), Color(0xFF210D1B)),
-    "Sci-Fi" to SearchCategoryVisualStyle(Icons.Rounded.RocketLaunch, Color(0xFF004D40), Color(0xFF060B1E)),
-    "Abstract" to SearchCategoryVisualStyle(Icons.Rounded.Palette, Color(0xFFE65100), Color(0xFF1B0A22)),
-    "Animals" to SearchCategoryVisualStyle(Icons.Rounded.Pets, Color(0xFF5D4037), Color(0xFF14170B)),
-    "Comics" to SearchCategoryVisualStyle(Icons.Rounded.MenuBook, Color(0xFF1565C0), Color(0xFF100E24)),
-    "Lifestyle" to SearchCategoryVisualStyle(Icons.Rounded.LocalCafe, Color(0xFF6D4C41), Color(0xFF1B1310)),
+    "Anime" to SearchCategoryVisualStyle(R.drawable.ic_auto_awesome, Color(0xFF4A148C), Color(0xFF140B24)),
+    "Games" to SearchCategoryVisualStyle(R.drawable.ic_sports_esports, Color(0xFF311B92), Color(0xFF0E1028)),
+    "City" to SearchCategoryVisualStyle(R.drawable.ic_location_city, Color(0xFF0D47A1), Color(0xFF071321)),
+    "Cars" to SearchCategoryVisualStyle(R.drawable.ic_directions_car, Color(0xFFB71C1C), Color(0xFF1A0909)),
+    "Nature" to SearchCategoryVisualStyle(R.drawable.ic_landscape, Color(0xFF1B5E20), Color(0xFF071912)),
+    "TV & Movies" to SearchCategoryVisualStyle(R.drawable.ic_local_movies, Color(0xFF4E342E), Color(0xFF190C12)),
+    "Cute" to SearchCategoryVisualStyle(R.drawable.ic_favorite_rounded, Color(0xFFAD1457), Color(0xFF210D1B)),
+    "Sci-Fi" to SearchCategoryVisualStyle(R.drawable.ic_rocket_launch, Color(0xFF004D40), Color(0xFF060B1E)),
+    "Abstract" to SearchCategoryVisualStyle(R.drawable.ic_palette, Color(0xFFE65100), Color(0xFF1B0A22)),
+    "Animals" to SearchCategoryVisualStyle(R.drawable.ic_pets, Color(0xFF5D4037), Color(0xFF14170B)),
+    "Comics" to SearchCategoryVisualStyle(R.drawable.ic_menu_book, Color(0xFF1565C0), Color(0xFF100E24)),
+    "Lifestyle" to SearchCategoryVisualStyle(R.drawable.ic_local_cafe, Color(0xFF6D4C41), Color(0xFF1B1310)),
 )
 
 private val SEARCH_TOKEN_SPLIT_REGEX = Regex("[^\\p{L}\\p{N}]+")
@@ -365,7 +353,7 @@ internal fun buildSearchTrendingCategories(
         .map { topic ->
         val key = topic.title.toSearchKey()
         val visual = SEARCH_CATEGORY_VISUALS[topic.title] ?: SearchCategoryVisualStyle(
-            icon = Icons.Rounded.AutoAwesome,
+            iconRes = R.drawable.ic_auto_awesome,
             gradientStart = Color(0xFF4A148C),
             gradientEnd = Color(0xFF0E0B1A),
         )
@@ -385,7 +373,7 @@ internal fun buildSearchTrendingCategories(
             clickKeyword = clickKeyword,
             coverUrl = resolvedCover,
             isLiveCover = isLive,
-            icon = visual.icon,
+            iconRes = visual.iconRes,
             gradientStart = visual.gradientStart,
             gradientEnd = visual.gradientEnd,
         )

@@ -24,8 +24,28 @@ interface WallpaperDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFavorite(entity: FavoriteWallpaperEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFavorites(entities: List<FavoriteWallpaperEntity>)
+
     @Query("DELETE FROM favorite_wallpapers WHERE id = :id")
     suspend fun deleteFavoriteById(id: String)
+
+    @Query("DELETE FROM favorite_wallpapers WHERE id IN (:ids)")
+    suspend fun deleteFavoritesByIds(ids: List<String>)
+
+    @Transaction
+    suspend fun deleteFavoritesInTransaction(ids: List<String>) {
+        if (ids.isEmpty()) return
+        ids.chunked(500).forEach { chunk ->
+            deleteFavoritesByIds(chunk)
+        }
+    }
+
+    @Transaction
+    suspend fun insertFavoritesInTransaction(entities: List<FavoriteWallpaperEntity>) {
+        if (entities.isEmpty()) return
+        insertFavorites(entities)
+    }
 
     @Query("SELECT * FROM cached_wallpapers WHERE cacheKey = :cacheKey ORDER BY positionIndex ASC")
     fun observeCachedWallpapers(cacheKey: String): Flow<List<CachedWallpaperEntity>>

@@ -313,17 +313,13 @@ class DoubleWallpaperRepository(
                 _isLoading.value = true
             }
             try {
-                val (remoteJson, fetchError) = fetchRemoteJsonWithError(forceRefresh = forceRefresh)
-                if (!remoteJson.isNullOrBlank()) {
-                    val parsedRemote = parseJson(remoteJson)
-                    if (parsedRemote.isNotEmpty()) {
-                        runCatching { localCache.saveJson(remoteJson) }
-                        lastFetchedAtMs = clock()
-                        isDiskHydrated = true
-                        publishComputedLists(parsedRemote, randomSeed = currentLocalEpochDay())
-                        _errorMessage.value = null
-                        return@withLock _popularItems.value
-                    }
+                val (parsedRemote, fetchError) = fetchRemoteCatalogWithError(forceRefresh = forceRefresh)
+                if (!parsedRemote.isNullOrEmpty()) {
+                    lastFetchedAtMs = clock()
+                    isDiskHydrated = true
+                    publishComputedLists(parsedRemote, randomSeed = currentLocalEpochDay())
+                    _errorMessage.value = null
+                    return@withLock _popularItems.value
                 }
                 if (rawItems.isEmpty()) {
                     _errorMessage.value = if (fetchError != null) {
@@ -362,10 +358,12 @@ class DoubleWallpaperRepository(
         _bestItems.value = best
     }
 
-    private fun fetchRemoteJsonWithError(forceRefresh: Boolean): Pair<String?, Throwable?> {
+    private suspend fun fetchRemoteCatalogWithError(
+        forceRefresh: Boolean,
+    ): Pair<List<DoubleWallpaperItem>?, Throwable?> {
         var lastErr: Throwable? = null
         val primary = runCatching {
-            executeJsonRequest(url = CDN_URL, forceNetwork = forceRefresh)
+            executeStreamedCatalogRequest(url = CDN_URL, forceNetwork = forceRefresh)
         }.onFailure { err ->
             if (err is CancellationException) throw err
             lastErr = err
@@ -373,11 +371,11 @@ class DoubleWallpaperRepository(
                 runCatching { Log.w(TAG, "Double catalog CDN failed (${err.message}); failing over to GitHub Raw") }
             }
         }.getOrNull()
-        if (!primary.isNullOrBlank()) return primary to null
+        if (!primary.isNullOrEmpty()) return primary to null
 
         val fallbackUrl = if (forceRefresh) "$FALLBACK_URL?t=${clock()}" else FALLBACK_URL
         val fallback = runCatching {
-            executeJsonRequest(url = fallbackUrl, forceNetwork = forceRefresh)
+            executeStreamedCatalogRequest(url = fallbackUrl, forceNetwork = forceRefresh)
         }.onFailure { err ->
             if (err is CancellationException) throw err
             lastErr = err
@@ -385,10 +383,13 @@ class DoubleWallpaperRepository(
                 runCatching { Log.w(TAG, "Double catalog GitHub Raw failed (${err.message})") }
             }
         }.getOrNull()
-        return if (!fallback.isNullOrBlank()) fallback to null else null to lastErr
+        return if (!fallback.isNullOrEmpty()) fallback to null else null to lastErr
     }
 
-    private fun executeJsonRequest(url: String, forceNetwork: Boolean): String {
+    private suspend fun executeStreamedCatalogRequest(
+        url: String,
+        forceNetwork: Boolean,
+    ): List<DoubleWallpaperItem> {
         val requestBuilder = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
@@ -400,12 +401,11 @@ class DoubleWallpaperRepository(
             if (!response.isSuccessful) {
                 throw IOException("HTTP ${response.code} for $url")
             }
-            val bodyString = response.body?.string()
+            val body = response.body
                 ?: throw IOException("Empty response body for $url")
-            if (!bodyString.trimStart().startsWith("{")) {
-                throw IOException("Non-JSON response body (possibly HTML error page) for $url")
-            }
-            return bodyString
+            return localCache.saveFromBufferedSourceValidated(body.source()) { buffered ->
+                parseFromBufferedSource(buffered).takeIf { it.isNotEmpty() }
+            } ?: throw IOException("Non-JSON or empty response body for $url")
         }
     }
 
@@ -413,13 +413,13 @@ class DoubleWallpaperRepository(
         val response = source.use { buffered ->
             runCatching { responseAdapter.fromJson(buffered) }.getOrNull()
         } ?: return emptyList()
-        return mapDtosToDeduplicatedItems(response.items.ifEmpty { response.wallpapers })
+        return mapDtosToDeduplicatedItems(response.resolvedItems)
     }
 
     internal fun parseJson(rawJson: String): List<DoubleWallpaperItem> {
         if (!rawJson.trimStart().startsWith("{")) return emptyList()
         val response = runCatching { responseAdapter.fromJson(rawJson) }.getOrNull() ?: return emptyList()
-        return mapDtosToDeduplicatedItems(response.items.ifEmpty { response.wallpapers })
+        return mapDtosToDeduplicatedItems(response.resolvedItems)
     }
 
     private fun mapDtosToDeduplicatedItems(dtos: List<DoubleWallpaperDto>): List<DoubleWallpaperItem> {

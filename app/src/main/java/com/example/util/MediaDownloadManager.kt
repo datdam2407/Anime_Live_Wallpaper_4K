@@ -3,6 +3,7 @@ package com.example.util
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -14,16 +15,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 sealed interface LiveDownloadState {
     data object Idle : LiveDownloadState
@@ -563,54 +568,51 @@ class MediaDownloadManager(
                 }
 
                 val safeName = "KuroWall_${safeId}_${System.currentTimeMillis()}.$extension"
-                val collection = if (isMp4) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val dirType = if (isMp4) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val collection = if (isMp4) {
                         MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                     } else {
-                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                    }
-                } else {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                    } else {
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                     }
-                }
 
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val relativeDir = if (isMp4) {
-                            "${Environment.DIRECTORY_MOVIES}/KuroWall"
-                        } else {
-                            "${Environment.DIRECTORY_PICTURES}/KuroWall"
-                        }
-                        put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, "$dirType/KuroWall")
                         put(MediaStore.MediaColumns.IS_PENDING, 1)
                     }
-                }
 
-                val uri = resolver.insert(collection, values)
-                    ?: error("Could not create MediaStore entry.")
+                    val uri = resolver.insert(collection, values)
+                        ?: error("Could not create MediaStore entry.")
 
-                try {
-                    resolver.openOutputStream(uri)?.use { out ->
-                        body.byteStream().copyTo(out)
-                    } ?: error("Failed to open output stream")
+                    try {
+                        resolver.openOutputStream(uri)?.use { out ->
+                            body.byteStream().copyTo(out)
+                            out.flush()
+                        } ?: error("Failed to open output stream")
 
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         values.clear()
                         values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                         resolver.update(uri, values, null, null)
+                        Result.success(uri)
+                    } catch (e: CancellationException) {
+                        resolver.delete(uri, null, null)
+                        throw e
+                    } catch (e: Throwable) {
+                        resolver.delete(uri, null, null)
+                        throw e
+                    }
+                } else {
+                    val uri = saveLegacyToPublicGallery(
+                        dirType = dirType,
+                        fileName = safeName,
+                        mimeType = mimeType,
+                    ) { out ->
+                        body.byteStream().copyTo(out)
                     }
                     Result.success(uri)
-                } catch (e: CancellationException) {
-                    resolver.delete(uri, null, null)
-                    throw e
-                } catch (e: Throwable) {
-                    resolver.delete(uri, null, null)
-                    throw e
                 }
             }
         } catch (e: CancellationException) {
@@ -618,6 +620,48 @@ class MediaDownloadManager(
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    internal suspend fun saveLegacyToPublicGallery(
+        dirType: String,
+        fileName: String,
+        mimeType: String,
+        writeContent: (FileOutputStream) -> Unit,
+    ): Uri {
+        @Suppress("DEPRECATION")
+        val publicDir = Environment.getExternalStoragePublicDirectory(dirType)
+        val targetDir = File(publicDir, "KuroWall").apply { mkdirs() }
+        if (!targetDir.exists() && !targetDir.mkdirs()) {
+            throw IOException("Could not create Gallery directory: ${targetDir.absolutePath}")
+        }
+        val outFile = File(targetDir, fileName)
+        try {
+            FileOutputStream(outFile).use { out ->
+                writeContent(out)
+                out.flush()
+            }
+        } catch (e: CancellationException) {
+            runCatching { outFile.delete() }
+            throw e
+        } catch (t: Throwable) {
+            runCatching { outFile.delete() }
+            throw t
+        }
+
+        val scannedUri = withTimeoutOrNull(3_000L) {
+            suspendCancellableCoroutine<Uri?> { continuation ->
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(outFile.absolutePath),
+                    arrayOf(mimeType),
+                ) { _, uri ->
+                    if (continuation.isActive) {
+                        continuation.resume(uri)
+                    }
+                }
+            }
+        }
+        return scannedUri ?: Uri.fromFile(outFile)
     }
 
     /**

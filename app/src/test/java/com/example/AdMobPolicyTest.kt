@@ -754,4 +754,205 @@ class AdMobPolicyTest {
         assertFalse(manager.isAtSessionOrDailyCap())
         assertTrue(manager.canShowAd(isPostApply = true))
     }
+
+    @Test
+    fun `ump consent gate blocks interstitial, rewarded, and native preload and show when canRequestAds is false`() {
+        var consentAllowed = false
+        var interstitialLoadCalls = 0
+        var rewardedLoadCalls = 0
+        var nativeLoadCalls = 0
+
+        val interstitialManager = InterstitialAdManager(
+            appContext = null,
+            firstInstallGraceMillis = 0L,
+            clockMillis = { 100_000L },
+            wallClockMillis = { 1_760_000_000_000L },
+            canRequestAds = { consentAllowed },
+            customAdLoader = { _, _, _ -> interstitialLoadCalls++ },
+        )
+        val rewardedManager = com.example.ads.RewardedAdManager(
+            appContext = null,
+            adUnitId = AdMobConstants.TEST_REWARDED_UNIT_ID,
+            canRequestAds = { consentAllowed },
+            clockMillis = { 100_000L },
+            customAdLoader = { _, _, _ -> rewardedLoadCalls++ },
+        )
+        val nativeBuffer = NativeAdBuffer<String>(
+            bufferSize = 2,
+            canRequestAds = { consentAllowed },
+            onDestroy = {},
+            startLoad = { _, _ -> nativeLoadCalls++ },
+        )
+
+        // With consent == false, preload() and show() MUST NOT invoke SDK load methods
+        assertFalse(interstitialManager.canShowAd())
+        interstitialManager.preload()
+        assertEquals(0, interstitialLoadCalls)
+
+        var interstitialCompleted = false
+        val interstitialShown = interstitialManager.showIfEligible(
+            activity = null,
+            triggerName = "consent_gate_test",
+            onComplete = { interstitialCompleted = true },
+        )
+        assertFalse(interstitialShown)
+        assertTrue(interstitialCompleted)
+        assertEquals(0, interstitialLoadCalls)
+
+        rewardedManager.preload()
+        assertEquals(0, rewardedLoadCalls)
+        assertFalse(rewardedManager.isAdReady)
+
+        var rewardedEarned = 0
+        var rewardedFallback = 0
+        rewardedManager.show(
+            activity = null,
+            onRewardEarned = { rewardedEarned++ },
+            onFallback = { rewardedFallback++ },
+        )
+        assertEquals(0, rewardedEarned)
+        assertEquals(1, rewardedFallback)
+        assertEquals(0, rewardedLoadCalls)
+
+        var nativeFailed = 0
+        nativeBuffer.preloadBuffer()
+        assertNull(nativeBuffer.popAd())
+        nativeBuffer.requestAd(onLoaded = {}, onFailed = { nativeFailed++ })
+        assertEquals(1, nativeFailed)
+        assertEquals(0, nativeLoadCalls)
+
+        // Once consent transitions to true, preloads proceed normally
+        consentAllowed = true
+        assertTrue(interstitialManager.canShowAd())
+        interstitialManager.preload()
+        assertEquals(1, interstitialLoadCalls)
+
+        rewardedManager.preload()
+        assertEquals(1, rewardedLoadCalls)
+
+        nativeBuffer.preloadBuffer()
+        assertEquals(2, nativeLoadCalls)
+    }
+
+    @Test
+    fun `consent revocation transitions canRequestAds to false and invokes clearCachedAds on all managers`() {
+        val destroyedNativeAds = mutableListOf<String>()
+        val pendingNativeLoads = ArrayDeque<Pair<(String) -> Unit, () -> Unit>>()
+        var clearCallbacksInvoked = 0
+
+        lateinit var consentManager: com.example.ads.GoogleMobileAdsConsentManager
+        lateinit var interstitialManager: InterstitialAdManager
+        lateinit var rewardedManager: com.example.ads.RewardedAdManager
+        lateinit var nativeBuffer: NativeAdBuffer<String>
+
+        consentManager = com.example.ads.GoogleMobileAdsConsentManager(
+            onConsentRevoked = {
+                clearCallbacksInvoked++
+                interstitialManager.clearCachedAds()
+                rewardedManager.clearCachedAds()
+                nativeBuffer.clear()
+            },
+            initialCanRequestAds = true,
+        )
+
+        interstitialManager = InterstitialAdManager(
+            appContext = null,
+            firstInstallGraceMillis = 0L,
+            clockMillis = { 50_000L },
+            wallClockMillis = { 1_760_000_000_000L },
+            canRequestAds = { consentManager.canRequestAds.value },
+        )
+        rewardedManager = com.example.ads.RewardedAdManager(
+            appContext = null,
+            adUnitId = AdMobConstants.TEST_REWARDED_UNIT_ID,
+            canRequestAds = { consentManager.canRequestAds.value },
+            clockMillis = { 50_000L },
+        )
+        nativeBuffer = NativeAdBuffer<String>(
+            bufferSize = 2,
+            canRequestAds = { consentManager.canRequestAds.value },
+            onDestroy = { ad -> destroyedNativeAds += ad },
+            startLoad = { onLoaded, onFailed ->
+                pendingNativeLoads.addLast(onLoaded to onFailed)
+            },
+        )
+
+        // Seed cached state across all 3 managers while consent is granted
+        assertTrue(consentManager.canRequestAds.value)
+        interstitialManager.setLoadedTimestampForTest(50_000L)
+        rewardedManager.setLoadedTimestampForTest(50_000L)
+        nativeBuffer.preloadBuffer()
+        assertEquals(2, pendingNativeLoads.size)
+        pendingNativeLoads.removeFirst().first("native_ad_1")
+        pendingNativeLoads.removeFirst().first("native_ad_2")
+        assertEquals(2, nativeBuffer.bufferedCount)
+
+        // Privacy options form revokes consent (true -> false)
+        consentManager.handlePrivacyOptionsOutcome(canRequestNow = false)
+
+        assertFalse(consentManager.canRequestAds.value)
+        assertEquals(1, clearCallbacksInvoked)
+        assertEquals(0L, interstitialManager.loadedTimestampForTest)
+        assertFalse(interstitialManager.hasCachedAdForTest)
+        assertEquals(0L, rewardedManager.loadedTimestampForTest)
+        assertFalse(rewardedManager.isAdReady)
+        assertEquals(0, nativeBuffer.bufferedCount)
+        assertEquals(listOf("native_ad_1", "native_ad_2"), destroyedNativeAds)
+
+        // Repeating with false does not redundantly fire consent revocation callback
+        consentManager.handlePrivacyOptionsOutcome(canRequestNow = false)
+        assertEquals(1, clearCallbacksInvoked)
+
+        // Consent update / form load transition (true -> false) also triggers clearCachedAds
+        var updateRevokeCallbacks = 0
+        val updateConsentManager = com.example.ads.GoogleMobileAdsConsentManager(
+            onConsentRevoked = { updateRevokeCallbacks++ },
+            initialCanRequestAds = true,
+        )
+        updateConsentManager.handleConsentUpdateOutcome(canRequestNow = false)
+        assertFalse(updateConsentManager.canRequestAds.value)
+        assertEquals(1, updateRevokeCallbacks)
+        updateConsentManager.handleConsentUpdateOutcome(canRequestNow = false)
+        assertEquals(1, updateRevokeCallbacks)
+    }
+
+    @Test
+    fun `rewarded ad manager discards cached ads older than 55 minutes before showing`() {
+        var fakeClockMs = 100_000L
+        var loadAttempts = 0
+        val rewardedManager = com.example.ads.RewardedAdManager(
+            appContext = null,
+            adUnitId = AdMobConstants.TEST_REWARDED_UNIT_ID,
+            adMaxAgeMillis = AdMobConstants.REWARDED_AD_MAX_AGE_MS,
+            clockMillis = { fakeClockMs },
+            customAdLoader = { _, _, _ -> loadAttempts++ },
+        )
+
+        assertEquals(55L * 60L * 1000L, AdMobConstants.REWARDED_AD_MAX_AGE_MS)
+
+        // Simulate a RewardedAd loaded at T = 100_000ms
+        rewardedManager.setLoadedTimestampForTest(fakeClockMs)
+        assertFalse(rewardedManager.isCachedAdExpired(fakeClockMs))
+
+        // At 54m 59.999s -> still valid
+        fakeClockMs += (55L * 60L * 1000L) - 1L
+        assertFalse(rewardedManager.isCachedAdExpired(fakeClockMs))
+        assertEquals(100_000L, rewardedManager.loadedTimestampForTest)
+
+        // At 55m 00.000s -> expired; show() discards it, triggers fallback, and schedules fresh preload
+        fakeClockMs += 1L
+        assertTrue(rewardedManager.isCachedAdExpired(fakeClockMs))
+
+        var fallbackCount = 0
+        var rewardCount = 0
+        rewardedManager.show(
+            activity = null,
+            onRewardEarned = { rewardCount++ },
+            onFallback = { fallbackCount++ },
+        )
+        assertEquals(0L, rewardedManager.loadedTimestampForTest)
+        assertEquals(0, rewardCount)
+        assertEquals(1, fallbackCount)
+        assertEquals(1, loadAttempts)
+    }
 }

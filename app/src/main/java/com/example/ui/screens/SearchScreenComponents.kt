@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
@@ -32,12 +31,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -62,6 +58,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -77,6 +74,7 @@ import coil.size.Precision
 import coil.size.Scale
 import com.example.domain.model.LiveSearchSuggestion
 import com.example.domain.model.SearchSuggestionType
+import com.example.ui.theme.KuroIcons
 import com.kuroanimelivewallpapers.app.R
 
 private val SEARCH_CATEGORY_BOTTOM_SCRIM = Brush.verticalGradient(
@@ -102,7 +100,6 @@ internal fun SearchStickyHeader(
         modifier = modifier
             .fillMaxWidth()
             .background(SearchCanvas)
-            .statusBarsPadding()
             .padding(top = 10.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -399,7 +396,7 @@ internal fun SearchInstantSuggestionsPanel(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
+                    imageVector = KuroIcons.TrendingUp,
                     contentDescription = null,
                     tint = SearchAccent,
                     modifier = Modifier.size(15.dp),
@@ -576,7 +573,7 @@ internal fun SearchRecentSection(
                             .padding(start = 12.dp, end = 4.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.History,
+                            imageVector = KuroIcons.History,
                             contentDescription = null,
                             tint = SearchTextMuted,
                             modifier = Modifier.size(15.dp),
@@ -981,7 +978,7 @@ internal fun SearchTrendingCategoryCard(
                         .size(40.dp),
                 ) {
                     Icon(
-                        imageVector = card.icon,
+                        painter = painterResource(id = card.iconRes),
                         contentDescription = null,
                         tint = SearchTextPrimary.copy(alpha = 0.92f),
                         modifier = Modifier.padding(9.dp),
@@ -1096,7 +1093,7 @@ internal fun SearchEmptyResultsCard(
                     .border(1.dp, SearchBorder, CircleShape),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.SearchOff,
+                    imageVector = KuroIcons.SearchOff,
                     contentDescription = null,
                     tint = SearchAccent,
                     modifier = Modifier.size(26.dp),

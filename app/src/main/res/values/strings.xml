@@ -109,6 +109,8 @@
     <string name="settings_push_notifications_subtitle">Receive alerts for new 4K artworks &amp; live drops</string>
     <string name="settings_clear_cache_title">Clear Cache</string>
     <string name="settings_clear_cache_subtitle">Free cached thumbnails &amp; unused live videos</string>
+    <string name="spatial_live_wallpaper_label">KURO 3D Spatial</string>
+    <string name="spatial_live_wallpaper_alternate_label">KURO 3D Spatial (Alt)</string>
     <string name="spatial_live_wallpaper_description">Kuro: 3D Spatial Gyro Wallpaper Engine</string>
     <string name="spatial_apply_3d">Apply 3D Wallpaper</string>
     <string name="spatial_apply_static">Apply Static</string>
@@ -177,4 +179,5 @@
     <string name="privacy_policy_subtitle">JollyD App – Developer · Last updated: November 22, 2026</string>
     <string name="privacy_policy_open_web">Open full web version (codewjollyd.netlify.app/privacy)</string>
     <string name="privacy_policy_open_web_error">Unable to open browser for Privacy Policy.</string>
+    <string name="support_contact_email" translatable="false">damtiendat24072000@gmail.com</string>
 </resources>

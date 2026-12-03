@@ -37,4 +37,5 @@ object AdMobConstants {
     // Native Ad Preload Queue / Buffer (keep at 1 initially to maintain high AdMob Show Rate)
     const val NATIVE_AD_BUFFER_SIZE = 1
     const val NATIVE_AD_MAX_AGE_MS = 50L * 60L * 1000L // 50 minutes (safely under 1-hour AdMob expiry)
+    const val REWARDED_AD_MAX_AGE_MS = 55L * 60L * 1000L // 55 minutes (safely under 1-hour AdMob expiry)
 }

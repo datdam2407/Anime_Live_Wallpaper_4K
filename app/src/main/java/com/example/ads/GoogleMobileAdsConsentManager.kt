@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -27,16 +28,29 @@ import java.util.concurrent.atomic.AtomicBoolean
  * MobileAds SDK initialization + ad preloading until consent allows ad requests.
  */
 class GoogleMobileAdsConsentManager(
-    context: Context,
+    context: Context?,
+    private val onConsentRevoked: () -> Unit = {},
 ) {
+    internal constructor(
+        onConsentRevoked: () -> Unit,
+        initialCanRequestAds: Boolean = false,
+    ) : this(
+        context = null,
+        onConsentRevoked = onConsentRevoked,
+    ) {
+        _canRequestAds.value = initialCanRequestAds
+    }
+
+    private val appContext: Context? = context?.applicationContext
+
     companion object {
         private const val TAG = "AdsConsentManager"
     }
 
-    private val appContext = context.applicationContext
-    private val consentInformation: ConsentInformation =
-        UserMessagingPlatform.getConsentInformation(appContext)
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val consentInformation: ConsentInformation by lazy {
+        UserMessagingPlatform.getConsentInformation(requireNotNull(appContext))
+    }
+    private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val isMobileAdsInitializeStarted = AtomicBoolean(false)
 
@@ -58,7 +72,8 @@ class GoogleMobileAdsConsentManager(
     val privacyOptionsRequired: StateFlow<Boolean> = _privacyOptionsRequired.asStateFlow()
 
     val isPrivacyOptionsRequired: Boolean
-        get() = consentInformation.privacyOptionsRequirementStatus ==
+        get() = appContext != null &&
+            consentInformation.privacyOptionsRequirementStatus ==
             ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
 
     fun refreshPrivacyOptionsStatus() {
@@ -75,11 +90,13 @@ class GoogleMobileAdsConsentManager(
         onAdsReady: () -> Unit = {},
         onConsentGatheringComplete: (FormError?) -> Unit = {},
     ) {
+        val safeAppContext = appContext ?: return
+        val activityRef = WeakReference(activity)
         val paramsBuilder = ConsentRequestParameters.Builder()
         if (BuildConfig.DEBUG) {
             val forceDebugEea = BuildConfig.UMP_DEBUG_GEOGRAPHY_EEA
             if (forceDebugEea || configuredTestDeviceIds.isNotEmpty()) {
-                val debugSettingsBuilder = ConsentDebugSettings.Builder(appContext)
+                val debugSettingsBuilder = ConsentDebugSettings.Builder(safeAppContext)
                 if (forceDebugEea) {
                     debugSettingsBuilder.setDebugGeography(
                         ConsentDebugSettings.DebugGeography.DEBUG_GEOGRAPHY_EEA,
@@ -104,27 +121,31 @@ class GoogleMobileAdsConsentManager(
             params,
             {
                 refreshPrivacyOptionsStatus()
-                UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { formError ->
+                val canRequestBeforeForm = consentInformation.canRequestAds()
+                if (!canRequestBeforeForm) {
+                    revokeConsentIfNeeded()
+                }
+                val safeActivity = activityRef.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+                    ?: return@requestConsentInfoUpdate
+                UserMessagingPlatform.loadAndShowConsentFormIfRequired(safeActivity) { formError ->
                     if (formError != null) {
                         logW("UMP form error (${formError.errorCode}): ${formError.message}")
                     }
                     refreshPrivacyOptionsStatus()
-                    if (consentInformation.canRequestAds()) {
-                        initializeMobileAdsIfAllowed(onAdsReady)
-                    } else {
-                        _canRequestAds.value = false
-                    }
+                    handleConsentUpdateOutcome(
+                        canRequestNow = consentInformation.canRequestAds(),
+                        onAdsReady = onAdsReady,
+                    )
                     onConsentGatheringComplete(formError)
                 }
             },
             { requestConsentError ->
                 logW("UMP info update error (${requestConsentError.errorCode}): ${requestConsentError.message}")
                 refreshPrivacyOptionsStatus()
-                if (consentInformation.canRequestAds()) {
-                    initializeMobileAdsIfAllowed(onAdsReady)
-                } else {
-                    _canRequestAds.value = false
-                }
+                handleConsentUpdateOutcome(
+                    canRequestNow = consentInformation.canRequestAds(),
+                    onAdsReady = onAdsReady,
+                )
                 onConsentGatheringComplete(requestConsentError)
             },
         )
@@ -136,17 +157,47 @@ class GoogleMobileAdsConsentManager(
     ) {
         UserMessagingPlatform.showPrivacyOptionsForm(activity) { formError ->
             refreshPrivacyOptionsStatus()
-            if (consentInformation.canRequestAds()) {
-                initializeMobileAdsIfAllowed {}
-            } else {
-                _canRequestAds.value = false
-            }
+            handlePrivacyOptionsOutcome(canRequestNow = consentInformation.canRequestAds())
             onDismissed(formError)
         }
     }
 
+    internal fun handlePrivacyOptionsOutcome(canRequestNow: Boolean) {
+        handleConsentUpdateOutcome(canRequestNow = canRequestNow)
+    }
+
+    internal fun handleConsentUpdateOutcome(
+        canRequestNow: Boolean,
+        onAdsReady: () -> Unit = {},
+    ) {
+        if (canRequestNow) {
+            if (appContext != null) {
+                initializeMobileAdsIfAllowed(onAdsReady)
+            }
+        } else {
+            revokeConsentIfNeeded()
+        }
+    }
+
+    private fun revokeConsentIfNeeded() {
+        val transitionedToFalse = _canRequestAds.compareAndSet(expect = true, update = false)
+        if (transitionedToFalse) {
+            if (appContext != null) {
+                runOnMain(onConsentRevoked)
+            } else {
+                onConsentRevoked()
+            }
+        } else {
+            _canRequestAds.value = false
+        }
+    }
+
     private fun initializeMobileAdsIfAllowed(onAdsReady: () -> Unit) {
-        if (!consentInformation.canRequestAds()) return
+        val safeAppContext = appContext ?: return
+        if (!consentInformation.canRequestAds()) {
+            revokeConsentIfNeeded()
+            return
+        }
 
         if (isMobileAdsInitializeStarted.getAndSet(true)) {
             if (_canRequestAds.value) {
@@ -164,9 +215,13 @@ class GoogleMobileAdsConsentManager(
                             .build(),
                     )
                 }
-                MobileAds.initialize(appContext) {
-                    _canRequestAds.value = true
-                    runOnMain(onAdsReady)
+                MobileAds.initialize(safeAppContext) {
+                    if (consentInformation.canRequestAds()) {
+                        _canRequestAds.value = true
+                        runOnMain(onAdsReady)
+                    } else {
+                        revokeConsentIfNeeded()
+                    }
                 }
             }.onFailure { error ->
                 isMobileAdsInitializeStarted.set(false)

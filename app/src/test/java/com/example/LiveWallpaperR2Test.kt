@@ -15,7 +15,6 @@ import com.example.domain.model.LiveFilterState
 import com.example.domain.model.LiveTagChip
 import com.example.domain.model.SearchSuggestionType
 import com.example.service.AnimeLiveWallpaperService
-import com.example.service.DelogoEffect
 import com.example.ui.state.MainViewModel
 import kotlin.random.Random
 import com.squareup.moshi.Moshi
@@ -272,9 +271,7 @@ class LiveWallpaperR2Test {
 
     @OptIn(UnstableApi::class)
     @Test
-    fun `runtime delogo is off by default and wallpaper service prefers newest source between DataStore and MediaDownloadManager`() {
-        assertFalse(DelogoEffect.shouldEnableRuntimeDelogo())
-
+    fun `wallpaper service prefers newest source between DataStore and MediaDownloadManager`() {
         val oldSlotFile = File(tempFolder.root, "wallpaper_a.mp4").apply { writeBytes(ByteArray(512) { 1 }) }
         val newR2File = File(tempFolder.root, "kuro_0005.mp4").apply { writeBytes(ByteArray(1024) { 2 }) }
 

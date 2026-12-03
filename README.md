@@ -1,43 +1,40 @@
-# KURO — 4K, Live, Double & 3D Spatial Wallpapers
+<div align="center">
+<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
+</div>
 
+# Run and deploy your AI Studio app
 
-A high-performance, offline-first Android wallpaper application built with **Kotlin** and **Jetpack Compose (Material 3)**. KURO delivers 6,000+ curated static artworks, 60fps looping live wallpapers, synchronized Lock/Home screen pairs (**Double**), multi-device **Matching** sets, and gyroscope-driven **3D Spatial** wallpapers
+This contains everything you need to run your app locally.
 
-
----
-
-
-## Key Features
-
-
-**8-Tab Discovery Experience:** Smooth horizontal swipe and tab navigation across **Discover**, **Artworks**, **3D Spatial**, **Live**, **Double**, **Matching**, **AI Art**, and **Rating**.
-**3D Spatial & Gyroscope Depth:** Hardware-accelerated OpenGL ES 2.0 shader and graphicsLayer perspective engine responding to device tilt (TYPE_ROTATION_VECTOR) and home screen page offsets.
-**Double & Matching Collections:**
-  - **Double:** Synchronized Lockscreen and Homescreen pairs with GPU-accelerated live transition previews and one-tap dual-screen installation (FLAG_LOCK & FLAG_SYSTEM).
-  - **Matching:** 2-phone (Couple / 2 Friends) and 3-phone (3 Friends) coordinated wallpaper sets.
-**Live Wallpaper Engine:** Dual-service alternating picker architecture ensuring reliable OEM compatibility (Samsung, Xiaomi/HyperOS, Oppo/ColorOS, Pixel) with automatic MediaCodec release when backgrounded.
-**Custom Wallpaper Studio (Set up wallpaper):** Real-time Lockscreen/Homescreen mockup preview, brightness slider, 8 ColorMatrix filters (Original, B&W, Lordkelvin, Amaro, Lomofi, Xpro2, Brannan, Hefe), and Portrait / Original gallery downloads.
-**Collection & Instant Search:** Curated collections, 400+ Anime Series grouped with smart Other fallback, and zero-latency per-CDN search with HSV color filtering.
----
-
-
-## Tech Stack & Architecture
-
-
-**UI & Architecture:** Jetpack Compose, Material 3, MVVM, Kotlin Coroutines & StateFlow, Android 15/16 Edge-to-Edge (targetSdk 36, minSdk 24).
-**Media & Graphics:** Coil (Hardware Bitmaps + memory/disk caching), Media3 ExoPlayer, OpenGL ES 2.0, Android WallpaperManager.
-**Networking & Storage:** OkHttp (shared HTTP/2 connection pool), Moshi KSP Codegen, Okio streaming disk cache, Room Database, Preferences DataStore.
-**Monetization:** Google Mobile Ads SDK (Adaptive Banner, Interstitial with cooldown guard, Rewarded Ads, UMP Consent).
----
-
+View your app in AI Studio: https://ai.studio/apps/07d3003a-15ae-4436-91aa-63fec1086c08
 
 ## Run Locally
 
+**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
 
-1. **Clone the repository** and open the root folder in **Android Studio** (Ladybug or newer).
-2. **Sync Gradle** and allow Android Studio to download dependencies.
-3. **Configure AdMob / Local Keys** in your root local.properties file (do not commit this file):
-   
-properties
-   sdk.dir=/path/to/your/Android/sdk
-   ADMOB_USE_PROD=false
+
+1. Open Android Studio
+2. Select **Open** and choose the directory containing this project
+3. Allow Android Studio to fix any incompatibilities as it imports the project.
+4. Create a `.env` file (or configure `local.properties` / environment variables; see `.env.example`) if you need custom debug or release AdMob settings.
+5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
+6. Run the app on an emulator or physical device
+7. If you have already published your app in AI Studio, please [request upload key reset](https://support.google.com/googleplay/android-developer/answer/9842756#zippy=%2Crequest-an-upload-key-reset) in Google Play Console.
+
+## AdMob Configuration
+
+Debug builds are always locked to official Google AdMob test IDs. Release builds fail fast unless production AdMob is explicitly enabled and all 5 production IDs are provided in valid format (without Google's test publisher prefix `3940256099942544`).
+
+Configure the following keys in `.env`, `local.properties`, or environment variables (or the AI Studio Secrets panel):
+
+- `ADMOB_USE_PRODUCTION_IDS=true` (or alias `ADMOB_USE_PROD=true`)
+- `ADMOB_PROD_APP_ID=ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY`
+- `ADMOB_PROD_BANNER_AD_UNIT_ID=ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ`
+- `ADMOB_PROD_INTERSTITIAL_AD_UNIT_ID=ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ`
+- `ADMOB_PROD_NATIVE_AD_UNIT_ID=ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ`
+- `ADMOB_PROD_REWARDED_AD_UNIT_ID=ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ`
+
+Optional debug-only testing keys:
+
+- `ADMOB_TEST_DEVICE_IDS` (comma/space-separated hashed AdMob test device IDs)
+- `UMP_DEBUG_GEOGRAPHY_EEA=true` (forces EEA geography for UMP consent testing in debug builds)

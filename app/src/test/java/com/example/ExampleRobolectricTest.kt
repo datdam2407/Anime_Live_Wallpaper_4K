@@ -10,9 +10,11 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.SettingsDataStore
 import com.example.domain.model.AnimeCatalog
 import com.example.service.AnimeLiveWallpaperService
-import com.example.service.DelogoEffect
+import com.example.service.SpatialLiveWallpaperAlternateService
+import com.example.service.SpatialLiveWallpaperService
 import com.example.util.BitmapCropper
 import com.example.util.LiveDownloadState
+import com.example.util.LiveWallpaperApplyReceipt
 import com.example.util.LiveWallpaperHelper
 import com.example.util.MediaDownloadManager
 import com.kuroanimelivewallpapers.app.R
@@ -43,6 +45,7 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
         assertEquals("Kuro: Anime Live Wallpaper 4K", appName)
+        assertEquals("damtiendat24072000@gmail.com", context.getString(R.string.support_contact_email))
     }
 
     @Test
@@ -111,35 +114,131 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `delogo effect defaults cover bottom watermark band validly`() {
-        val effect = DelogoEffect()
-        assertTrue(effect.boxLeft < effect.boxRight)
-        assertTrue(effect.boxBottom < effect.boxTop)
-        assertEquals(0.20f, effect.boxLeft, 0.0001f)
-        assertEquals(0.80f, effect.boxRight, 0.0001f)
-        assertEquals(0.015f, effect.boxBottom, 0.0001f)
-        assertEquals(0.055f, effect.boxTop, 0.0001f)
+    fun `live wallpaper apply receipt confirms OEM RESULT_CANCELED and chooser fallback while rejecting stale receipts`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        LiveWallpaperApplyReceipt.clear(context)
+        val spatialPrimary = android.content.ComponentName(context, SpatialLiveWallpaperService::class.java)
+        val spatialAlt = android.content.ComponentName(context, SpatialLiveWallpaperAlternateService::class.java)
+        val livePrimary = android.content.ComponentName(context, AnimeLiveWallpaperService::class.java)
 
-        assertTrue(
-            DelogoEffect.isEmulatorDevice(
-                fingerprint = "google/sdk_gphone64_x86_64/emu64xa:15/AP31/123:userdebug/dev-keys",
-                model = "sdk_gphone64_x86_64",
-                hardware = "ranchu",
-            ),
-        )
+        try {
+            val launchTimeMs = 10_000L
+
+            // Stale receipt before pickerLaunchTimeMs must NOT confirm cancel
+            LiveWallpaperApplyReceipt.recordNonPreviewEngineActive(
+                context = context,
+                serviceClassName = spatialPrimary.className,
+                timestampMs = launchTimeMs - 500L,
+            )
+            assertFalse(
+                LiveWallpaperHelper.wasLiveWallpaperApplied(
+                    context = context,
+                    resultCode = android.app.Activity.RESULT_CANCELED,
+                    expectedComponent = spatialPrimary,
+                    wasAlreadyActiveBeforeLaunch = true,
+                    pickerLaunchTimeMs = launchTimeMs,
+                ),
+            )
+
+            // Fresh non-preview receipt >= pickerLaunchTimeMs confirms OEM RESULT_CANCELED even when already active
+            LiveWallpaperApplyReceipt.recordNonPreviewEngineActive(
+                context = context,
+                serviceClassName = spatialPrimary.className,
+                timestampMs = launchTimeMs + 150L,
+            )
+            assertTrue(
+                LiveWallpaperHelper.wasLiveWallpaperApplied(
+                    context = context,
+                    resultCode = android.app.Activity.RESULT_CANCELED,
+                    expectedComponent = spatialPrimary,
+                    wasAlreadyActiveBeforeLaunch = true,
+                    pickerLaunchTimeMs = launchTimeMs,
+                ),
+            )
+            // Also confirms spatial alias switching when alternate spatial service was requested
+            assertTrue(
+                LiveWallpaperHelper.wasLiveWallpaperApplied(
+                    context = context,
+                    resultCode = android.app.Activity.RESULT_CANCELED,
+                    expectedComponent = spatialAlt,
+                    wasAlreadyActiveBeforeLaunch = true,
+                    pickerLaunchTimeMs = launchTimeMs,
+                ),
+            )
+
+            // Chooser fallback accepts receipt from any KURO service >= chooser launch timestamp
+            val chooserLaunchMs = 20_000L
+            assertFalse(
+                LiveWallpaperHelper.wasLiveWallpaperApplied(
+                    context = context,
+                    resultCode = android.app.Activity.RESULT_CANCELED,
+                    expectedComponent = livePrimary,
+                    wasAlreadyActiveBeforeLaunch = true,
+                    pickerLaunchTimeMs = chooserLaunchMs,
+                    usedChooserFallback = true,
+                ),
+            )
+            LiveWallpaperApplyReceipt.recordNonPreviewEngineActive(
+                context = context,
+                serviceClassName = livePrimary.className,
+                timestampMs = chooserLaunchMs + 50L,
+            )
+            assertTrue(
+                LiveWallpaperHelper.wasLiveWallpaperApplied(
+                    context = context,
+                    resultCode = android.app.Activity.RESULT_CANCELED,
+                    expectedComponent = spatialAlt,
+                    wasAlreadyActiveBeforeLaunch = true,
+                    pickerLaunchTimeMs = chooserLaunchMs,
+                    usedChooserFallback = true,
+                ),
+            )
+        } finally {
+            LiveWallpaperApplyReceipt.clear(context)
+        }
+    }
+
+    @Test
+    fun `getNextSpatialLiveWallpaperComponent alternates between primary and alternate spatial services`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val primary = android.content.ComponentName(context, SpatialLiveWallpaperService::class.java)
+        val alternate = android.content.ComponentName(context, SpatialLiveWallpaperAlternateService::class.java)
+        assertTrue(LiveWallpaperHelper.isSpatialServiceComponent(primary))
+        assertTrue(LiveWallpaperHelper.isSpatialServiceComponent(alternate))
         assertFalse(
-            DelogoEffect.isEmulatorDevice(
-                fingerprint = "google/husky/husky:15/AP3A/123:user/release-keys",
-                model = "Pixel 8 Pro",
-                manufacturer = "Google",
-                brand = "google",
-                device = "husky",
-                product = "husky",
-                hardware = "husky",
+            LiveWallpaperHelper.isSpatialServiceComponent(
+                android.content.ComponentName(context, AnimeLiveWallpaperService::class.java),
             ),
         )
-        // Must execute safely against runtime Build props under Robolectric without throwing
-        DelogoEffect.isSupportedOnDevice()
+
+        ReflectionHelpers.setStaticField(ShadowWallpaperManager::class.java, "wallpaperInfo", null)
+        try {
+            assertEquals(primary.className, LiveWallpaperHelper.getNextSpatialLiveWallpaperComponent(context).className)
+
+            val primaryResolveInfo = context.packageManager.queryIntentServices(
+                Intent(WallpaperService.SERVICE_INTERFACE),
+                PackageManager.GET_META_DATA,
+            ).first { it.serviceInfo.name == primary.className }
+            ReflectionHelpers.setStaticField(
+                ShadowWallpaperManager::class.java,
+                "wallpaperInfo",
+                WallpaperInfo(context, primaryResolveInfo),
+            )
+            assertEquals(alternate.className, LiveWallpaperHelper.getNextSpatialLiveWallpaperComponent(context).className)
+
+            val altResolveInfo = context.packageManager.queryIntentServices(
+                Intent(WallpaperService.SERVICE_INTERFACE),
+                PackageManager.GET_META_DATA,
+            ).first { it.serviceInfo.name == alternate.className }
+            ReflectionHelpers.setStaticField(
+                ShadowWallpaperManager::class.java,
+                "wallpaperInfo",
+                WallpaperInfo(context, altResolveInfo),
+            )
+            assertEquals(primary.className, LiveWallpaperHelper.getNextSpatialLiveWallpaperComponent(context).className)
+        } finally {
+            ReflectionHelpers.setStaticField(ShadowWallpaperManager::class.java, "wallpaperInfo", null)
+        }
     }
 
     @Test
@@ -585,5 +684,157 @@ class ExampleRobolectricTest {
         assertFalse(tagNames.contains("solo"))
         assertFalse(tagNames.contains("leveling"))
         assertFalse(tagNames.contains("clover"))
+    }
+
+    @Test
+    fun `BitmapCropper tunes decode ceiling by RAM class and retries OOM at 75 percent then 50 percent`() {
+        // Low-RAM cap: 2048px
+        assertEquals(2048, BitmapCropper.resolveMaxDecodeEdgePx(isLowRamDevice = true, memoryClass = 256, largeMemoryClass = 512))
+        assertEquals(2048, BitmapCropper.resolveMaxDecodeEdgePx(isLowRamDevice = false, memoryClass = 192, largeMemoryClass = 512))
+        // Mid-range cap: 2560px
+        assertEquals(2560, BitmapCropper.resolveMaxDecodeEdgePx(isLowRamDevice = false, memoryClass = 256, largeMemoryClass = 384))
+        // High-RAM or Original Gallery export: 4096px
+        assertEquals(4096, BitmapCropper.resolveMaxDecodeEdgePx(isLowRamDevice = false, memoryClass = 384, largeMemoryClass = 512))
+        assertEquals(
+            4096,
+            BitmapCropper.resolveMaxDecodeEdgePx(
+                isLowRamDevice = false,
+                memoryClass = 256,
+                largeMemoryClass = 384,
+                forOriginalGalleryExport = true,
+            ),
+        )
+
+        // OOM retry: 100% OOM -> 75% succeeds
+        val attempted75 = mutableListOf<Pair<Int, Int>>()
+        val bmp75 = BitmapCropper.createBitmapOomSafe(1000, 2000) { w, h, cfg ->
+            attempted75 += (w to h)
+            if (attempted75.size == 1) throw OutOfMemoryError("Simulated OOM at 100%")
+            android.graphics.Bitmap.createBitmap(w, h, cfg)
+        }
+        try {
+            assertEquals(listOf(1000 to 2000, 750 to 1500), attempted75)
+            assertEquals(750, bmp75.width)
+            assertEquals(1500, bmp75.height)
+        } finally {
+            bmp75.recycle()
+        }
+
+        // OOM retry: 100% & 75% OOM -> 50% succeeds
+        val attempted50 = mutableListOf<Pair<Int, Int>>()
+        val bmp50 = BitmapCropper.createBitmapOomSafe(1000, 2000) { w, h, cfg ->
+            attempted50 += (w to h)
+            if (attempted50.size <= 2) throw OutOfMemoryError("Simulated OOM at attempt ${attempted50.size}")
+            android.graphics.Bitmap.createBitmap(w, h, cfg)
+        }
+        try {
+            assertEquals(listOf(1000 to 2000, 750 to 1500, 500 to 1000), attempted50)
+            assertEquals(500, bmp50.width)
+            assertEquals(1000, bmp50.height)
+        } finally {
+            bmp50.recycle()
+        }
+    }
+
+    @Test
+    fun `BitmapCropper respects tablet orientation and builds EXIF orientation matrices`() {
+        // Compact phone (392dp shortest edge) forces portrait even when raw bounds are landscape
+        assertEquals(1080 to 2400, BitmapCropper.resolveTargetScreenSize(2400, 1080, density = 2.75f))
+        // Tablet (800dp shortest edge) respects landscape orientation
+        assertEquals(2560 to 1600, BitmapCropper.resolveTargetScreenSize(2560, 1600, density = 2.0f))
+        // Unfolded foldable (673dp shortest edge) respects actual orientation
+        assertEquals(2208 to 1768, BitmapCropper.resolveTargetScreenSize(2208, 1768, density = 2.625f))
+
+        // EXIF transform matrices
+        assertEquals(null, BitmapCropper.buildExifTransformMatrix(android.media.ExifInterface.ORIENTATION_NORMAL))
+        assertTrue(BitmapCropper.buildExifTransformMatrix(android.media.ExifInterface.ORIENTATION_ROTATE_90) != null)
+        assertTrue(BitmapCropper.buildExifTransformMatrix(android.media.ExifInterface.ORIENTATION_ROTATE_180) != null)
+        assertTrue(BitmapCropper.buildExifTransformMatrix(android.media.ExifInterface.ORIENTATION_ROTATE_270) != null)
+        assertTrue(BitmapCropper.buildExifTransformMatrix(android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL) != null)
+    }
+
+    @Test
+    fun `legacy API 24-28 gallery save writes to Pictures KuroWall and returns valid Uri`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cropper = BitmapCropper(context, OkHttpClient())
+        val payload = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+        val fileName = "KuroWall_legacy_test_${System.currentTimeMillis()}.jpg"
+
+        val uri = cropper.saveLegacyImageToPublicGallery(
+            dirType = android.os.Environment.DIRECTORY_PICTURES,
+            fileName = fileName,
+            mimeType = "image/jpeg",
+        ) { out ->
+            out.write(payload)
+        }
+        assertTrue(uri.toString().isNotBlank())
+        @Suppress("DEPRECATION")
+        val savedFile = java.io.File(
+            java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES), "KuroWall"),
+            fileName,
+        )
+        try {
+            assertTrue("Expected legacy saved file to exist at ${savedFile.absolutePath}", savedFile.exists())
+            assertEquals(payload.size.toLong(), savedFile.length())
+        } finally {
+            savedFile.delete()
+        }
+    }
+
+    @Test
+    fun `SpatialDepthGlProgram normalizeAngleDelta prevents pi wrap-around jumps`() {
+        val pi = kotlin.math.PI.toFloat()
+        // Crossing from +3.10 rad to -3.10 rad is a small +0.083 rad delta, not -6.20 rad
+        val posCross = com.example.spatial.SpatialDepthGlProgram.normalizeAngleDelta(-3.10f - 3.10f)
+        assertTrue("Expected small positive delta near +0.083, got $posCross", posCross in 0.08f..0.09f)
+
+        // Crossing from -3.10 rad to +3.10 rad is a small -0.083 rad delta, not +6.20 rad
+        val negCross = com.example.spatial.SpatialDepthGlProgram.normalizeAngleDelta(3.10f - (-3.10f))
+        assertTrue("Expected small negative delta near -0.083, got $negCross", negCross in -0.09f..-0.08f)
+
+        // Small normal deltas stay unchanged
+        val normalDelta = com.example.spatial.SpatialDepthGlProgram.normalizeAngleDelta(0.25f)
+        assertEquals(0.25f, normalDelta, 0.0001f)
+
+        // Full 2*pi rotation normalizes to 0
+        val fullTurn = com.example.spatial.SpatialDepthGlProgram.normalizeAngleDelta(2f * pi)
+        assertEquals(0f, fullTurn, 0.0001f)
+    }
+
+    @Test
+    fun `SpatialDepthGlRenderer recycles only detached bitmap copies on replacement and clearPendingBitmaps`() {
+        val renderer = com.example.spatial.SpatialDepthGlRenderer()
+        val detachedColor1 = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        val coilOwnedDepth1 = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        val detachedColor2 = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        val detachedDepth2 = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+
+        try {
+            renderer.setBitmaps(
+                color = detachedColor1,
+                depth = coilOwnedDepth1,
+                recycleColorAfterUpload = true,
+                recycleDepthAfterUpload = false,
+            )
+            // Replacing pending bitmaps before GL upload must recycle detachedColor1, never coilOwnedDepth1
+            renderer.setBitmaps(
+                color = detachedColor2,
+                depth = detachedDepth2,
+                recycleColorAfterUpload = true,
+                recycleDepthAfterUpload = true,
+            )
+            assertTrue(detachedColor1.isRecycled)
+            assertFalse(coilOwnedDepth1.isRecycled)
+            assertFalse(detachedColor2.isRecycled)
+            assertFalse(detachedDepth2.isRecycled)
+
+            // Clearing pending bitmaps on dispose must recycle remaining detached copies
+            renderer.clearPendingBitmaps()
+            assertTrue(detachedColor2.isRecycled)
+            assertTrue(detachedDepth2.isRecycled)
+            assertFalse(coilOwnedDepth1.isRecycled)
+        } finally {
+            if (!coilOwnedDepth1.isRecycled) coilOwnedDepth1.recycle()
+        }
     }
 }

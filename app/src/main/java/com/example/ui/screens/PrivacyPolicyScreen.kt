@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +34,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -45,10 +45,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.KuroIcons
 import com.kuroanimelivewallpapers.app.R
 
 internal const val PRIVACY_POLICY_WEB_URL = "https://codewjollyd.netlify.app/privacy"
-internal const val PRIVACY_POLICY_CONTACT_EMAIL = "damtiendat24072000@gmail.com"
 
 @Immutable
 internal data class PrivacyPolicySubsection(
@@ -64,13 +64,13 @@ internal data class PrivacyPolicySection(
     val subsections: List<PrivacyPolicySubsection> = emptyList(),
 )
 
-internal val OFFICIAL_PRIVACY_POLICY_SECTIONS: List<PrivacyPolicySection> = listOf(
+internal fun buildOfficialPrivacyPolicySections(contactEmail: String): List<PrivacyPolicySection> = listOf(
     PrivacyPolicySection(
         number = 1,
         title = "1. Introduction",
         paragraphs = listOf(
             "Welcome to Kuro Anime Live Wallpapers 4K, developed and published by JollyD App (\"we\", \"our\", or \"us\"). We respect your privacy and are committed to protecting your information while you browse, preview, download, and apply static, live, 3D spatial, double, and matching anime wallpapers.",
-            "This Privacy Policy explains what information is collected, how it is used, what permissions the app requires, and the choices available to you. If you have any questions regarding this policy, please contact us at $PRIVACY_POLICY_CONTACT_EMAIL.",
+            "This Privacy Policy explains what information is collected, how it is used, what permissions the app requires, and the choices available to you. If you have any questions regarding this policy, please contact us at $contactEmail.",
         ),
     ),
     PrivacyPolicySection(
@@ -83,11 +83,11 @@ internal val OFFICIAL_PRIVACY_POLICY_SECTIONS: List<PrivacyPolicySection> = list
             ),
             PrivacyPolicySubsection(
                 title = "2.2 App usage data",
-                body = "We collect aggregated, non-personally identifiable usage metrics such as screens visited, feature engagement, and general browsing activity to improve wallpaper discovery and app stability. Your bookmarked favorites, recent search terms, and preferences (such as Wi-Fi-only downloads) are stored locally on your device.",
+                body = "Your bookmarked favorites, recent search terms, and preferences (such as Wi-Fi-only downloads) are stored locally on your device using Android Room and DataStore storage. We do not operate a separate first-party analytics server to track your browsing history.",
             ),
             PrivacyPolicySubsection(
                 title = "2.3 Device and technical data",
-                body = "Diagnostic and advertising SDKs may automatically collect limited technical details including device model, Android OS version, language, screen resolution, app version, crash stack traces, performance diagnostics, and resettable advertising identifiers in accordance with your consent choices.",
+                body = "When you browse wallpapers or view advertisements, Google AdMob, Google’s User Messaging Platform (UMP), and our HTTPS content delivery networks (CDNs) may receive limited technical details including device model, Android OS version, language, screen resolution, app version, IP address, and resettable advertising identifiers in accordance with your consent choices.",
             ),
             PrivacyPolicySubsection(
                 title = "2.4 Device permissions and wallpaper features",
@@ -114,10 +114,10 @@ internal val OFFICIAL_PRIVACY_POLICY_SECTIONS: List<PrivacyPolicySection> = list
         number = 4,
         title = "4. Advertising and third-party services",
         paragraphs = listOf(
-            "To support ongoing development and server bandwidth, Kuro Anime Live Wallpapers 4K integrates trusted third-party services from Google:",
-            "• Google AdMob: Serves banner, native, interstitial, and rewarded advertisements. AdMob may use device identifiers, IP-derived approximate location, and ad interaction signals to deliver personalized or non-personalized ads based on your consent via Google’s User Messaging Platform (UMP) for GDPR/EEA/UK and applicable privacy frameworks.\n" +
-                "• Firebase Analytics & Firebase Crashlytics: Collects anonymized usage analytics and crash reports to help us detect bugs, prevent crashes, and improve overall performance.",
-            "These third-party providers process data under their own privacy policies, including Google’s Privacy Policy (https://policies.google.com/privacy).",
+            "To support ongoing development and server bandwidth, Kuro Anime Live Wallpapers 4K integrates Google Mobile Ads (AdMob) and Google’s User Messaging Platform (UMP):",
+            "• Google AdMob: Serves banner, native, interstitial, and rewarded advertisements. AdMob may use resettable advertising identifiers, IP-derived approximate location, and ad interaction signals to deliver personalized or non-personalized ads in accordance with your consent choices.\n" +
+                "• Google User Messaging Platform (UMP): Manages GDPR/EEA/UK and applicable regional privacy consent prompts and records your ad consent preferences.",
+            "These Google services process data under Google’s Privacy Policy (https://policies.google.com/privacy).",
         ),
     ),
     PrivacyPolicySection(
@@ -132,8 +132,8 @@ internal val OFFICIAL_PRIVACY_POLICY_SECTIONS: List<PrivacyPolicySection> = list
         number = 6,
         title = "6. Data storage and retention",
         paragraphs = listOf(
-            "Favorites, local settings, search history, and temporary image/video caches are stored locally on your device. You can remove cached thumbnails and temporary live video files at any time via Settings → Clear Cache, or erase all local app data by clearing app storage or uninstalling the application.",
-            "Support emails sent to us are retained only as long as needed to address your request or comply with legal obligations. Analytics and crash diagnostics retained by Firebase and AdMob follow Google’s standard retention schedules.",
+            "Favorites, local settings, search history, and temporary image/video caches are stored locally on your device using Android Room and DataStore storage. You can remove cached thumbnails and temporary live video files at any time via Settings → Clear Cache, or erase all local app data by clearing app storage or uninstalling the application.",
+            "Support emails sent to us are retained only as long as needed to address your request or comply with legal obligations. Advertising and consent data processed by Google AdMob and Google’s User Messaging Platform (UMP) follows Google’s standard retention schedules.",
         ),
     ),
     PrivacyPolicySection(
@@ -147,8 +147,8 @@ internal val OFFICIAL_PRIVACY_POLICY_SECTIONS: List<PrivacyPolicySection> = list
         number = 8,
         title = "8. Data sharing and transfers",
         paragraphs = listOf(
-            "We do not sell, rent, or trade your personal information to third parties. Limited technical, crash, and advertising data is shared only with essential service providers (such as Google AdMob and Firebase) strictly to operate analytics, stability reporting, and advertising services, or when required by applicable law.",
-            "Because our third-party infrastructure providers operate globally, technical data may be processed on servers located outside your country of residence under appropriate data protection safeguards.",
+            "We do not sell, rent, or trade your personal information to third parties. Limited technical and advertising data is shared only with Google AdMob and Google’s User Messaging Platform (UMP) strictly to manage ad consent and serve advertisements, and standard HTTPS requests are sent to external content delivery networks (CDNs) to fetch wallpaper catalogs and media, or when required by applicable law.",
+            "Because our advertising and CDN infrastructure providers operate globally, technical data may be processed on servers located outside your country of residence under appropriate data protection safeguards.",
         ),
     ),
     PrivacyPolicySection(
@@ -159,7 +159,7 @@ internal val OFFICIAL_PRIVACY_POLICY_SECTIONS: List<PrivacyPolicySection> = list
             "• Ad Consent Preferences: Where required by law, you can update or withdraw your personalized ad consent at any time via Settings → Ad Privacy Options.\n" +
                 "• Advertising ID Controls: You may reset or delete your Android Advertising ID in your device’s Settings → Google → Ads.\n" +
                 "• Local Data & Permissions: You can clear cached files in Settings, delete saved favorites inside the app, or revoke optional permissions in Android Settings.\n" +
-                "• Access & Deletion Requests: You may contact us at $PRIVACY_POLICY_CONTACT_EMAIL to request access to or deletion of any email correspondence you have sent us.",
+                "• Access & Deletion Requests: You may contact us at $contactEmail to request access to or deletion of any email correspondence you have sent us.",
         ),
     ),
     PrivacyPolicySection(
@@ -173,15 +173,15 @@ internal val OFFICIAL_PRIVACY_POLICY_SECTIONS: List<PrivacyPolicySection> = list
         number = 11,
         title = "11. Children’s privacy",
         paragraphs = listOf(
-            "Kuro Anime Live Wallpapers 4K is not directed to children under the age of 13 (or the minimum age required by applicable local law). We do not knowingly collect personally identifiable information from children under 13. If you are a parent or guardian and believe your child has provided personal information to us via email or support channels, please contact us at $PRIVACY_POLICY_CONTACT_EMAIL so we can promptly delete it.",
+            "Kuro Anime Live Wallpapers 4K is not directed to children under the age of 13 (or the minimum age required by applicable local law). We do not knowingly collect personally identifiable information from children under 13. If you are a parent or guardian and believe your child has provided personal information to us via email or support channels, please contact us at $contactEmail so we can promptly delete it.",
         ),
     ),
     PrivacyPolicySection(
         number = 12,
         title = "12. Contact us",
         paragraphs = listOf(
-            "If you have any questions, privacy requests, or feedback about Kuro Anime Live Wallpapers 4K, please contact JollyD App at:\nEmail: $PRIVACY_POLICY_CONTACT_EMAIL",
-            "Copyright & Content Removal Requests: All fan artworks and live loops belong to their respective creators and copyright holders. If you are a rights holder and would like artist attribution updated or specific content removed, please email $PRIVACY_POLICY_CONTACT_EMAIL with the wallpaper title/identifier and verification of ownership, and we will review and process your request promptly.",
+            "If you have any questions, privacy requests, or feedback about Kuro Anime Live Wallpapers 4K, please contact JollyD App at:\nEmail: $contactEmail",
+            "Copyright & Content Removal Requests: All fan artworks and live loops belong to their respective creators and copyright holders. If you are a rights holder and would like artist attribution updated or specific content removed, please email $contactEmail with the wallpaper title/identifier and verification of ownership, and we will review and process your request promptly.",
         ),
     ),
     PrivacyPolicySection(
@@ -209,6 +209,10 @@ fun PrivacyPolicyScreen(
 ) {
     BackHandler(onBack = onBack)
     val uriHandler = LocalUriHandler.current
+    val contactEmail = stringResource(id = R.string.support_contact_email)
+    val policySections = remember(contactEmail) {
+        buildOfficialPrivacyPolicySections(contactEmail)
+    }
 
     Column(
         modifier = modifier
@@ -303,7 +307,7 @@ fun PrivacyPolicyScreen(
                 }
 
                 items(
-                    items = OFFICIAL_PRIVACY_POLICY_SECTIONS,
+                    items = policySections,
                     key = { section -> "privacy_section_${section.number}" },
                 ) { section ->
                     Column(
@@ -386,7 +390,7 @@ fun PrivacyPolicyScreen(
                                 .testTag("privacy_policy_open_web_button"),
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                imageVector = KuroIcons.OpenInNew,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                             )

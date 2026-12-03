@@ -28,19 +28,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bluetooth
-import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.ChatBubble
-import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.DoNotDisturbOn
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -87,15 +78,16 @@ import coil.size.Scale
 import com.example.core.util.UserFacingErrorMapper
 import com.example.domain.model.AppWallpaper
 import com.example.ui.components.ShimmerBox
+import com.example.ui.components.rememberSharedShimmerOffset
 import com.example.ui.theme.CrimsonBlade
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkWhite
+import com.example.ui.theme.KuroIcons
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.PremiumGold
-import kotlin.math.abs
 
 private val RATING_FALLBACK_ACCENTS = listOf(
     Color(0xFF7C4DFF),
@@ -115,7 +107,7 @@ internal fun resolveMaterialYouSeed(wallpaper: AppWallpaper): Color {
         val parsed = runCatching { Color(AndroidColor.parseColor(normalized)) }.getOrNull()
         if (parsed != null) return parsed
     }
-    val idx = abs(wallpaper.id.hashCode()) % RATING_FALLBACK_ACCENTS.size
+    val idx = (wallpaper.id.hashCode() and Int.MAX_VALUE) % RATING_FALLBACK_ACCENTS.size
     return RATING_FALLBACK_ACCENTS[idx]
 }
 
@@ -177,6 +169,7 @@ fun RatingWallpapersFeed(
     ) {
         when {
             isLoading && safeItems.isEmpty() -> {
+                val sharedShimmerOffset = rememberSharedShimmerOffset()
                 LazyColumn(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -185,9 +178,11 @@ fun RatingWallpapersFeed(
                 ) {
                     items(
                         count = 4,
+                        key = { idx -> "rating_shimmer_$idx" },
                         contentType = { "rating_shimmer_card" },
                     ) {
                         ShimmerBox(
+                            sharedOffsetState = sharedShimmerOffset,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .widthIn(max = 560.dp)
@@ -328,7 +323,7 @@ private fun RatingThreePhoneShowcaseCard(
                     .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.WorkspacePremium,
+                    imageVector = KuroIcons.WorkspacePremium,
                     contentDescription = "Top rated #$rank",
                     tint = Color(0xFF1A1200),
                     modifier = Modifier.size(16.dp),
@@ -669,9 +664,9 @@ private fun RatingHomescreenPhoneMockup(
             ) {
                 val dockIcons = listOf(
                     Icons.Rounded.Call to Color(0xFF4CAF50),
-                    Icons.Rounded.ChatBubble to Color(0xFF29B6F6),
-                    Icons.Rounded.Public to accentColor,
-                    Icons.Rounded.PhotoCamera to Color(0xFFFF7043),
+                    KuroIcons.ChatBubble to Color(0xFF29B6F6),
+                    KuroIcons.Public to accentColor,
+                    KuroIcons.PhotoCamera to Color(0xFFFF7043),
                 )
                 dockIcons.forEach { (icon, tint) ->
                     Box(
@@ -757,7 +752,7 @@ private fun RatingQuickSettingsPhoneMockup(
                     .padding(end = 3.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Brightness6,
+                    imageVector = KuroIcons.Brightness6,
                     contentDescription = null,
                     tint = Color(0xFF121218),
                     modifier = Modifier.size(7.dp),
@@ -771,7 +766,7 @@ private fun RatingQuickSettingsPhoneMockup(
             modifier = Modifier.fillMaxWidth(),
         ) {
             QuickSettingsTilePill(
-                icon = Icons.Rounded.Wifi,
+                icon = KuroIcons.Wifi,
                 label = "Wi-Fi",
                 active = true,
                 accentColor = accentColor,
@@ -779,7 +774,7 @@ private fun RatingQuickSettingsPhoneMockup(
                 modifier = Modifier.weight(1f),
             )
             QuickSettingsTilePill(
-                icon = Icons.Rounded.Bluetooth,
+                icon = KuroIcons.Bluetooth,
                 label = "BT",
                 active = true,
                 accentColor = accentColor,
@@ -792,7 +787,7 @@ private fun RatingQuickSettingsPhoneMockup(
             modifier = Modifier.fillMaxWidth(),
         ) {
             QuickSettingsTilePill(
-                icon = Icons.Rounded.DarkMode,
+                icon = KuroIcons.DarkMode,
                 label = "Dark",
                 active = true,
                 accentColor = accentColor,
@@ -800,7 +795,7 @@ private fun RatingQuickSettingsPhoneMockup(
                 modifier = Modifier.weight(1f),
             )
             QuickSettingsTilePill(
-                icon = Icons.Rounded.DoNotDisturbOn,
+                icon = KuroIcons.DoNotDisturbOn,
                 label = "DND",
                 active = false,
                 accentColor = accentColor,
@@ -911,7 +906,7 @@ private fun RatingEmptyState(
                         .border(1.dp, PremiumGold.copy(alpha = 0.45f), CircleShape),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.WorkspacePremium,
+                        imageVector = KuroIcons.WorkspacePremium,
                         contentDescription = null,
                         tint = PremiumGold,
                         modifier = Modifier.size(28.dp),

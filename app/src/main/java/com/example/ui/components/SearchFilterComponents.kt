@@ -24,12 +24,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.LocalMovies
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Tag
+import com.example.ui.theme.KuroIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -226,17 +224,17 @@ fun SearchSuggestionStrip(
             ) { index, suggestion ->
                 val (icon, accentColor, containerColor) = when (suggestion.type) {
                     SearchSuggestionType.CATEGORY -> Triple(
-                        Icons.Rounded.AutoAwesome,
+                        KuroIcons.AutoAwesome,
                         PremiumGold,
                         PremiumGoldSurface,
                     )
                     SearchSuggestionType.SERIES -> Triple(
-                        Icons.Rounded.LocalMovies,
+                        KuroIcons.LocalMovies,
                         ElectricViolet,
                         ElectricViolet.copy(alpha = 0.16f),
                     )
                     SearchSuggestionType.TAG -> Triple(
-                        Icons.Rounded.Tag,
+                        KuroIcons.Tag,
                         CyberCyan,
                         CyberCyanContainer.copy(alpha = 0.65f),
                     )
@@ -433,7 +431,7 @@ fun LiveCatalogFilterSection(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Tag,
+                    imageVector = KuroIcons.Tag,
                     contentDescription = null,
                     tint = CyberCyan,
                     modifier = Modifier.size(16.dp),
@@ -617,7 +615,7 @@ fun StaticCatalogFilterSection(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Tag,
+                    imageVector = KuroIcons.Tag,
                     contentDescription = null,
                     tint = ElectricViolet,
                     modifier = Modifier.size(16.dp),

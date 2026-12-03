@@ -143,20 +143,23 @@ class WallpaperRepository(
     }
 
     suspend fun removeFavorites(ids: Collection<String>) = withContext(Dispatchers.IO) {
-        ids.distinct().forEach { id ->
-            if (id.isNotBlank()) {
-                wallpaperDao.deleteFavoriteById(id)
-            }
-        }
+        val cleanIds = ids
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (cleanIds.isEmpty()) return@withContext
+        wallpaperDao.deleteFavoritesInTransaction(cleanIds)
     }
 
     suspend fun restoreFavorites(wallpapers: List<AppWallpaper>) = withContext(Dispatchers.IO) {
+        if (wallpapers.isEmpty()) return@withContext
         val baseClock = clock()
-        wallpapers.distinctBy { it.id }.forEachIndexed { index, wallpaper ->
+        val entities = wallpapers.distinctBy { it.id }.mapIndexed { index, wallpaper ->
             val restoredSavedAt = lastKnownFavoriteSavedAt[wallpaper.id] ?: (baseClock + index)
             lastKnownFavoriteSavedAt[wallpaper.id] = restoredSavedAt
-            wallpaperDao.insertFavorite(wallpaper.toFavoriteEntity(savedAt = restoredSavedAt))
+            wallpaper.toFavoriteEntity(savedAt = restoredSavedAt)
         }
+        wallpaperDao.insertFavoritesInTransaction(entities)
     }
 
     suspend fun clearCache() = withContext(Dispatchers.IO) {
@@ -786,24 +789,26 @@ class WallpaperRepository(
         val liveWallpapers = mutableListOf<AppWallpaper>()
 
         results.forEach { response ->
-            response.body()?.data?.children?.forEach { child ->
-                val post = child.data
-                if (post.over18) return@forEach
+            response.body()?.data?.children.orEmpty().forEach { child ->
+                val post = child.data ?: return@forEach
+                val postId = post.id?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+                if (post.over18 == true) return@forEach
 
                 val mp4Url = extractMp4Url(post) ?: return@forEach
                 val thumb = resolveRedditThumbnail(post) ?: return@forEach
                 val videoMeta = post.secureMedia?.redditVideo
                     ?: post.media?.redditVideo
                     ?: post.preview?.redditVideoPreview
-                val previewSource = post.preview?.images?.firstOrNull()?.source
+                val previewSource = post.preview?.images.orEmpty().firstOrNull()?.source
                 val w = (videoMeta?.width ?: previewSource?.width ?: 1080).coerceAtLeast(480)
                 val h = (videoMeta?.height ?: previewSource?.height ?: 1920).coerceAtLeast(640)
 
-                val displaySeries = if (isHomeTrending) post.title.ifBlank { "Live Anime" } else query
+                val postTitle = post.title.orEmpty()
+                val displaySeries = if (isHomeTrending) postTitle.ifBlank { "Live Anime" } else query
                 liveWallpapers.add(
                     AppWallpaper(
-                        id = "live_${post.id}",
-                        title = post.title.ifBlank { "$displaySeries Live Loop" },
+                        id = "live_$postId",
+                        title = postTitle.ifBlank { "$displaySeries Live Loop" },
                         animeSeries = displaySeries,
                         imageUrl = thumb,
                         thumbnailUrl = thumb,
@@ -874,8 +879,9 @@ class WallpaperRepository(
     }
 
     private fun extractMp4Url(post: RedditPost): String? {
-        if (post.url.substringBefore("?").endsWith(".mp4", ignoreCase = true)) {
-            sanitizeHttpsUrl(post.url)?.let { return it }
+        val rawUrl = post.url.orEmpty()
+        if (rawUrl.substringBefore("?").endsWith(".mp4", ignoreCase = true)) {
+            sanitizeHttpsUrl(rawUrl)?.let { return it }
         }
         val redditVideo = post.secureMedia?.redditVideo
             ?: post.media?.redditVideo
@@ -885,7 +891,7 @@ class WallpaperRepository(
             return fallback
         }
         val mp4Variant = sanitizeHttpsUrl(
-            post.preview?.images?.firstOrNull()?.variants?.mp4?.source?.url,
+            post.preview?.images.orEmpty().firstOrNull()?.variants?.mp4?.source?.url,
         )
         if (mp4Variant != null) {
             return mp4Variant
@@ -894,11 +900,11 @@ class WallpaperRepository(
     }
 
     private fun resolveRedditThumbnail(post: RedditPost): String? {
-        val resolutions = post.preview?.images?.firstOrNull()?.resolutions.orEmpty()
-        val medium = resolutions.firstOrNull { it.width in 320..720 } ?: resolutions.lastOrNull()
+        val resolutions = post.preview?.images.orEmpty().firstOrNull()?.resolutions.orEmpty()
+        val medium = resolutions.firstOrNull { (it.width ?: 0) in 320..720 } ?: resolutions.lastOrNull()
         sanitizeHttpsUrl(medium?.url)?.let { return it }
         sanitizeHttpsUrl(post.thumbnail)?.let { return it }
-        return sanitizeHttpsUrl(post.preview?.images?.firstOrNull()?.source?.url)
+        return sanitizeHttpsUrl(post.preview?.images.orEmpty().firstOrNull()?.source?.url)
     }
 
     private fun buildCacheKey(

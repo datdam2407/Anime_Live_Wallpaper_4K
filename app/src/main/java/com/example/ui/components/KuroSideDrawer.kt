@@ -37,17 +37,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FilterFrames
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.PlayCircleFilled
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
+import com.example.ui.theme.KuroIcons
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -256,6 +250,9 @@ fun KuroSideDrawer(
                     .fillMaxHeight()
                     .testTag("kuro_side_drawer"),
             ) {
+                val safeCategories = remember(categories) {
+                    categories.distinctBy { it.name.lowercase() }
+                }
                 LazyColumn(
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -498,7 +495,7 @@ fun KuroSideDrawer(
                                 modifier = Modifier.testTag("drawer_categories_count_badge"),
                             ) {
                                 Text(
-                                    text = "${categories.size}",
+                                    text = "${safeCategories.size}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = CrimsonBlade,
                                     fontWeight = FontWeight.Bold,
@@ -509,7 +506,6 @@ fun KuroSideDrawer(
                     }
 
                     // Category rows
-                    val safeCategories = categories.distinctBy { it.name.lowercase() }
                     items(
                         items = safeCategories,
                         key = { "drawer_cat_${it.name.lowercase()}" },
@@ -544,13 +540,13 @@ private fun DrawerWallpaperTabTile(
     modifier: Modifier = Modifier,
 ) {
     val icon: ImageVector = when (tab) {
-        HomeTab.DISCOVER -> Icons.Rounded.Explore
-        HomeTab.ARTWORKS -> Icons.Rounded.Image
-        HomeTab.LIVE -> Icons.Rounded.PlayCircleFilled
-        HomeTab.DOUBLE -> Icons.Rounded.FilterFrames
+        HomeTab.DISCOVER -> KuroIcons.Explore
+        HomeTab.ARTWORKS -> KuroIcons.Image
+        HomeTab.LIVE -> KuroIcons.PlayCircleFilled
+        HomeTab.DOUBLE -> KuroIcons.FilterFrames
         HomeTab.MATCHING -> Icons.Rounded.Favorite
-        HomeTab.SPATIAL_3D -> Icons.Rounded.Layers
-        HomeTab.AI_ART -> Icons.Rounded.AutoAwesome
+        HomeTab.SPATIAL_3D -> KuroIcons.Layers
+        HomeTab.AI_ART -> KuroIcons.AutoAwesome
         HomeTab.RATING -> Icons.Rounded.Star
     }
 
@@ -613,7 +609,7 @@ private fun DrawerCategoryRow(
             modifier = Modifier.weight(1f),
         ) {
             Icon(
-                imageVector = Icons.Rounded.Category,
+                imageVector = KuroIcons.Category,
                 contentDescription = null,
                 tint = if (item.isDynamicFromJson) CrimsonBlade else InkMuted,
                 modifier = Modifier.size(17.dp),

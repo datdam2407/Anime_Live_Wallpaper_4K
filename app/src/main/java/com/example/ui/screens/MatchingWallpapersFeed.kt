@@ -28,13 +28,8 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Group
-import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.LocalFireDepartment
-import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -43,12 +38,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,13 +75,16 @@ import com.example.domain.model.MatchingFilterTab
 import com.example.domain.model.MatchingPart
 import com.example.domain.model.MatchingWallpaperItem
 import com.example.ui.components.ShimmerBox
+import com.example.ui.components.rememberSharedShimmerOffset
 import com.example.ui.theme.CrimsonBlade
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkWhite
+import com.example.ui.theme.KuroIcons
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianVoid
 import com.kuroanimelivewallpapers.app.R
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 private val MATCHING_PHONE_DARK_BACKDROP = Color(0xFF0E0D15)
 
@@ -97,11 +100,14 @@ fun MatchingWallpapersFeed(
     scrollToTopSignal: Int = 0,
     scrollToTopTick: Int = 0,
     isActivePage: Boolean = true,
-    favoriteIds: Set<String> = emptySet(),
+    favoriteIdsState: State<Set<String>> = remember { mutableStateOf(emptySet()) },
     onToggleFavorite: (MatchingWallpaperItem) -> Unit = {},
+    savedPageIndex: Int = 0,
+    onPageChanged: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val latestOnPageChanged by rememberUpdatedState(onPageChanged)
     val safeItems = remember(items) {
         items
             .filter { item -> item.parts.isNotEmpty() }
@@ -116,6 +122,7 @@ fun MatchingWallpapersFeed(
 
         when {
             isLoading && safeItems.isEmpty() -> {
+                val sharedShimmerOffset = rememberSharedShimmerOffset()
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
@@ -124,7 +131,7 @@ fun MatchingWallpapersFeed(
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                 ) {
                     repeat(2) {
-                        MatchingShowcaseSkeleton()
+                        MatchingShowcaseSkeleton(sharedShimmerOffset = sharedShimmerOffset)
                     }
                 }
             }
@@ -146,9 +153,16 @@ fun MatchingWallpapersFeed(
             else -> {
                 key(selectedFilterTab) {
                     val pagerState = rememberPagerState(
-                        initialPage = 0,
+                        initialPage = savedPageIndex.coerceIn(0, (safeItems.size - 1).coerceAtLeast(0)),
                         pageCount = { safeItems.size },
                     )
+                    LaunchedEffect(pagerState) {
+                        snapshotFlow { pagerState.settledPage }
+                            .distinctUntilChanged()
+                            .collect { settled ->
+                                latestOnPageChanged(settled)
+                            }
+                    }
                     var lastHandledFeedSignal by rememberSaveable(selectedFilterTab.name) {
                         mutableIntStateOf(scrollToTopSignal)
                     }
@@ -228,10 +242,13 @@ fun MatchingWallpapersFeed(
                             .testTag("matching_wallpapers_list"),
                     ) { page ->
                         val item = safeItems.getOrNull(page) ?: return@VerticalPager
+                        val isFavorite by remember(item.id, favoriteIdsState) {
+                            derivedStateOf { item.isFavoritedIn(favoriteIdsState.value) }
+                        }
                         MatchingShowcaseCard(
                             item = item,
                             onClick = { onItemClick(item) },
-                            isFavorite = item.isFavoritedIn(favoriteIds),
+                            isFavorite = isFavorite,
                             onToggleFavorite = onToggleFavorite,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -263,11 +280,11 @@ private fun MatchingFilterBar(
         ) { tab ->
             val isSelected = tab == selectedTab
             val icon = when (tab) {
-                MatchingFilterTab.HOT -> Icons.Rounded.LocalFireDepartment
-                MatchingFilterTab.NEW -> Icons.Rounded.AutoAwesome
+                MatchingFilterTab.HOT -> KuroIcons.LocalFireDepartment
+                MatchingFilterTab.NEW -> KuroIcons.AutoAwesome
                 MatchingFilterTab.COUPLE -> Icons.Rounded.Favorite
-                MatchingFilterTab.TWO_FRIENDS -> Icons.Rounded.Group
-                MatchingFilterTab.THREE_FRIENDS -> Icons.Rounded.Groups
+                MatchingFilterTab.TWO_FRIENDS -> KuroIcons.Group
+                MatchingFilterTab.THREE_FRIENDS -> KuroIcons.Groups
             }
             val pillShape = RoundedCornerShape(50)
             Surface(
@@ -387,7 +404,7 @@ internal fun MatchingShowcaseCard(
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.PhoneAndroid,
+                            imageVector = KuroIcons.PhoneAndroid,
                             contentDescription = null,
                             tint = CrimsonBlade,
                             modifier = Modifier.size(12.dp),
@@ -533,7 +550,9 @@ private fun MatchingPhoneFrame(
 }
 
 @Composable
-private fun MatchingShowcaseSkeleton() {
+private fun MatchingShowcaseSkeleton(
+    sharedShimmerOffset: State<Float>,
+) {
     val cardShape = RoundedCornerShape(20.dp)
     Column(
         modifier = Modifier
@@ -554,6 +573,7 @@ private fun MatchingShowcaseSkeleton() {
         ) {
             repeat(2) {
                 ShimmerBox(
+                    sharedOffsetState = sharedShimmerOffset,
                     modifier = Modifier
                         .weight(1f)
                         .aspectRatio(0.49f)
@@ -563,6 +583,7 @@ private fun MatchingShowcaseSkeleton() {
         }
         Spacer(modifier = Modifier.height(12.dp))
         ShimmerBox(
+            sharedOffsetState = sharedShimmerOffset,
             modifier = Modifier
                 .fillMaxWidth(0.55f)
                 .height(16.dp)

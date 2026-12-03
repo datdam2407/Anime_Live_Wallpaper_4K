@@ -70,7 +70,20 @@
         <service
             android:name="com.example.service.SpatialLiveWallpaperService"
             android:exported="true"
-            android:label="@string/spatial_live_wallpaper_description"
+            android:label="@string/spatial_live_wallpaper_label"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/spatial_live_wallpaper" />
+        </service>
+
+        <service
+            android:name="com.example.service.SpatialLiveWallpaperAlternateService"
+            android:exported="true"
+            android:label="@string/spatial_live_wallpaper_alternate_label"
             android:permission="android.permission.BIND_WALLPAPER">
             <intent-filter>
                 <action android:name="android.service.wallpaper.WallpaperService" />

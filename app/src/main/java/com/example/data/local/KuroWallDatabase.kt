@@ -18,7 +18,7 @@ import com.example.data.local.entity.QueryCacheMetaEntity
         QueryCacheMetaEntity::class,
     ],
     version = 4,
-    exportSchema = false,
+    exportSchema = true,
 )
 abstract class KuroWallDatabase : RoomDatabase() {
     abstract fun wallpaperDao(): WallpaperDao

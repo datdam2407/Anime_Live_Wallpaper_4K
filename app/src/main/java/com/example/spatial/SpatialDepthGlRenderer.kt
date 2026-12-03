@@ -9,8 +9,12 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * Persistent storage helper for the active 3D Spatial Live Wallpaper textures
@@ -132,6 +136,15 @@ class SpatialDepthGlProgram {
         const val AUTO_BREATHING_AMPLITUDE = 0.12f
         const val HOMESCREEN_OFFSET_WEIGHT = 0.6f
 
+        /**
+         * Normalizes an angular delta in radians into `[-π, +π]` so Euler roll/pitch readings
+         * crossing `±π` never cause a sudden 3D parallax jump.
+         */
+        fun normalizeAngleDelta(deltaRad: Float): Float {
+            val d = deltaRad.toDouble()
+            return atan2(sin(d), cos(d)).toFloat()
+        }
+
         private const val VERTEX_SHADER_SRC = """
             attribute vec2 aPosition;
             attribute vec2 aTexCoord;
@@ -218,8 +231,31 @@ class SpatialDepthGlProgram {
             position(0)
         }
 
+    /**
+     * Resets cached GL integer handles to `0` after an EGLContext is lost/recreated WITHOUT
+     * issuing `glDeleteTextures` / `glDeleteProgram` against stale IDs from the destroyed context.
+     */
+    fun resetHandlesAfterContextLoss() {
+        programId = 0
+        aPositionLoc = -1
+        aTexCoordLoc = -1
+        uColorTexLoc = -1
+        uDepthTexLoc = -1
+        uHasDepthMapLoc = -1
+        uTiltLoc = -1
+        uUvScaleLoc = -1
+        uStrengthLoc = -1
+        uMaxOffsetLoc = -1
+        uZoomLoc = -1
+        colorTexId = 0
+        depthTexId = 0
+        hasDepthTexture = false
+    }
+
     fun initGl(): Boolean {
-        releaseGl()
+        // initGl() runs on a brand-new EGLContext (onSurfaceCreated); never delete stale handles
+        // belonging to a previous destroyed context.
+        resetHandlesAfterContextLoss()
         val maxTexBuf = IntArray(1)
         GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_SIZE, maxTexBuf, 0)
         if (maxTexBuf[0] > 0) {
@@ -309,6 +345,10 @@ class SpatialDepthGlProgram {
                 }
             }
         } else {
+            if (depthTexId != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(depthTexId), 0)
+                depthTexId = 0
+            }
             hasDepthTexture = false
         }
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
@@ -440,47 +480,90 @@ class SpatialDepthGlProgram {
 class SpatialDepthGlRenderer(
     private val onSurfaceNeedsBitmaps: (() -> Unit)? = null,
 ) : GLSurfaceView.Renderer {
+
+    private data class PendingBitmaps(
+        val color: Bitmap,
+        val recycleColorAfterUpload: Boolean,
+        val depth: Bitmap?,
+        val recycleDepthAfterUpload: Boolean,
+    ) {
+        fun recycleDetachedCopies() {
+            if (recycleColorAfterUpload && !color.isRecycled) {
+                runCatching { color.recycle() }
+            }
+            val depthBmp = depth
+            if (recycleDepthAfterUpload && depthBmp != null && !depthBmp.isRecycled) {
+                runCatching { depthBmp.recycle() }
+            }
+        }
+    }
+
     private val glProgram = SpatialDepthGlProgram()
-    private val startTimeNs: Long = System.nanoTime()
+    private val pendingBitmapsRef = AtomicReference<PendingBitmaps?>(null)
 
     @Volatile
-    private var pendingColorBitmap: Bitmap? = null
+    private var sensorTiltX: Float = 0f
 
     @Volatile
-    private var pendingDepthBitmap: Bitmap? = null
+    private var sensorTiltY: Float = 0f
 
     @Volatile
-    private var needsTextureUpload: Boolean = false
+    private var dragTiltX: Float = 0f
 
     @Volatile
-    private var tiltX: Float = 0f
+    private var dragTiltY: Float = 0f
 
-    @Volatile
-    private var tiltY: Float = 0f
+    fun setBitmaps(
+        color: Bitmap?,
+        depth: Bitmap?,
+        recycleColorAfterUpload: Boolean = false,
+        recycleDepthAfterUpload: Boolean = false,
+    ) {
+        val next = if (color != null) {
+            PendingBitmaps(
+                color = color,
+                recycleColorAfterUpload = recycleColorAfterUpload,
+                depth = depth,
+                recycleDepthAfterUpload = recycleDepthAfterUpload,
+            )
+        } else {
+            if (recycleDepthAfterUpload && depth != null && !depth.isRecycled) {
+                runCatching { depth.recycle() }
+            }
+            null
+        }
+        pendingBitmapsRef.getAndSet(next)?.recycleDetachedCopies()
+    }
 
-    fun setBitmaps(color: Bitmap?, depth: Bitmap?) {
-        pendingColorBitmap = color
-        pendingDepthBitmap = depth
-        needsTextureUpload = true
+    fun clearPendingBitmaps() {
+        pendingBitmapsRef.getAndSet(null)?.recycleDetachedCopies()
+    }
+
+    fun updateSensorTilt(x: Float, y: Float) {
+        sensorTiltX = x.coerceIn(-1f, 1f)
+        sensorTiltY = y.coerceIn(-1f, 1f)
+    }
+
+    fun updateDragTilt(x: Float, y: Float) {
+        dragTiltX = x.coerceIn(-1f, 1f)
+        dragTiltY = y.coerceIn(-1f, 1f)
     }
 
     fun updateTilt(x: Float, y: Float) {
-        tiltX = x.coerceIn(-1f, 1f)
-        tiltY = y.coerceIn(-1f, 1f)
+        sensorTiltX = x.coerceIn(-1f, 1f)
+        sensorTiltY = y.coerceIn(-1f, 1f)
+        dragTiltX = 0f
+        dragTiltY = 0f
     }
 
     fun releaseGl() {
-        pendingColorBitmap = null
-        pendingDepthBitmap = null
-        needsTextureUpload = false
+        clearPendingBitmaps()
         glProgram.releaseGl()
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         glProgram.initGl()
-        if (pendingColorBitmap != null) {
-            needsTextureUpload = true
-        } else {
+        if (pendingBitmapsRef.get() == null) {
             onSurfaceNeedsBitmaps?.invoke()
         }
     }
@@ -490,18 +573,16 @@ class SpatialDepthGlRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        if (needsTextureUpload) {
-            val color = pendingColorBitmap
-            val depth = pendingDepthBitmap
-            needsTextureUpload = false
-            pendingColorBitmap = null
-            pendingDepthBitmap = null
-            if (color != null) {
-                glProgram.uploadTextures(color, depth)
+        val pending = pendingBitmapsRef.getAndSet(null)
+        if (pending != null) {
+            try {
+                glProgram.uploadTextures(pending.color, pending.depth)
+            } finally {
+                pending.recycleDetachedCopies()
             }
         }
-        val finalTiltX = tiltX.coerceIn(-1f, 1f)
-        val finalTiltY = tiltY.coerceIn(-1f, 1f)
+        val finalTiltX = (sensorTiltX + dragTiltX).coerceIn(-1f, 1f)
+        val finalTiltY = (sensorTiltY + dragTiltY).coerceIn(-1f, 1f)
         glProgram.drawFrame(tiltX = finalTiltX, tiltY = finalTiltY)
     }
 }

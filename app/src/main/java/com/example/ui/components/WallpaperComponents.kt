@@ -32,9 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.Tune
+import com.example.ui.theme.KuroIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,6 +62,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -287,7 +287,7 @@ fun WallpaperStaggeredCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Image,
+                        imageVector = KuroIcons.Image,
                         contentDescription = null,
                         tint = InkMuted,
                         modifier = Modifier.size(if (compactMode) 22.dp else 30.dp),
@@ -403,7 +403,7 @@ fun WallpaperStaggeredCard(
                     ),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Layers,
+                        imageVector = KuroIcons.Layers,
                         contentDescription = "3D Spatial wallpaper",
                         tint = CyberCyan,
                         modifier = Modifier.size(if (compactMode) 9.dp else 11.dp),
@@ -451,30 +451,36 @@ fun WallpaperStaggeredCard(
 
         if (compactMode) {
             Box(
-                contentAlignment = Alignment.Center,
+                contentAlignment = Alignment.BottomEnd,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(5.dp)
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.46f))
+                    .size(48.dp)
                     .clickable(onClick = onToggleFavorite)
+                    .padding(5.dp)
                     .testTag("card_favorite_${wallpaper.id}"),
             ) {
-                Icon(
-                    imageVector = if (isFavorite) {
-                        Icons.Rounded.Favorite
-                    } else {
-                        Icons.Rounded.FavoriteBorder
-                    },
-                    contentDescription = if (isFavorite) {
-                        "Remove from favorites"
-                    } else {
-                        "Save to favorites"
-                    },
-                    tint = if (isFavorite) CrimsonBlade else InkWhite.copy(alpha = 0.92f),
-                    modifier = Modifier.size(14.dp),
-                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.46f)),
+                ) {
+                    Icon(
+                        imageVector = if (isFavorite) {
+                            Icons.Rounded.Favorite
+                        } else {
+                            Icons.Rounded.FavoriteBorder
+                        },
+                        contentDescription = if (isFavorite) {
+                            "Remove from favorites"
+                        } else {
+                            "Save to favorites"
+                        },
+                        tint = if (isFavorite) CrimsonBlade else InkWhite.copy(alpha = 0.92f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
         } else {
             IconButton(
@@ -507,30 +513,45 @@ fun WallpaperStaggeredCard(
 }
 
 @Composable
-fun ShimmerBox(
-    modifier: Modifier = Modifier,
-    sharedOffsetState: State<Float>? = null,
-) {
-    val offsetState = sharedOffsetState ?: rememberInfiniteTransition(label = "shimmer").animateFloat(
+fun rememberSharedShimmerOffset(): State<Float> {
+    val transition = rememberInfiniteTransition(label = "shared_shimmer")
+    return transition.animateFloat(
         initialValue = 0f,
         targetValue = 900f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1200, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "shimmer_offset",
+        label = "shared_shimmer_offset",
     )
+}
+
+@Composable
+fun ShimmerBox(
+    modifier: Modifier = Modifier,
+    sharedOffsetState: State<Float>? = null,
+) {
+    val offsetState = sharedOffsetState ?: rememberSharedShimmerOffset()
     Box(
         modifier = modifier.drawWithCache {
+            val shimmerBrush = Brush.linearGradient(
+                colors = ShimmerGradientColors,
+                start = Offset(-300f, -300f),
+                end = Offset(0f, 0f),
+            )
             onDrawBehind {
                 val v = offsetState.value
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colors = ShimmerGradientColors,
-                        start = Offset(v - 300f, v - 300f),
-                        end = Offset(v, v),
-                    ),
-                )
+                clipRect {
+                    withTransform({
+                        translate(left = v, top = v)
+                    }) {
+                        drawRect(
+                            brush = shimmerBrush,
+                            topLeft = Offset(-v, -v),
+                            size = size,
+                        )
+                    }
+                }
             }
         },
     )
@@ -568,7 +589,7 @@ fun FilterBottomSheet(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = Icons.Rounded.Tune,
+                        imageVector = KuroIcons.Tune,
                         contentDescription = null,
                         tint = CrimsonBlade,
                     )

@@ -257,7 +257,14 @@ class AppContainer(context: Context) {
     }
 
     val consentManager: GoogleMobileAdsConsentManager by lazy {
-        GoogleMobileAdsConsentManager(appContext)
+        GoogleMobileAdsConsentManager(
+            context = appContext,
+            onConsentRevoked = {
+                interstitialAdManager.clearCachedAds()
+                rewardedAdManager.clearCachedAds()
+                nativeAdManager.clearCachedAds()
+            },
+        )
     }
 
     val fullScreenAdGate: FullScreenAdGate by lazy {
@@ -268,17 +275,22 @@ class AppContainer(context: Context) {
         InterstitialAdManager(
             appContext = appContext,
             fullScreenAdGate = fullScreenAdGate,
+            canRequestAds = { consentManager.canRequestAds.value },
         )
     }
 
     val nativeAdManager: NativeAdManager by lazy {
-        NativeAdManager(appContext = appContext)
+        NativeAdManager(
+            appContext = appContext,
+            canRequestAds = { consentManager.canRequestAds.value },
+        )
     }
 
     val rewardedAdManager: RewardedAdManager by lazy {
         RewardedAdManager(
             appContext = appContext,
             fullScreenAdGate = fullScreenAdGate,
+            canRequestAds = { consentManager.canRequestAds.value },
         )
     }
 }

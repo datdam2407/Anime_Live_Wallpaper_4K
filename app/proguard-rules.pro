@@ -18,6 +18,7 @@
 }
 -keep class **JsonAdapter {
     public <init>(com.squareup.moshi.Moshi);
+    public <init>(com.squareup.moshi.Moshi, java.lang.reflect.Type[]);
 }
 -keepclasseswithmembers class * {
     @com.squareup.moshi.Json <fields>;
@@ -42,6 +43,7 @@
 -keep public class com.example.service.AnimeLiveWallpaperService { public <init>(); }
 -keep public class com.example.service.AnimeLiveWallpaperAlternateService { public <init>(); }
 -keep public class com.example.service.SpatialLiveWallpaperService { public <init>(); }
+-keep public class com.example.service.SpatialLiveWallpaperAlternateService { public <init>(); }
 -dontwarn androidx.media3.decoder.**
 
 # Strip verbose, debug, and info logs in release builds

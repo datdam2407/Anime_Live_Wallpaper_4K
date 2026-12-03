@@ -10,13 +10,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,9 +30,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -56,6 +61,13 @@ import kotlinx.coroutines.launch
 private const val SPLASH_MIN_DURATION_MS = 450L
 private const val SPLASH_MAX_DURATION_MS = 1_400L
 private const val SPLASH_EXIT_ANIMATION_MS = 120L
+
+private val SPLASH_BOTTOM_SCRIM = Brush.verticalGradient(
+    0.0f to Color.Transparent,
+    0.45f to Color.Transparent,
+    0.72f to Color.Black.copy(alpha = 0.45f),
+    1.0f to Color.Black.copy(alpha = 0.85f),
+)
 
 @Composable
 fun SplashScreen(
@@ -171,14 +183,7 @@ fun SplashScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.45f to Color.Transparent,
-                        0.72f to Color.Black.copy(alpha = 0.45f),
-                        1.0f to Color.Black.copy(alpha = 0.85f),
-                    ),
-                ),
+                .background(SPLASH_BOTTOM_SCRIM),
         )
 
         // Bottom-center KURO logo + sleek thin progress bar
@@ -188,9 +193,12 @@ fun SplashScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                 .padding(horizontal = 32.dp)
                 .padding(bottom = 52.dp)
-                .alpha(contentAlpha.value * hudAlpha.value),
+                .graphicsLayer {
+                    alpha = contentAlpha.value * hudAlpha.value
+                },
         ) {
             Text(
                 text = brandTitle,
@@ -216,24 +224,27 @@ fun SplashScreen(
                     .height(3.dp)
                     .clip(CircleShape)
                     .background(InkWhite.copy(alpha = 0.22f))
-                    .testTag("splash_progress_bar"),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(progress.value.coerceIn(0.08f, 1f))
-                        .clip(CircleShape)
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    InkWhite,
-                                    CrimsonGlow,
-                                    CrimsonBlade,
-                                ),
+                    .drawWithCache {
+                        val fillBrush = Brush.horizontalGradient(
+                            colors = listOf(
+                                InkWhite,
+                                CrimsonGlow,
+                                CrimsonBlade,
                             ),
-                        ),
-                )
-            }
+                        )
+                        onDrawBehind {
+                            val fillFraction = progress.value.coerceIn(0.08f, 1f)
+                            val fillWidth = size.width * fillFraction
+                            val radius = size.height / 2f
+                            drawRoundRect(
+                                brush = fillBrush,
+                                size = Size(fillWidth, size.height),
+                                cornerRadius = CornerRadius(radius, radius),
+                            )
+                        }
+                    }
+                    .testTag("splash_progress_bar"),
+            )
         }
     }
 }

@@ -29,23 +29,14 @@ import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.annotation.DrawableRes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.ChatBubble
-import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.LocalFireDepartment
-import androidx.compose.material.icons.rounded.Map
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.ui.res.painterResource
+import com.example.ui.theme.KuroIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -54,13 +45,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -92,6 +87,7 @@ import com.example.ads.NativeAdStyle
 import com.example.domain.model.DoubleFilterMode
 import com.example.domain.model.DoubleWallpaperItem
 import com.example.ui.components.ShimmerBox
+import com.example.ui.components.rememberSharedShimmerOffset
 import com.example.ui.theme.CrimsonBlade
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.InkMuted
@@ -101,13 +97,14 @@ import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianVoid
 import com.kuroanimelivewallpapers.app.R
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 private const val DOUBLE_TRANSITION_DURATION_MS = 450
 private const val DOUBLE_CYCLE_INTERVAL_MS = 1_600L
-private const val DOUBLE_NATIVE_AD_INTERVAL = 3
+private const val DOUBLE_NATIVE_AD_INTERVAL = 5
 private val DOUBLE_CARD_DARK_BACKDROP = Color(0xFF0E0D15)
 
 private sealed interface DoubleFeedEntry {
@@ -116,22 +113,22 @@ private sealed interface DoubleFeedEntry {
 }
 
 private data class MockAppIconSpec(
-    val icon: ImageVector,
+    @DrawableRes val iconRes: Int,
     val backgroundColor: Color,
 )
 
 private val MOCK_HOME_APP_ROW_1 = listOf(
-    MockAppIconSpec(Icons.Rounded.PhotoLibrary, Color(0xFF4285F4)),
-    MockAppIconSpec(Icons.Rounded.MusicNote, Color(0xFFFA2D48)),
-    MockAppIconSpec(Icons.Rounded.Map, Color(0xFF34A853)),
-    MockAppIconSpec(Icons.Rounded.Videocam, Color(0xFFFF6D00)),
+    MockAppIconSpec(R.drawable.ic_photo_library, Color(0xFF4285F4)),
+    MockAppIconSpec(R.drawable.ic_music_note, Color(0xFFFA2D48)),
+    MockAppIconSpec(R.drawable.ic_map, Color(0xFF34A853)),
+    MockAppIconSpec(R.drawable.ic_videocam, Color(0xFFFF6D00)),
 )
 
 private val MOCK_HOME_APP_ROW_2 = listOf(
-    MockAppIconSpec(Icons.Rounded.ChatBubble, Color(0xFF00C853)),
-    MockAppIconSpec(Icons.Rounded.Public, Color(0xFF00B0FF)),
-    MockAppIconSpec(Icons.Rounded.Explore, Color(0xFFAA00FF)),
-    MockAppIconSpec(Icons.Rounded.Settings, Color(0xFF607D8B)),
+    MockAppIconSpec(R.drawable.ic_chat_bubble, Color(0xFF00C853)),
+    MockAppIconSpec(R.drawable.ic_public, Color(0xFF00B0FF)),
+    MockAppIconSpec(R.drawable.ic_explore_filled, Color(0xFFAA00FF)),
+    MockAppIconSpec(R.drawable.ic_settings_rounded, Color(0xFF607D8B)),
 )
 
 @Composable
@@ -147,25 +144,27 @@ fun DoubleWallpapersFeed(
     scrollToTopTick: Int = 0,
     isActivePage: Boolean = true,
     unlockedDoubleIds: Set<String> = emptySet(),
-    favoriteIds: Set<String> = emptySet(),
+    favoriteIdsState: State<Set<String>> = remember { mutableStateOf(emptySet()) },
     onToggleFavorite: (DoubleWallpaperItem) -> Unit = {},
+    savedPageIndex: Int = 0,
+    onPageChanged: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val doubleFilterMode = selectedMode
+    val latestOnPageChanged by rememberUpdatedState(onPageChanged)
     val safeItems = remember(items) {
         items.distinctBy { it.id }
     }
-    val feedEntries = remember(items, doubleFilterMode) {
-        val distinctItems = items.distinctBy { it.id }
-        if (distinctItems.isEmpty()) {
+    val feedEntries = remember(safeItems, doubleFilterMode) {
+        if (safeItems.isEmpty()) {
             emptyList()
         } else {
             val result = ArrayList<DoubleFeedEntry>(
-                distinctItems.size + distinctItems.size / DOUBLE_NATIVE_AD_INTERVAL + 1,
+                safeItems.size + safeItems.size / DOUBLE_NATIVE_AD_INTERVAL + 1,
             )
             var adIndex = 0
-            distinctItems.forEachIndexed { index, wallpaperItem ->
+            safeItems.forEachIndexed { index, wallpaperItem ->
                 result += DoubleFeedEntry.Wallpaper(wallpaperItem)
                 if ((index + 1) % DOUBLE_NATIVE_AD_INTERVAL == 0) {
                     adIndex += 1
@@ -196,6 +195,7 @@ fun DoubleWallpapersFeed(
 
         when {
             isLoading && safeItems.isEmpty() -> {
+                val sharedShimmerOffset = rememberSharedShimmerOffset()
                 Column(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier
@@ -204,7 +204,7 @@ fun DoubleWallpapersFeed(
                         .padding(top = 2.dp),
                 ) {
                     repeat(2) {
-                        DoubleWallpaperShowcaseSkeleton()
+                        DoubleWallpaperShowcaseSkeleton(sharedShimmerOffset = sharedShimmerOffset)
                     }
                 }
             }
@@ -226,9 +226,16 @@ fun DoubleWallpapersFeed(
             else -> {
                 key(doubleFilterMode) {
                     val pagerState = rememberPagerState(
-                        initialPage = 0,
+                        initialPage = savedPageIndex.coerceIn(0, (feedEntries.size - 1).coerceAtLeast(0)),
                         pageCount = { feedEntries.size },
                     )
+                    LaunchedEffect(pagerState) {
+                        snapshotFlow { pagerState.settledPage }
+                            .distinctUntilChanged()
+                            .collect { settled ->
+                                latestOnPageChanged(settled)
+                            }
+                    }
                     var lastHandledFeedSignal by rememberSaveable(doubleFilterMode.name) {
                         mutableIntStateOf(scrollToTopSignal)
                     }
@@ -327,7 +334,12 @@ fun DoubleWallpapersFeed(
                     ) { page ->
                         when (val entry = feedEntries.getOrNull(page)) {
                             is DoubleFeedEntry.Wallpaper -> {
-                                val isCentered = pagerState.settledPage == page
+                                val isCentered by remember(page, pagerState) {
+                                    derivedStateOf { pagerState.settledPage == page }
+                                }
+                                val isFavorite by remember(entry.item.id, favoriteIdsState) {
+                                    derivedStateOf { entry.item.id in favoriteIdsState.value }
+                                }
                                 DoubleWallpaperShowcaseCard(
                                     item = entry.item,
                                     isCentered = isCentered,
@@ -336,7 +348,7 @@ fun DoubleWallpapersFeed(
                                     clockDate = clockSnapshot.second,
                                     onClick = { onItemClick(entry.item) },
                                     isUnlocked = entry.item.id in unlockedDoubleIds,
-                                    isFavorite = entry.item.id in favoriteIds,
+                                    isFavorite = isFavorite,
                                     onToggleFavorite = onToggleFavorite,
                                     modifier = Modifier.fillMaxSize(),
                                 )
@@ -346,7 +358,7 @@ fun DoubleWallpapersFeed(
                                 NativeAdCard(
                                     style = NativeAdStyle.DOUBLE_VERTICAL,
                                     slotKey = entry.slotKey,
-                                    requestEnabled = true,
+                                    requestEnabled = isActivePage,
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -383,8 +395,8 @@ private fun DoubleFilterBar(
                 DoubleFilterMode.BEST -> R.string.double_filter_best
             }
             val icon = when (mode) {
-                DoubleFilterMode.POPULAR -> Icons.Rounded.LocalFireDepartment
-                DoubleFilterMode.BEST -> Icons.Rounded.WorkspacePremium
+                DoubleFilterMode.POPULAR -> KuroIcons.LocalFireDepartment
+                DoubleFilterMode.BEST -> KuroIcons.WorkspacePremium
             }
             val pillShape = RoundedCornerShape(50)
             Surface(
@@ -709,7 +721,7 @@ private fun LockscreenMockupOverlay(
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.72f)),
             )
-            LockscreenMiniShortcut(icon = Icons.Rounded.CameraAlt)
+            LockscreenMiniShortcut(icon = KuroIcons.CameraAlt)
         }
     }
 }
@@ -774,7 +786,7 @@ private fun HomescreenMockupOverlay(
                 modifier = Modifier.size(10.dp),
             )
             Icon(
-                imageVector = Icons.Rounded.Mic,
+                imageVector = KuroIcons.Mic,
                 contentDescription = null,
                 tint = Color(0xFF5F6368),
                 modifier = Modifier.size(10.dp),
@@ -821,7 +833,7 @@ private fun SimulatedAppIconRow(specs: List<MockAppIconSpec>) {
                     .border(0.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(6.dp)),
             ) {
                 Icon(
-                    imageVector = spec.icon,
+                    painter = painterResource(id = spec.iconRes),
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(13.dp),
@@ -832,7 +844,9 @@ private fun SimulatedAppIconRow(specs: List<MockAppIconSpec>) {
 }
 
 @Composable
-private fun DoubleWallpaperShowcaseSkeleton() {
+private fun DoubleWallpaperShowcaseSkeleton(
+    sharedShimmerOffset: State<Float>,
+) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -841,6 +855,7 @@ private fun DoubleWallpaperShowcaseSkeleton() {
         contentAlignment = Alignment.Center,
     ) {
         ShimmerBox(
+            sharedOffsetState = sharedShimmerOffset,
             modifier = Modifier
                 .fillMaxHeight(0.86f)
                 .aspectRatio(0.48f)

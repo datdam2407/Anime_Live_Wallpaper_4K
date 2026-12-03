@@ -17,15 +17,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -36,7 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.SwapVert
+import com.example.ui.theme.KuroIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -294,20 +301,16 @@ fun FavoritesScreen(
 
     val hasDoubleCards = remember(gridItems) { gridItems.any { isDoubleFavorite(it) } }
     var sharedShowHome by remember { mutableStateOf(false) }
-    LaunchedEffect(hasDoubleCards, isScreenResumed) {
+    LaunchedEffect(hasDoubleCards, isScreenResumed, listState) {
         if (!hasDoubleCards || !isScreenResumed) {
             sharedShowHome = false
             return@LaunchedEffect
         }
         while (true) {
             delay(1_800L)
-            sharedShowHome = !sharedShowHome
-        }
-    }
-
-    val visibleRowKeys by remember {
-        derivedStateOf {
-            listState.layoutInfo.visibleItemsInfo.map { it.key }.toSet()
+            if (!listState.isScrollInProgress) {
+                sharedShowHome = !sharedShowHome
+            }
         }
     }
 
@@ -317,10 +320,12 @@ fun FavoritesScreen(
             .background(FavBgCanvas)
             .testTag("favorites_screen_root"),
         containerColor = FavBgCanvas,
+        contentWindowInsets = WindowInsets(0),
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                     .then(if (!isSelectionMode) Modifier.navigationBarsPadding() else Modifier)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) { data ->
@@ -359,11 +364,18 @@ fun FavoritesScreen(
             }
         },
     ) { innerPadding ->
+        val scaffoldBottomPadding = innerPadding.calculateBottomPadding()
+        val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val extraListBottomInset = if (isSelectionMode || scaffoldBottomPadding > 0.dp) {
+            0.dp
+        } else {
+            navBarBottomPadding
+        }
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(FavBgCanvas)
-                .padding(bottom = innerPadding.calculateBottomPadding()),
+                .padding(bottom = scaffoldBottomPadding),
         ) {
             val gridColumns = if (maxWidth >= 600.dp) 4 else 2
             val chunkedGridRows = remember(gridItems, gridColumns) {
@@ -373,7 +385,8 @@ fun FavoritesScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding(),
+                    .statusBarsPadding()
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
             ) {
                 // Header: Back + Title/Subtitle + Select/Cancel + Sort Menu
                 FavoritesTopHeader(
@@ -470,7 +483,7 @@ fun FavoritesScreen(
                             .testTag("favorites_content_list"),
                         contentPadding = PaddingValues(
                             top = 4.dp,
-                            bottom = if (isSelectionMode) 16.dp else 28.dp,
+                            bottom = if (isSelectionMode) 16.dp else 28.dp + extraListBottomInset,
                         ),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -586,7 +599,16 @@ fun FavoritesScreen(
                                 val rowKey = remember(rowItems) {
                                     "grid_row_${rowItems.joinToString("_") { it.id }}"
                                 }
-                                val isRowVisible = rowKey in visibleRowKeys
+                                val rowHasDouble = remember(rowItems) {
+                                    rowItems.any { isDoubleFavorite(it) }
+                                }
+                                val isRowFlipEligible by remember(rowKey, rowHasDouble, listState) {
+                                    derivedStateOf {
+                                        rowHasDouble &&
+                                            !listState.isScrollInProgress &&
+                                            listState.layoutInfo.visibleItemsInfo.any { it.key == rowKey }
+                                    }
+                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -606,7 +628,7 @@ fun FavoritesScreen(
                                         FavoriteWallpaperGridCard(
                                             wallpaper = wallpaper,
                                             resolvedDouble = resolvedDouble,
-                                            showDoubleHomeLayer = isDouble && sharedShowHome && isRowVisible,
+                                            showDoubleHomeLayer = isDouble && sharedShowHome && isRowFlipEligible,
                                             isSelectionMode = isSelectionMode,
                                             isSelected = wallpaper.id in selectedIds,
                                             onClick = {
@@ -624,13 +646,6 @@ fun FavoritesScreen(
                                         Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
-                            }
-                        }
-
-                        // Clean bottom inset spacer when selection bar is closed
-                        if (!isSelectionMode) {
-                            item(key = "nav_bar_spacer", contentType = "spacer") {
-                                Spacer(modifier = Modifier.navigationBarsPadding())
                             }
                         }
                     }
@@ -750,7 +765,7 @@ private fun FavoritesTopHeader(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.SwapVert,
+                        imageVector = KuroIcons.SwapVert,
                         contentDescription = stringResource(id = R.string.favorites_sort_cd),
                         tint = FavTextPrimary,
                         modifier = Modifier.size(20.dp),
@@ -863,6 +878,7 @@ private fun FavoritesSelectionBottomBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                 .navigationBarsPadding(),
         ) {
             HorizontalDivider(thickness = 1.dp, color = FavBorder)

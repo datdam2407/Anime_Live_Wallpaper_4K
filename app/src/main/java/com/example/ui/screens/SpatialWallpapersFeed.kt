@@ -32,9 +32,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.FlashlightOn
-import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,10 +73,12 @@ import coil.size.Precision
 import coil.size.Scale
 import com.example.domain.model.SpatialWallpaperItem
 import com.example.ui.components.ShimmerBox
+import com.example.ui.components.rememberSharedShimmerOffset
 import com.example.ui.theme.CrimsonBlade
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkWhite
+import com.example.ui.theme.KuroIcons
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianVoid
 import com.kuroanimelivewallpapers.app.R
@@ -134,6 +133,7 @@ fun SpatialWallpapersFeed(
 
         when {
             isLoading && safeItems.isEmpty() -> {
+                val sharedShimmerOffset = rememberSharedShimmerOffset()
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columnCount),
                     contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 24.dp),
@@ -143,9 +143,11 @@ fun SpatialWallpapersFeed(
                 ) {
                     items(
                         count = 12,
+                        key = { idx -> "spatial_shimmer_$idx" },
                         contentType = { "spatial_shimmer_card" },
                     ) {
                         ShimmerBox(
+                            sharedOffsetState = sharedShimmerOffset,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(9f / 16f)
@@ -164,7 +166,11 @@ fun SpatialWallpapersFeed(
             }
 
             else -> {
-                val sharedPhaseState: State<Float> = if (isActivePage) {
+                val isGridScrolling by remember(gridState) {
+                    derivedStateOf { gridState.isScrollInProgress }
+                }
+                val pausedPhaseState = remember { mutableFloatStateOf(0f) }
+                val sharedPhaseState: State<Float> = if (isActivePage && !isGridScrolling) {
                     val transition = rememberInfiniteTransition(label = "spatial_feed_shared_orbit")
                     transition.animateFloat(
                         initialValue = 0f,
@@ -176,13 +182,7 @@ fun SpatialWallpapersFeed(
                         label = "spatial_shared_phase",
                     )
                 } else {
-                    remember { mutableFloatStateOf(0f) }
-                }
-
-                val visibleKeys by remember(gridState) {
-                    derivedStateOf {
-                        gridState.layoutInfo.visibleItemsInfo.mapNotNullTo(HashSet()) { it.key as? String }
-                    }
+                    pausedPhaseState
                 }
 
                 LazyVerticalGrid(
@@ -203,7 +203,6 @@ fun SpatialWallpapersFeed(
                         SpatialWallpaperCard(
                             item = item,
                             index = index,
-                            isVisibleInViewport = item.id in visibleKeys,
                             sharedPhaseState = sharedPhaseState,
                             onClick = { onItemClick(item) },
                         )
@@ -218,7 +217,6 @@ fun SpatialWallpapersFeed(
 private fun SpatialWallpaperCard(
     item: SpatialWallpaperItem,
     index: Int,
-    isVisibleInViewport: Boolean,
     sharedPhaseState: State<Float>,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -229,8 +227,7 @@ private fun SpatialWallpaperCard(
 
     // Phase-shift each card so adjacent cards glide organically out of sync
     val phaseOffset = remember(index) { (index % 7) * 0.85f }
-    val staticPhaseState = remember { mutableFloatStateOf(0f) }
-    val phaseState: State<Float> = if (isVisibleInViewport) sharedPhaseState else staticPhaseState
+    val phaseState: State<Float> = sharedPhaseState
 
     val imageUrl = item.thumbUrl.ifBlank { item.fullUrl }
     val imageRequest = remember(imageUrl, context) {
@@ -310,7 +307,7 @@ private fun SpatialWallpaperCard(
                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Layers,
+                    imageVector = KuroIcons.Layers,
                     contentDescription = null,
                     tint = CrimsonBlade,
                     modifier = Modifier.size(9.dp),
@@ -388,7 +385,7 @@ private fun SpatialWallpaperCard(
                         .border(0.5.dp, Color.White.copy(alpha = 0.24f), CircleShape),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.FlashlightOn,
+                        imageVector = KuroIcons.FlashlightOn,
                         contentDescription = null,
                         tint = Color.White.copy(alpha = 0.88f),
                         modifier = Modifier.size(8.5.dp),
@@ -419,7 +416,7 @@ private fun SpatialWallpaperCard(
                         .border(0.5.dp, Color.White.copy(alpha = 0.24f), CircleShape),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.PhotoCamera,
+                        imageVector = KuroIcons.PhotoCamera,
                         contentDescription = null,
                         tint = Color.White.copy(alpha = 0.88f),
                         modifier = Modifier.size(8.5.dp),
@@ -469,7 +466,7 @@ private fun SpatialEmptyState(
                         .border(1.dp, CrimsonBlade.copy(alpha = 0.45f), CircleShape),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Layers,
+                        imageVector = KuroIcons.Layers,
                         contentDescription = null,
                         tint = CrimsonBlade,
                         modifier = Modifier.size(28.dp),

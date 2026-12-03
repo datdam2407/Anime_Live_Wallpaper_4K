@@ -223,7 +223,12 @@ class LiveWallpaperRepository(
         }
         if (parsedItems.isEmpty()) return@withContext false
         if (memoryCatalog.isEmpty()) {
-            publishCatalogToMemory(parsedItems, fetchedFromNetwork = false)
+            val cachedAtMs = cacheFile.lastModified().takeIf { it > 0L }
+            publishCatalogToMemory(
+                items = parsedItems,
+                fetchedFromNetwork = false,
+                hydratedFromDiskAtMs = cachedAtMs,
+            )
             runCatching {
                 Log.d(DEBUG_TAG, "Hydrated ${parsedItems.size} live wallpapers from disk cache instantly")
             }
@@ -242,12 +247,15 @@ class LiveWallpaperRepository(
     private fun publishCatalogToMemory(
         items: List<LiveWallpaperItem>,
         fetchedFromNetwork: Boolean,
+        hydratedFromDiskAtMs: Long? = null,
     ) {
         val indexed = items.map { buildIndexedItem(it) }
         memoryCatalog = items
         indexedCatalog = indexed
         if (fetchedFromNetwork) {
             lastCatalogFetchedAtMs = clock()
+        } else if (hydratedFromDiskAtMs != null && hydratedFromDiskAtMs > 0L) {
+            lastCatalogFetchedAtMs = hydratedFromDiskAtMs
         }
         liveCoverUrlCache.clear()
         val rotationSeed = tagRotationCounter
@@ -276,6 +284,10 @@ class LiveWallpaperRepository(
                 }
                 tempFile.delete()
             }
+            val ts = clock()
+            if (ts > 0L) {
+                runCatching { targetFile.setLastModified(ts) }
+            }
         }.onFailure { err ->
             runCatching { Log.w(DEBUG_TAG, "Unable to persist live catalog cache: ${err.message}") }
         }
@@ -294,7 +306,7 @@ class LiveWallpaperRepository(
                 (nowMs - lastCatalogFetchedAtMs) in 0L until LIVE_CATALOG_REFRESH_COOLDOWN_MS
             val shouldReturnMemoryImmediately = memoryCatalog.isNotEmpty() && when {
                 forceRefresh -> fetchedFromNetworkRecently
-                allowNetworkRefreshOverDisk -> lastCatalogFetchedAtMs != Long.MIN_VALUE
+                allowNetworkRefreshOverDisk -> fetchedFromNetworkRecently
                 else -> true
             }
             if (shouldReturnMemoryImmediately) {
@@ -309,7 +321,7 @@ class LiveWallpaperRepository(
                     (lockedNowMs - lastCatalogFetchedAtMs) in 0L until LIVE_CATALOG_REFRESH_COOLDOWN_MS
                 val lockedShouldReturnMemory = memoryCatalog.isNotEmpty() && when {
                     forceRefresh -> lockedWithinCooldown
-                    allowNetworkRefreshOverDisk -> lastCatalogFetchedAtMs != Long.MIN_VALUE
+                    allowNetworkRefreshOverDisk -> lockedWithinCooldown
                     else -> true
                 }
                 if (lockedShouldReturnMemory) {

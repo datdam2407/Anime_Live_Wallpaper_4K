@@ -36,8 +36,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.PlayCircle
-import androidx.compose.material.icons.rounded.Wallpaper
+import com.example.ui.theme.KuroIcons
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -363,7 +362,7 @@ fun DoubleDetailScreen(
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Icon(
-                                    imageVector = Icons.Rounded.PlayCircle,
+                                    imageVector = KuroIcons.PlayCircle,
                                     contentDescription = null,
                                     tint = InkWhite,
                                     modifier = Modifier.size(20.dp),
@@ -404,7 +403,7 @@ fun DoubleDetailScreen(
                                 .testTag("double_detail_apply_button"),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Wallpaper,
+                                imageVector = KuroIcons.Wallpaper,
                                 contentDescription = null,
                                 tint = InkWhite,
                                 modifier = Modifier.size(20.dp),

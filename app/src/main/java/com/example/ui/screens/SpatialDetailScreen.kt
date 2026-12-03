@@ -42,14 +42,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.FlashlightOn
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -105,18 +99,21 @@ import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkWhite
+import com.example.ui.theme.KuroIcons
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianVoid
 import com.kuroanimelivewallpapers.app.BuildConfig
 import com.kuroanimelivewallpapers.app.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
+import android.os.SystemClock
+import java.util.concurrent.atomic.AtomicReference
 
 @Composable
 fun SpatialDetailScreen(
@@ -181,9 +178,12 @@ fun SpatialDetailScreen(
     val density = LocalDensity.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Read ONLY inside graphicsLayer lambdas & snapshotFlow so sensor/drag updates cause 0 screen recompositions
-    val sensorTiltXState = remember { mutableFloatStateOf(0f) }
-    val sensorTiltYState = remember { mutableFloatStateOf(0f) }
+    // Read ONLY inside graphicsLayer lambdas so sensor/drag updates cause 0 screen recompositions.
+    // Sensor thread NEVER mutates Compose state directly; it updates glRenderer directly and emits
+    // throttled values through sensorTiltFlow collected on Main.
+    val sensorTiltFlow = remember(item.id) { MutableStateFlow(0f to 0f) }
+    val hudSensorTiltXState = remember(item.id) { mutableFloatStateOf(0f) }
+    val hudSensorTiltYState = remember(item.id) { mutableFloatStateOf(0f) }
     var rawDragTiltX by remember { mutableFloatStateOf(0f) }
     var rawDragTiltY by remember { mutableFloatStateOf(0f) }
     var isDragging by remember { mutableStateOf(false) }
@@ -206,32 +206,40 @@ fun SpatialDetailScreen(
     )
 
     var glReloadTick by remember(item.id) { mutableIntStateOf(0) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val glRenderer = remember(item.id) {
         SpatialDepthGlRenderer(
             onSurfaceNeedsBitmaps = {
-                Handler(Looper.getMainLooper()).post {
+                mainHandler.post {
                     glReloadTick += 1
                 }
             },
         )
     }
     var glTexturesReady by remember(item.id) { mutableStateOf(false) }
-    var glSurfaceViewRef by remember(item.id) { mutableStateOf<GLSurfaceView?>(null) }
+    val glSurfaceViewRef = remember(item.id) { AtomicReference<GLSurfaceView?>(null) }
 
-    // Forward animated drag + sensor tilt straight to OpenGL renderer without recomposing the screen
-    LaunchedEffect(glRenderer, glSurfaceViewRef) {
-        snapshotFlow {
-            val tx = (sensorTiltXState.floatValue + animatedDragXState.value).coerceIn(-1f, 1f)
-            val ty = (sensorTiltYState.floatValue + animatedDragYState.value).coerceIn(-1f, 1f)
-            tx to ty
-        }.collectLatest { (tx, ty) ->
-            glRenderer.updateTilt(tx, ty)
-            glSurfaceViewRef?.requestRender()
+    // Collect throttled sensor tilt on Main for Lockscreen HUD / pre-GL fallback graphicsLayer
+    LaunchedEffect(sensorTiltFlow) {
+        sensorTiltFlow.collect { (sx, sy) ->
+            hudSensorTiltXState.floatValue = sx
+            hudSensorTiltYState.floatValue = sy
         }
     }
 
-    // Lifecycle-aware SensorManager + GLSurfaceView pause/resume (prevents background battery drain)
-    DisposableEffect(context, lifecycleOwner, glSurfaceViewRef) {
+    // Forward animated drag tilt straight to OpenGL renderer without recomposing the screen
+    LaunchedEffect(glRenderer, glSurfaceViewRef) {
+        snapshotFlow {
+            animatedDragXState.value.coerceIn(-1f, 1f) to animatedDragYState.value.coerceIn(-1f, 1f)
+        }.collectLatest { (dx, dy) ->
+            glRenderer.updateDragTilt(dx, dy)
+            glSurfaceViewRef.get()?.requestRender()
+        }
+    }
+
+    // Lifecycle-aware SensorManager + GLSurfaceView pause/resume (glSurfaceViewRef is NOT a key
+    // so SpatialPreviewSensor HandlerThread is created and destroyed strictly once).
+    DisposableEffect(context, lifecycleOwner, glRenderer) {
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val activeSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
@@ -243,6 +251,7 @@ fun SpatialDetailScreen(
         var calibrated = false
         var smoothedX = 0f
         var smoothedY = 0f
+        var lastHudEmitElapsedMs = 0L
         var sensorRegistered = false
         val sensorThread = HandlerThread("SpatialPreviewSensor").apply { start() }
         val sensorHandler = Handler(sensorThread.looper)
@@ -263,10 +272,12 @@ fun SpatialDetailScreen(
                             baseRoll = roll
                             calibrated = true
                         }
-                        val deltaRoll = roll - baseRoll
-                        val deltaPitch = pitch - basePitch
-                        baseRoll += deltaRoll * 0.012f
-                        basePitch += deltaPitch * 0.012f
+                        val rawDeltaRoll = SpatialDepthGlProgram.normalizeAngleDelta(roll - baseRoll)
+                        val rawDeltaPitch = SpatialDepthGlProgram.normalizeAngleDelta(pitch - basePitch)
+                        baseRoll = SpatialDepthGlProgram.normalizeAngleDelta(baseRoll + rawDeltaRoll * 0.012f)
+                        basePitch = SpatialDepthGlProgram.normalizeAngleDelta(basePitch + rawDeltaPitch * 0.012f)
+                        val deltaRoll = SpatialDepthGlProgram.normalizeAngleDelta(roll - baseRoll)
+                        val deltaPitch = SpatialDepthGlProgram.normalizeAngleDelta(pitch - basePitch)
                         targetX = (deltaRoll * SpatialDepthGlProgram.GYRO_SENSITIVITY).coerceIn(-1f, 1f)
                         targetY = (deltaPitch * SpatialDepthGlProgram.GYRO_SENSITIVITY).coerceIn(-1f, 1f)
                     }
@@ -288,8 +299,13 @@ fun SpatialDetailScreen(
                 smoothedX = nextX
                 smoothedY = nextY
                 if (moved) {
-                    sensorTiltXState.floatValue = smoothedX
-                    sensorTiltYState.floatValue = smoothedY
+                    glRenderer.updateSensorTilt(smoothedX, smoothedY)
+                    glSurfaceViewRef.get()?.requestRender()
+                    val nowMs = SystemClock.elapsedRealtime()
+                    if (nowMs - lastHudEmitElapsedMs >= 32L) {
+                        lastHudEmitElapsedMs = nowMs
+                        sensorTiltFlow.value = smoothedX to smoothedY
+                    }
                 }
             }
 
@@ -298,7 +314,7 @@ fun SpatialDetailScreen(
 
         fun registerSensorIfNeeded() {
             if (!sensorRegistered && sensorManager != null && activeSensor != null) {
-                calibrated = false
+                sensorHandler.post { calibrated = false }
                 sensorRegistered = runCatching {
                     sensorManager.registerListener(listener, activeSensor, 33_333, 66_000, sensorHandler)
                 }.getOrDefault(false)
@@ -314,7 +330,7 @@ fun SpatialDetailScreen(
 
         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             registerSensorIfNeeded()
-            glSurfaceViewRef?.onResume()
+            glSurfaceViewRef.get()?.onResume()
         }
 
         val observer = LifecycleEventObserver { _, event ->
@@ -324,15 +340,17 @@ fun SpatialDetailScreen(
                         runCatching { Log.d("KuroLifecycle", "SpatialDetailScreen ON_RESUME id=${item.id}") }
                     }
                     registerSensorIfNeeded()
-                    glSurfaceViewRef?.onResume()
-                    glSurfaceViewRef?.requestRender()
+                    glSurfaceViewRef.get()?.let { view ->
+                        view.onResume()
+                        view.requestRender()
+                    }
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     if (BuildConfig.DEBUG) {
                         runCatching { Log.d("KuroLifecycle", "SpatialDetailScreen ON_PAUSE id=${item.id}") }
                     }
                     unregisterSensorIfNeeded()
-                    glSurfaceViewRef?.onPause()
+                    glSurfaceViewRef.get()?.onPause()
                 }
                 else -> Unit
             }
@@ -344,28 +362,54 @@ fun SpatialDetailScreen(
             unregisterSensorIfNeeded()
             sensorHandler.removeCallbacksAndMessages(null)
             runCatching { sensorThread.quitSafely() }
-            glSurfaceViewRef?.onPause()
+            // Queue GL teardown BEFORE onPause() with zero Main-thread blocking.
+            val glView = glSurfaceViewRef.getAndSet(null)
+            if (glView != null) {
+                runCatching { glView.queueEvent { glRenderer.releaseGl() } }
+                runCatching { glView.onPause() }
+            } else {
+                glRenderer.clearPendingBitmaps()
+            }
         }
     }
 
     LaunchedEffect(item.id, item.fullUrl, item.depthMapUrl, glReloadTick) {
-        val loadedPair = withContext(Dispatchers.IO) {
-            coroutineScope {
-                val colorDeferred = async {
-                    loadSoftwareBitmap(context, item.fullUrl.ifBlank { item.thumbUrl })
+        var loadedColor: LoadedSoftwareBitmap? = null
+        var loadedDepth: LoadedSoftwareBitmap? = null
+        try {
+            val loadedPair = withContext(Dispatchers.IO) {
+                coroutineScope {
+                    val colorDeferred = async {
+                        loadSoftwareBitmap(context, item.fullUrl.ifBlank { item.thumbUrl })
+                    }
+                    val depthDeferred = async {
+                        item.depthMapUrl?.takeIf { it.isNotBlank() }?.let { loadSoftwareBitmap(context, it) }
+                    }
+                    colorDeferred.await() to depthDeferred.await()
                 }
-                val depthDeferred = async {
-                    item.depthMapUrl?.takeIf { it.isNotBlank() }?.let { loadSoftwareBitmap(context, it) }
-                }
-                colorDeferred.await() to depthDeferred.await()
             }
-        }
-        val colorBmp = loadedPair.first
-        val depthBmp = loadedPair.second
-        if (colorBmp != null) {
-            glRenderer.setBitmaps(colorBmp, depthBmp)
-            glTexturesReady = true
-            glSurfaceViewRef?.requestRender()
+            loadedColor = loadedPair.first
+            loadedDepth = loadedPair.second
+            val color = loadedColor
+            if (color != null) {
+                glRenderer.setBitmaps(
+                    color = color.bitmap,
+                    depth = loadedDepth?.bitmap,
+                    recycleColorAfterUpload = color.isDetachedCopy,
+                    recycleDepthAfterUpload = loadedDepth?.isDetachedCopy == true,
+                )
+                loadedColor = null
+                loadedDepth = null
+                glTexturesReady = true
+                glSurfaceViewRef.get()?.requestRender()
+            } else {
+                loadedDepth?.recycleIfDetached()
+                loadedDepth = null
+            }
+        } catch (cancel: CancellationException) {
+            loadedColor?.recycleIfDetached()
+            loadedDepth?.recycleIfDetached()
+            throw cancel
         }
     }
 
@@ -436,26 +480,16 @@ fun SpatialDetailScreen(
                                 preserveEGLContextOnPause = false
                                 setRenderer(glRenderer)
                                 renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
-                                glSurfaceViewRef = this
+                                glSurfaceViewRef.set(this)
                                 requestRender()
                             }
                         },
                         onRelease = { view ->
-                            val releaseLatch = CountDownLatch(1)
-                            runCatching {
-                                view.queueEvent {
-                                    try {
-                                        glRenderer.releaseGl()
-                                    } finally {
-                                        releaseLatch.countDown()
-                                    }
-                                }
-                                releaseLatch.await(120L, TimeUnit.MILLISECONDS)
+                            // Queue GL release before onPause without blocking the Main thread.
+                            if (glSurfaceViewRef.compareAndSet(view, null)) {
+                                runCatching { view.queueEvent { glRenderer.releaseGl() } }
                             }
                             runCatching { view.onPause() }
-                            if (glSurfaceViewRef === view) {
-                                glSurfaceViewRef = null
-                            }
                         },
                         modifier = Modifier
                             .fillMaxSize()
@@ -471,8 +505,8 @@ fun SpatialDetailScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                val tx = (sensorTiltXState.floatValue + animatedDragXState.value).coerceIn(-1f, 1f)
-                                val ty = (sensorTiltYState.floatValue + animatedDragYState.value).coerceIn(-1f, 1f)
+                                val tx = (hudSensorTiltXState.floatValue + animatedDragXState.value).coerceIn(-1f, 1f)
+                                val ty = (hudSensorTiltYState.floatValue + animatedDragYState.value).coerceIn(-1f, 1f)
                                 scaleX = SpatialDepthGlProgram.DEFAULT_ZOOM
                                 scaleY = SpatialDepthGlProgram.DEFAULT_ZOOM
                                 rotationY = tx * 10.5f
@@ -535,7 +569,7 @@ fun SpatialDetailScreen(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Layers,
+                                imageVector = KuroIcons.Layers,
                                 contentDescription = null,
                                 tint = CyberCyan,
                                 modifier = Modifier.size(16.dp),
@@ -578,8 +612,8 @@ fun SpatialDetailScreen(
                         .align(Alignment.TopCenter)
                         .padding(top = 74.dp)
                         .graphicsLayer {
-                            val tx = (sensorTiltXState.floatValue + animatedDragXState.value).coerceIn(-1f, 1f)
-                            val ty = (sensorTiltYState.floatValue + animatedDragYState.value).coerceIn(-1f, 1f)
+                            val tx = (hudSensorTiltXState.floatValue + animatedDragXState.value).coerceIn(-1f, 1f)
+                            val ty = (hudSensorTiltYState.floatValue + animatedDragYState.value).coerceIn(-1f, 1f)
                             translationX = -tx * maxClockShiftPx
                             translationY = -ty * (maxClockShiftPx * 0.75f)
                             rotationY = tx * 3.5f
@@ -624,7 +658,7 @@ fun SpatialDetailScreen(
                             .border(0.8.dp, Color.White.copy(alpha = 0.22f), CircleShape),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.FlashlightOn,
+                            imageVector = KuroIcons.FlashlightOn,
                             contentDescription = null,
                             tint = Color.White.copy(alpha = 0.9f),
                             modifier = Modifier.size(16.dp),
@@ -653,7 +687,7 @@ fun SpatialDetailScreen(
                             .border(0.8.dp, Color.White.copy(alpha = 0.22f), CircleShape),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.PhotoCamera,
+                            imageVector = KuroIcons.PhotoCamera,
                             contentDescription = null,
                             tint = Color.White.copy(alpha = 0.9f),
                             modifier = Modifier.size(16.dp),
@@ -732,7 +766,7 @@ fun SpatialDetailScreen(
                             .testTag("spatial_apply_3d_button"),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Layers,
+                            imageVector = KuroIcons.Layers,
                             contentDescription = null,
                             modifier = Modifier.size(20.dp),
                         )
@@ -765,7 +799,7 @@ fun SpatialDetailScreen(
                                 .testTag("spatial_apply_static_button"),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Image,
+                                imageVector = KuroIcons.Image,
                                 contentDescription = null,
                                 tint = InkWhite,
                                 modifier = Modifier.size(18.dp),
@@ -796,7 +830,7 @@ fun SpatialDetailScreen(
                                 .testTag("spatial_download_button"),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Download,
+                                imageVector = KuroIcons.Download,
                                 contentDescription = null,
                                 tint = InkWhite,
                                 modifier = Modifier.size(18.dp),
@@ -820,7 +854,7 @@ fun SpatialDetailScreen(
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.PlayCircleOutline,
+                                        imageVector = KuroIcons.PlayCircleOutline,
                                         contentDescription = null,
                                         tint = CrimsonBlade,
                                         modifier = Modifier.size(11.dp),
@@ -879,10 +913,21 @@ fun SpatialDetailScreen(
     }
 }
 
+private data class LoadedSoftwareBitmap(
+    val bitmap: Bitmap,
+    val isDetachedCopy: Boolean,
+) {
+    fun recycleIfDetached() {
+        if (isDetachedCopy && !bitmap.isRecycled) {
+            runCatching { bitmap.recycle() }
+        }
+    }
+}
+
 private suspend fun loadSoftwareBitmap(
     context: Context,
     url: String,
-): Bitmap? {
+): LoadedSoftwareBitmap? {
     if (url.isBlank()) return null
     val request = ImageRequest.Builder(context)
         .data(url)
@@ -897,9 +942,13 @@ private suspend fun loadSoftwareBitmap(
     val result = runCatching { context.imageLoader.execute(request) }.getOrNull()
     val drawable = (result as? SuccessResult)?.drawable ?: return null
     val bitmap = (drawable as? BitmapDrawable)?.bitmap ?: return null
-    return if (bitmap.config == Bitmap.Config.ARGB_8888) {
-        bitmap
+    if (bitmap.config == Bitmap.Config.ARGB_8888) {
+        return LoadedSoftwareBitmap(bitmap = bitmap, isDetachedCopy = false)
+    }
+    val detachedCopy = runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+    return if (detachedCopy != null) {
+        LoadedSoftwareBitmap(bitmap = detachedCopy, isDetachedCopy = true)
     } else {
-        runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: bitmap
+        LoadedSoftwareBitmap(bitmap = bitmap, isDetachedCopy = false)
     }
 }

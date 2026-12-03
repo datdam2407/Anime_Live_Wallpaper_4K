@@ -27,11 +27,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.PlayCircle
-import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -72,6 +69,7 @@ import com.example.ui.theme.CrimsonBlade
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkWhite
+import com.example.ui.theme.KuroIcons
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianVoid
 import com.kuroanimelivewallpapers.app.R
@@ -322,7 +320,7 @@ fun MatchingDetailScreen(
                     .testTag("matching_detail_apply_button"),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Wallpaper,
+                    imageVector = KuroIcons.Wallpaper,
                     contentDescription = null,
                     tint = InkWhite,
                     modifier = Modifier.size(20.dp),
@@ -361,7 +359,7 @@ fun MatchingDetailScreen(
                     .testTag("matching_detail_download_button"),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Download,
+                    imageVector = KuroIcons.Download,
                     contentDescription = null,
                     tint = InkWhite,
                     modifier = Modifier.size(18.dp),
@@ -390,7 +388,7 @@ fun MatchingDetailScreen(
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.PlayCircle,
+                            imageVector = KuroIcons.PlayCircle,
                             contentDescription = null,
                             tint = InkWhite,
                             modifier = Modifier.size(10.dp),

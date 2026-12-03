@@ -49,17 +49,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.PlayCircleFilled
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -76,6 +69,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -139,15 +133,20 @@ import com.example.domain.model.AppWallpaper
 import com.example.domain.model.DoubleFilterMode
 import com.example.domain.model.DoubleWallpaperItem
 import com.example.domain.model.HomeTab
+import com.example.domain.model.LiveCatalogFacets
+import com.example.domain.model.LiveFilterState
 import com.example.domain.model.LiveSearchSuggestion
 import com.example.domain.model.MatchingFilterTab
 import com.example.domain.model.MatchingWallpaperItem
 import com.example.domain.model.PopularSeriesItem
 import com.example.domain.model.SpatialWallpaperItem
 import com.example.domain.model.StaticCatalogFacets
+import com.example.domain.model.StaticFilterState
+import com.example.domain.model.WallpaperFilter
 import com.example.ui.components.LiveCatalogFilterSection
 import com.example.ui.components.ShimmerBox
 import com.example.ui.components.WallpaperStaggeredCard
+import com.example.ui.components.rememberSharedShimmerOffset
 import com.example.ui.state.FeedStatus
 import com.example.ui.state.HomeUiState
 import com.example.ui.theme.CrimsonBlade
@@ -155,6 +154,7 @@ import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkWhite
+import com.example.ui.theme.KuroIcons
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianSurfaceHighest
@@ -271,8 +271,73 @@ fun HomeScreen(
         val liveGridState = rememberLazyGridState()
         val aiArtGridState = rememberLazyGridState()
         val ratingListState = rememberLazyListState()
+        var doublePopularSavedPage by rememberSaveable { mutableIntStateOf(0) }
+        var doubleBestSavedPage by rememberSaveable { mutableIntStateOf(0) }
+        var matchingHotSavedPage by rememberSaveable { mutableIntStateOf(0) }
+        var matchingNewSavedPage by rememberSaveable { mutableIntStateOf(0) }
+        var matchingCoupleSavedPage by rememberSaveable { mutableIntStateOf(0) }
+        var matchingTwoFriendsSavedPage by rememberSaveable { mutableIntStateOf(0) }
+        var matchingThreeFriendsSavedPage by rememberSaveable { mutableIntStateOf(0) }
         val effectiveDoubleItemsAll = uiState.doubleItems.ifEmpty { doubleWallpapers }
         val effectiveMatchingItemsAll = uiState.matchingItems.ifEmpty { matchingWallpapers }
+        val latestRatingListState = rememberUpdatedState(uiState.ratingItems)
+        val latestOnOpenRatingWallpaper by rememberUpdatedState(onOpenRatingWallpaper)
+        val stableOnRatingItemClick = remember {
+            { clickedWallpaper: AppWallpaper ->
+                val clickedIndex = latestRatingListState.value
+                    .indexOfFirst { it.id == clickedWallpaper.id }
+                    .coerceAtLeast(0)
+                latestOnOpenRatingWallpaper(clickedIndex, clickedWallpaper)
+            }
+        }
+        val activeFeedSuccessItems = (uiState.feedStatus as? FeedStatus.Success)?.items.orEmpty()
+        val activeFeedErrorMessage = (uiState.feedStatus as? FeedStatus.Error)?.message
+        val activeFeedIsLoading = uiState.feedStatus is FeedStatus.Loading
+        val discoverHighlightSlice = remember(
+            staticFacets.featuredCarousel,
+            uiState.trendingBanners,
+            uiState.liveHighlightCoverUrl,
+            uiState.doubleWallpapers,
+            doubleWallpapers,
+            uiState.spatialWallpapers,
+            spatialWallpapers,
+            uiState.aiArtItems,
+            staticFacets.aiArtCoverUrl,
+        ) {
+            val effectiveDoubleList = uiState.doubleWallpapers.ifEmpty { doubleWallpapers }
+            val effectiveSpatialList = uiState.spatialWallpapers.ifEmpty { spatialWallpapers }
+            val firstDouble = effectiveDoubleList.firstOrNull()
+            DiscoverHighlightSlice(
+                artworksCoverUrl = pickBrightestArtworkCover(
+                    staticFacets.featuredCarousel.ifEmpty { uiState.trendingBanners },
+                ),
+                liveCoverUrl = uiState.liveHighlightCoverUrl,
+                doubleLockCoverUrl = firstDouble?.let { it.lockThumbUrl.ifBlank { it.lockFullUrl } },
+                doubleHomeCoverUrl = firstDouble?.let { it.homeThumbUrl.ifBlank { it.homeFullUrl } },
+                spatialCoverUrl = pickBrightestSpatialCover(effectiveSpatialList),
+                aiArtCoverUrl = uiState.aiArtItems.firstOrNull()?.let { it.thumbnailUrl.ifBlank { it.imageUrl } }
+                    ?: staticFacets.aiArtCoverUrl,
+            )
+        }
+        val activePaginationKey = remember(
+            uiState.selectedTab,
+            uiState.selectedPopularSeriesKey,
+            uiState.activeQuery,
+            uiState.isLiveTab,
+            uiState.liveFilter,
+            uiState.staticFilter,
+            uiState.filter,
+        ) {
+            TabPaginationKey(
+                selectedTab = uiState.selectedTab,
+                selectedPopularSeriesKey = uiState.selectedPopularSeriesKey,
+                activeQuery = uiState.activeQuery,
+                isLiveTab = uiState.isLiveTab,
+                liveFilter = uiState.liveFilter,
+                staticFilter = uiState.staticFilter,
+                filter = uiState.filter,
+            )
+        }
 
         // Two-way sync: HorizontalPager swipe -> ViewModel selectedTab
         LaunchedEffect(tabPagerState.settledPage) {
@@ -391,6 +456,10 @@ fun HomeScreen(
                     val isActivePage = pageTab == uiState.selectedTab
                     when (pageTab) {
                         HomeTab.DOUBLE -> {
+                            val savedDoublePage = when (uiState.doubleFilterMode) {
+                                DoubleFilterMode.POPULAR -> doublePopularSavedPage
+                                DoubleFilterMode.BEST -> doubleBestSavedPage
+                            }
                             DoubleWallpapersFeed(
                                 items = effectiveDoubleItemsAll,
                                 isLoading = isDoubleLoading,
@@ -403,13 +472,27 @@ fun HomeScreen(
                                 scrollToTopTick = scrollToTopTick,
                                 isActivePage = isActivePage,
                                 unlockedDoubleIds = unlockedDoubleIds,
-                                favoriteIds = favoriteIdsState.value,
+                                favoriteIdsState = favoriteIdsState,
                                 onToggleFavorite = onToggleDoubleFavorite,
+                                savedPageIndex = savedDoublePage,
+                                onPageChanged = { newPage ->
+                                    when (uiState.doubleFilterMode) {
+                                        DoubleFilterMode.POPULAR -> doublePopularSavedPage = newPage
+                                        DoubleFilterMode.BEST -> doubleBestSavedPage = newPage
+                                    }
+                                },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
 
                         HomeTab.MATCHING -> {
+                            val savedMatchingPage = when (uiState.matchingFilterTab) {
+                                MatchingFilterTab.HOT -> matchingHotSavedPage
+                                MatchingFilterTab.NEW -> matchingNewSavedPage
+                                MatchingFilterTab.COUPLE -> matchingCoupleSavedPage
+                                MatchingFilterTab.TWO_FRIENDS -> matchingTwoFriendsSavedPage
+                                MatchingFilterTab.THREE_FRIENDS -> matchingThreeFriendsSavedPage
+                            }
                             MatchingWallpapersFeed(
                                 items = effectiveMatchingItemsAll,
                                 isLoading = isMatchingLoading,
@@ -421,8 +504,18 @@ fun HomeScreen(
                                 scrollToTopSignal = uiState.scrollToTopSignal,
                                 scrollToTopTick = scrollToTopTick,
                                 isActivePage = isActivePage,
-                                favoriteIds = favoriteIdsState.value,
+                                favoriteIdsState = favoriteIdsState,
                                 onToggleFavorite = onToggleMatchingFavorite,
+                                savedPageIndex = savedMatchingPage,
+                                onPageChanged = { newPage ->
+                                    when (uiState.matchingFilterTab) {
+                                        MatchingFilterTab.HOT -> matchingHotSavedPage = newPage
+                                        MatchingFilterTab.NEW -> matchingNewSavedPage = newPage
+                                        MatchingFilterTab.COUPLE -> matchingCoupleSavedPage = newPage
+                                        MatchingFilterTab.TWO_FRIENDS -> matchingTwoFriendsSavedPage = newPage
+                                        MatchingFilterTab.THREE_FRIENDS -> matchingThreeFriendsSavedPage = newPage
+                                    }
+                                },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -449,12 +542,7 @@ fun HomeScreen(
                                 items = ratingList,
                                 isLoading = ratingList.isEmpty() && isRatingLoading,
                                 isRefreshing = isActivePage && (uiState.isRefreshing || (isRatingLoading && ratingList.isNotEmpty())),
-                                onItemClick = { clickedWallpaper ->
-                                    val clickedIndex = ratingList
-                                        .indexOfFirst { it.id == clickedWallpaper.id }
-                                        .coerceAtLeast(0)
-                                    onOpenRatingWallpaper(clickedIndex, clickedWallpaper)
-                                },
+                                onItemClick = stableOnRatingItemClick,
                                 onRefresh = onRefresh,
                                 scrollToTopSignal = uiState.scrollToTopSignal,
                                 scrollToTopTick = scrollToTopTick,
@@ -477,17 +565,43 @@ fun HomeScreen(
                                 HomeTab.AI_ART -> aiArtGridState
                                 else -> discoverGridState
                             }
-                            HomeGridTabPage(
+                            val rawTabItems = uiState.itemsForGridTab(pageTab).ifEmpty {
+                                if (isActivePage) activeFeedSuccessItems else emptyList()
+                            }
+                            val tabSlice = HomeGridTabSlice(
                                 pageTab = pageTab,
                                 isActivePage = isActivePage,
+                                items = rawTabItems,
+                                isInitialLoading = if (isActivePage) {
+                                    rawTabItems.isEmpty() && activeFeedErrorMessage == null && activeFeedIsLoading
+                                } else {
+                                    rawTabItems.isEmpty()
+                                },
+                                errorMessage = if (isActivePage) activeFeedErrorMessage else null,
+                                isRefreshing = isActivePage && uiState.isRefreshing,
+                                isLoadingMore = isActivePage && uiState.isLoadingMore,
+                                hasMore = isActivePage && uiState.hasMore,
+                                activeFeedCount = if (isActivePage) activeFeedSuccessItems.size else 0,
+                                scrollToTopSignal = uiState.scrollToTopSignal,
+                                bannerMessage = if (isActivePage) uiState.bannerMessage else null,
+                                paginationKey = if (isActivePage) activePaginationKey else null,
+                                discoverHighlights = if (pageTab == HomeTab.DISCOVER) discoverHighlightSlice else null,
+                                popularSeries = if (pageTab == HomeTab.ARTWORKS) staticFacets.popularSeries else emptyList(),
+                                selectedPopularSeriesKey = if (pageTab == HomeTab.ARTWORKS) uiState.selectedPopularSeriesKey else null,
+                                liveFilter = if (pageTab == HomeTab.LIVE) uiState.liveFilter else null,
+                                liveCatalogFacets = if (pageTab == HomeTab.LIVE) uiState.liveCatalogFacets else null,
+                                liveResultCount = if (pageTab == HomeTab.LIVE) {
+                                    uiState.liveTotalCount ?: if (isActivePage) activeFeedSuccessItems.size else null
+                                } else {
+                                    null
+                                },
+                            )
+                            HomeGridTabPage(
+                                tabSlice = tabSlice,
                                 isThreeColumnTab = isThreeColumnPage,
                                 columnCount = if (isThreeColumnPage) threeColumnCount else standardColumnCount,
                                 gridState = tabGridState,
-                                uiState = uiState,
-                                staticFacets = staticFacets,
                                 favoriteIdsState = favoriteIdsState,
-                                doubleWallpapers = doubleWallpapers,
-                                spatialWallpapers = spatialWallpapers,
                                 scrollToTopTick = scrollToTopTick,
                                 onResetHeaderOffset = { headerOffsetPx = 0f },
                                 onSelectHomeTab = onSelectHomeTab,
@@ -510,19 +624,57 @@ fun HomeScreen(
     }
 }
 
+@Immutable
+private data class DiscoverHighlightSlice(
+    val artworksCoverUrl: String? = null,
+    val liveCoverUrl: String? = null,
+    val doubleLockCoverUrl: String? = null,
+    val doubleHomeCoverUrl: String? = null,
+    val spatialCoverUrl: String? = null,
+    val aiArtCoverUrl: String? = null,
+)
+
+@Immutable
+private data class TabPaginationKey(
+    val selectedTab: HomeTab,
+    val selectedPopularSeriesKey: String?,
+    val activeQuery: String,
+    val isLiveTab: Boolean,
+    val liveFilter: LiveFilterState,
+    val staticFilter: StaticFilterState,
+    val filter: WallpaperFilter,
+)
+
+@Immutable
+private data class HomeGridTabSlice(
+    val pageTab: HomeTab,
+    val isActivePage: Boolean,
+    val items: List<AppWallpaper>,
+    val isInitialLoading: Boolean,
+    val errorMessage: String?,
+    val isRefreshing: Boolean,
+    val isLoadingMore: Boolean,
+    val hasMore: Boolean,
+    val activeFeedCount: Int,
+    val scrollToTopSignal: Int,
+    val bannerMessage: String?,
+    val paginationKey: TabPaginationKey?,
+    val discoverHighlights: DiscoverHighlightSlice?,
+    val popularSeries: List<PopularSeriesItem>,
+    val selectedPopularSeriesKey: String?,
+    val liveFilter: LiveFilterState?,
+    val liveCatalogFacets: LiveCatalogFacets?,
+    val liveResultCount: Int?,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HomeGridTabPage(
-    pageTab: HomeTab,
-    isActivePage: Boolean,
+    tabSlice: HomeGridTabSlice,
     isThreeColumnTab: Boolean,
     columnCount: Int,
     gridState: LazyGridState,
-    uiState: HomeUiState,
-    staticFacets: StaticCatalogFacets,
     favoriteIdsState: State<Set<String>>,
-    doubleWallpapers: List<DoubleWallpaperItem>,
-    spatialWallpapers: List<SpatialWallpaperItem>,
     scrollToTopTick: Int,
     onResetHeaderOffset: () -> Unit,
     onSelectHomeTab: (HomeTab) -> Unit,
@@ -537,6 +689,8 @@ private fun HomeGridTabPage(
     onOpenWallpaper: (AppWallpaper) -> Unit,
     onToggleFavorite: (AppWallpaper) -> Unit,
 ) {
+    val pageTab = tabSlice.pageTab
+    val isActivePage = tabSlice.isActivePage
     val focusManager = LocalFocusManager.current
     val coroutineScope = rememberCoroutineScope()
     val isDiscoverTab = pageTab == HomeTab.DISCOVER
@@ -544,11 +698,8 @@ private fun HomeGridTabPage(
     val gridSpacing = if (isThreeColumnTab) 6.dp else 10.dp
     val horizontalPadding = if (isThreeColumnTab) 10.dp else 16.dp
 
-    val rawPageItems = uiState.itemsForGridTab(pageTab).ifEmpty {
-        if (isActivePage) (uiState.feedStatus as? FeedStatus.Success)?.items.orEmpty() else emptyList()
-    }
-    val pageItems = remember(rawPageItems) {
-        rawPageItems.distinctBy { it.id }
+    val pageItems = remember(tabSlice.items) {
+        tabSlice.items.distinctBy { it.id }
     }
     val adInterval = 9
     val pageGridEntries = remember(pageItems, adInterval) {
@@ -565,15 +716,15 @@ private fun HomeGridTabPage(
     }
 
     var lastHandledFeedScrollSignal by rememberSaveable(pageTab.name) {
-        mutableIntStateOf(uiState.scrollToTopSignal)
+        mutableIntStateOf(tabSlice.scrollToTopSignal)
     }
     var lastHandledNavScrollTick by rememberSaveable(pageTab.name) {
         mutableIntStateOf(scrollToTopTick)
     }
 
-    LaunchedEffect(uiState.scrollToTopSignal, isActivePage) {
-        if (uiState.scrollToTopSignal != lastHandledFeedScrollSignal) {
-            lastHandledFeedScrollSignal = uiState.scrollToTopSignal
+    LaunchedEffect(tabSlice.scrollToTopSignal, isActivePage) {
+        if (tabSlice.scrollToTopSignal != lastHandledFeedScrollSignal) {
+            lastHandledFeedScrollSignal = tabSlice.scrollToTopSignal
             if (isActivePage && (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0)) {
                 gridState.scrollToItem(0, 0)
             }
@@ -593,43 +744,21 @@ private fun HomeGridTabPage(
         }
     }
 
-    val currentFeedCountState = rememberUpdatedState(
-        if (isActivePage) (uiState.feedStatus as? FeedStatus.Success)?.items?.size ?: 0 else 0,
-    )
+    val currentFeedCountState = rememberUpdatedState(tabSlice.activeFeedCount)
     val canLoadMoreState = rememberUpdatedState(
-        isActivePage && uiState.hasMore && !uiState.isLoadingMore,
+        isActivePage && tabSlice.hasMore && !tabSlice.isLoadingMore,
     )
-    var lastLoadMoreTriggeredAtCount by remember(
-        pageTab,
-        uiState.selectedTab,
-        uiState.selectedPopularSeriesKey,
-        uiState.activeQuery,
-        uiState.isLiveTab,
-        uiState.liveFilter,
-        uiState.staticFilter,
-        uiState.filter,
-    ) {
+    var lastLoadMoreTriggeredAtCount by remember(pageTab, tabSlice.paginationKey) {
         mutableIntStateOf(-1)
     }
 
-    LaunchedEffect(uiState.isRefreshing, isActivePage) {
-        if (isActivePage && uiState.isRefreshing) {
+    LaunchedEffect(tabSlice.isRefreshing, isActivePage) {
+        if (isActivePage && tabSlice.isRefreshing) {
             lastLoadMoreTriggeredAtCount = -1
         }
     }
 
-    LaunchedEffect(
-        gridState,
-        isActivePage,
-        pageTab,
-        uiState.selectedTab,
-        uiState.selectedPopularSeriesKey,
-        uiState.activeQuery,
-        uiState.isLiveTab,
-        uiState.liveFilter,
-        uiState.staticFilter,
-        uiState.filter,
-    ) {
+    LaunchedEffect(gridState, isActivePage, pageTab, tabSlice.paginationKey) {
         if (!isActivePage) return@LaunchedEffect
         snapshotFlow {
             val layoutInfo = gridState.layoutInfo
@@ -657,15 +786,21 @@ private fun HomeGridTabPage(
     }
     val pullToRefreshState = rememberPullToRefreshState()
 
+    val sharedShimmerOffset = if (tabSlice.isInitialLoading && tabSlice.errorMessage == null) {
+        rememberSharedShimmerOffset()
+    } else {
+        null
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         PullToRefreshBox(
-            isRefreshing = isActivePage && uiState.isRefreshing,
+            isRefreshing = tabSlice.isRefreshing,
             onRefresh = onRefresh,
             state = pullToRefreshState,
             indicator = {
                 PullToRefreshDefaults.Indicator(
                     state = pullToRefreshState,
-                    isRefreshing = isActivePage && uiState.isRefreshing,
+                    isRefreshing = tabSlice.isRefreshing,
                     containerColor = ObsidianSurfaceElevated,
                     color = if (isLivePage) PremiumGold else CrimsonBlade,
                     modifier = Modifier.align(Alignment.TopCenter),
@@ -691,61 +826,38 @@ private fun HomeGridTabPage(
                     .then(if (isActivePage) Modifier.testTag("home_staggered_grid") else Modifier),
             ) {
                 // 5 vertical highlight cards on ONE single row (ONLY on Discover tab)
-                if (isDiscoverTab) {
+                if (isDiscoverTab && tabSlice.discoverHighlights != null) {
                     item(
                         key = "home_highlight_strip",
                         contentType = "header_highlight",
                         span = { GridItemSpan(maxLineSpan) },
                     ) {
-                        val effectiveDoubleList = uiState.doubleWallpapers.ifEmpty { doubleWallpapers }
-                        val effectiveSpatialList = uiState.spatialWallpapers.ifEmpty { spatialWallpapers }
-                        val artworksCover = remember(staticFacets.featuredCarousel, uiState.trendingBanners) {
-                            pickBrightestArtworkCover(
-                                staticFacets.featuredCarousel.ifEmpty { uiState.trendingBanners },
-                            )
-                        }
-                        val firstDouble = effectiveDoubleList.firstOrNull()
-                        val doubleLockCover = firstDouble?.let { it.lockThumbUrl.ifBlank { it.lockFullUrl } }
-                        val doubleHomeCover = firstDouble?.let { it.homeThumbUrl.ifBlank { it.homeFullUrl } }
-                        val spatialCover = remember(effectiveSpatialList) {
-                            pickBrightestSpatialCover(effectiveSpatialList)
-                        }
-                        val aiArtCover = remember(uiState.aiArtItems, staticFacets.aiArtCoverUrl) {
-                            uiState.aiArtItems.firstOrNull()?.let { it.thumbnailUrl.ifBlank { it.imageUrl } }
-                                ?: staticFacets.aiArtCoverUrl
-                        }
-                        val highlightCards = remember(
-                            artworksCover,
-                            uiState.liveHighlightCoverUrl,
-                            doubleLockCover,
-                            doubleHomeCover,
-                            spatialCover,
-                            aiArtCover,
-                        ) {
+                        val highlights = tabSlice.discoverHighlights
+                        val highlightCards = remember(highlights) {
                             listOf(
                                 HomeHighlightItem(
                                     tab = HomeTab.ARTWORKS,
-                                    coverUrl = artworksCover,
+                                    coverUrl = highlights.artworksCoverUrl,
                                 ),
                                 HomeHighlightItem(
                                     tab = HomeTab.LIVE,
-                                    coverUrl = uiState.liveHighlightCoverUrl,
+                                    coverUrl = highlights.liveCoverUrl,
                                     isPremiumCrown = true,
                                 ),
                                 HomeHighlightItem(
                                     tab = HomeTab.DOUBLE,
-                                    coverUrl = doubleLockCover,
-                                    secondaryCoverUrl = doubleHomeCover,
+                                    coverUrl = highlights.doubleLockCoverUrl,
+                                    secondaryCoverUrl = highlights.doubleHomeCoverUrl,
                                     isPremiumCrown = true,
                                 ),
                                 HomeHighlightItem(
                                     tab = HomeTab.SPATIAL_3D,
-                                    coverUrl = spatialCover,
+                                    coverUrl = highlights.spatialCoverUrl,
                                     isPremiumCrown = true,
                                 ),
                                 HomeHighlightItem(
                                     tab = HomeTab.AI_ART,
-                                    coverUrl = aiArtCover,
+                                    coverUrl = highlights.aiArtCoverUrl,
                                 ),
                             )
                         }
@@ -765,8 +877,8 @@ private fun HomeGridTabPage(
                         span = { GridItemSpan(maxLineSpan) },
                     ) {
                         ArtworksPopularSeriesBar(
-                            popularSeries = staticFacets.popularSeries,
-                            selectedSeriesKey = uiState.selectedPopularSeriesKey,
+                            popularSeries = tabSlice.popularSeries,
+                            selectedSeriesKey = tabSlice.selectedPopularSeriesKey,
                             onSelectSeries = { key ->
                                 focusManager.clearFocus()
                                 onSelectPopularSeries(key)
@@ -777,21 +889,16 @@ private fun HomeGridTabPage(
                 }
 
                 // Live tab: preserve existing LiveCatalogFilterSection untouched
-                if (isLivePage) {
+                if (isLivePage && tabSlice.liveFilter != null && tabSlice.liveCatalogFacets != null) {
                     item(
                         key = "home_catalog_filter_section",
                         contentType = "header_live_filter",
                         span = { GridItemSpan(maxLineSpan) },
                     ) {
-                        val currentResultCount = if (isActivePage) {
-                            (uiState.feedStatus as? FeedStatus.Success)?.items?.size
-                        } else {
-                            null
-                        }
                         LiveCatalogFilterSection(
-                            filterState = uiState.liveFilter,
-                            facets = uiState.liveCatalogFacets,
-                            resultCount = uiState.liveTotalCount ?: currentResultCount,
+                            filterState = tabSlice.liveFilter,
+                            facets = tabSlice.liveCatalogFacets,
+                            resultCount = tabSlice.liveResultCount,
                             onToggleCategory = { category ->
                                 focusManager.clearFocus()
                                 onToggleLiveCategory(category)
@@ -809,49 +916,29 @@ private fun HomeGridTabPage(
                     }
                 }
 
-                if (isActivePage && !uiState.bannerMessage.isNullOrBlank()) {
+                val bannerMessage = tabSlice.bannerMessage
+                if (!bannerMessage.isNullOrBlank()) {
                     item(
                         key = "home_rate_limit_banner",
                         contentType = "banner",
                         span = { GridItemSpan(maxLineSpan) },
                     ) {
                         RateLimitBanner(
-                            message = UserFacingErrorMapper.sanitizeMessage(uiState.bannerMessage),
+                            message = UserFacingErrorMapper.sanitizeMessage(bannerMessage),
                         )
                     }
                 }
 
-                val effectiveStatus: FeedStatus = when {
-                    isActivePage && uiState.feedStatus is FeedStatus.Error -> uiState.feedStatus
-                    pageItems.isNotEmpty() -> FeedStatus.Success(pageItems)
-                    isActivePage -> uiState.feedStatus
-                    else -> FeedStatus.Loading
-                }
-                when (val status = effectiveStatus) {
-                    FeedStatus.Loading -> {
-                        val shimmerCount = if (isThreeColumnTab) 12 else 8
-                        items(
-                            count = shimmerCount,
-                            key = { idx -> "shimmer_${pageTab.name}_$idx" },
-                            contentType = { "shimmer" },
-                        ) {
-                            ShimmerBox(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(9f / 16f)
-                                    .clip(RoundedCornerShape(14.dp)),
-                            )
-                        }
-                    }
-
-                    is FeedStatus.Error -> {
+                val errorMsg = tabSlice.errorMessage
+                when {
+                    errorMsg != null -> {
                         item(
                             key = "home_error_card_${pageTab.name}",
                             contentType = "empty_or_error",
                             span = { GridItemSpan(maxLineSpan) },
                         ) {
                             EmptyFeedCard(
-                                message = UserFacingErrorMapper.sanitizeMessage(status.message),
+                                message = UserFacingErrorMapper.sanitizeMessage(errorMsg),
                                 isLive = isLivePage,
                                 onRetry = onRefresh,
                                 onBrowseAll = {
@@ -865,7 +952,24 @@ private fun HomeGridTabPage(
                         }
                     }
 
-                    is FeedStatus.Success -> {
+                    tabSlice.isInitialLoading -> {
+                        val shimmerCount = if (isThreeColumnTab) 12 else 8
+                        items(
+                            count = shimmerCount,
+                            key = { idx -> "shimmer_${pageTab.name}_$idx" },
+                            contentType = { "shimmer" },
+                        ) {
+                            ShimmerBox(
+                                sharedOffsetState = sharedShimmerOffset,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(9f / 16f)
+                                    .clip(RoundedCornerShape(14.dp)),
+                            )
+                        }
+                    }
+
+                    else -> {
                         if (pageGridEntries.isEmpty()) {
                             item(
                                 key = "home_empty_card_${pageTab.name}",
@@ -956,7 +1060,7 @@ private fun HomeGridTabPage(
                                 }
                             }
 
-                            if (isActivePage && (uiState.isLoadingMore || uiState.hasMore)) {
+                            if (tabSlice.isLoadingMore || tabSlice.hasMore) {
                                 item(
                                     key = "home_load_more_${pageTab.name}",
                                     contentType = "footer",
@@ -968,7 +1072,7 @@ private fun HomeGridTabPage(
                                             .padding(vertical = 8.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        if (uiState.isLoadingMore) {
+                                        if (tabSlice.isLoadingMore) {
                                             androidx.compose.material3.CircularProgressIndicator(
                                                 color = CrimsonBlade,
                                                 modifier = Modifier.size(28.dp),
@@ -1022,7 +1126,7 @@ private fun HomeGridTabPage(
                         .testTag("scroll_to_top_fab"),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ArrowUpward,
+                        imageVector = KuroIcons.ArrowUpward,
                         contentDescription = "Scroll to top",
                         modifier = Modifier.size(22.dp),
                     )
@@ -1549,7 +1653,7 @@ private fun HomeHighlightStrip(
                             .testTag("highlight_vip_badge_${item.tab.name.lowercase()}"),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.WorkspacePremium,
+                            imageVector = KuroIcons.WorkspacePremium,
                             contentDescription = "Premium feature",
                             tint = Color(0xFFFFD54F),
                             modifier = Modifier.size(13.dp),
@@ -1743,7 +1847,7 @@ private fun ComingSoonTabCard(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Layers,
+                    imageVector = KuroIcons.Layers,
                     contentDescription = null,
                     tint = CrimsonBlade,
                     modifier = Modifier.size(28.dp),
@@ -1792,7 +1896,7 @@ private fun ComingSoonTabCard(
                     .testTag("coming_soon_explore_btn"),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
+                    imageVector = KuroIcons.AutoAwesome,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                 )
@@ -1819,7 +1923,7 @@ private fun RateLimitBanner(message: String) {
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
             Icon(
-                imageVector = Icons.Rounded.WarningAmber,
+                imageVector = KuroIcons.WarningAmber,
                 contentDescription = null,
                 tint = CrimsonBlade,
                 modifier = Modifier.size(18.dp),
@@ -1854,7 +1958,7 @@ private fun EmptyFeedCard(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Icon(
-                imageVector = if (isLive) Icons.Rounded.PlayCircleFilled else Icons.Rounded.Image,
+                imageVector = if (isLive) KuroIcons.PlayCircleFilled else KuroIcons.Image,
                 contentDescription = null,
                 tint = CrimsonBlade,
                 modifier = Modifier.size(44.dp),

@@ -33,32 +33,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AirplanemodeActive
-import androidx.compose.material.icons.rounded.BatteryFull
-import androidx.compose.material.icons.rounded.Bluetooth
-import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.CenterFocusWeak
-import androidx.compose.material.icons.rounded.ChatBubble
-import androidx.compose.material.icons.rounded.CreditCard
-import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.DoNotDisturbOn
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.SignalCellularAlt
-import androidx.compose.material.icons.rounded.Wallpaper
-import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,8 +52,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -102,6 +86,7 @@ import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkWhite
+import com.example.ui.theme.KuroIcons
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianVoid
 import com.kuroanimelivewallpapers.app.R
@@ -220,14 +205,20 @@ fun RatingDetailScreen(
     val fullUrl = wallpaper.imageUrl.ifBlank { wallpaper.thumbnailUrl }
     val thumbUrl = wallpaper.thumbnailUrl.ifBlank { wallpaper.imageUrl }
 
-    val fullImageRequest = remember(fullUrl, context) {
+    val (displayWidthPx, displayHeightPx) = remember(context) {
+        val dm = context.resources.displayMetrics
+        dm.widthPixels.coerceIn(720, 2160) to dm.heightPixels.coerceIn(720, 3840)
+    }
+
+    val fullImageRequest = remember(fullUrl, context, displayWidthPx, displayHeightPx) {
         ImageRequest.Builder(context)
             .data(fullUrl)
+            .size(displayWidthPx, displayHeightPx)
             .precision(Precision.INEXACT)
             .scale(Scale.FILL)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
-            .crossfade(220)
+            .crossfade(false)
             .build()
     }
     val thumbImageRequest = remember(thumbUrl, context) {
@@ -351,7 +342,7 @@ fun RatingDetailScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 RatingFloatingActionCircle(
-                    icon = Icons.Rounded.Download,
+                    icon = KuroIcons.Download,
                     contentDescription = stringResource(id = R.string.rating_detail_download_cd),
                     onClick = { if (!isProcessing) onDownload(wallpaper) },
                     testTag = "rating_detail_download_button",
@@ -365,7 +356,7 @@ fun RatingDetailScreen(
                 )
 
                 RatingFloatingActionCircle(
-                    icon = Icons.Rounded.Wallpaper,
+                    icon = KuroIcons.Wallpaper,
                     contentDescription = stringResource(id = R.string.rating_detail_apply_cd),
                     containerColor = CrimsonBlade,
                     borderColor = Color.White.copy(alpha = 0.28f),
@@ -433,19 +424,23 @@ private fun RatingWallpaperBackdrop(
     thumbImageRequest: ImageRequest,
     contentDescription: String,
 ) {
+    var isFullImageLoaded by remember(fullImageRequest) { mutableStateOf(false) }
     Box(modifier = Modifier.fillMaxSize()) {
-        AsyncImage(
-            model = thumbImageRequest,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            filterQuality = FilterQuality.Medium,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (!isFullImageLoaded) {
+            AsyncImage(
+                model = thumbImageRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.Medium,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         AsyncImage(
             model = fullImageRequest,
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             filterQuality = FilterQuality.High,
+            onSuccess = { isFullImageLoaded = true },
             modifier = Modifier.fillMaxSize(),
         )
     }
@@ -532,19 +527,19 @@ private fun RatingLockscreenPreviewPage(
                 .padding(top = 26.dp, end = 20.dp),
         ) {
             Icon(
-                imageVector = Icons.Rounded.Wifi,
+                imageVector = KuroIcons.Wifi,
                 contentDescription = null,
                 tint = Color.White.copy(alpha = 0.88f),
                 modifier = Modifier.size(15.dp),
             )
             Icon(
-                imageVector = Icons.Rounded.SignalCellularAlt,
+                imageVector = KuroIcons.SignalCellularAlt,
                 contentDescription = null,
                 tint = Color.White.copy(alpha = 0.88f),
                 modifier = Modifier.size(15.dp),
             )
             Icon(
-                imageVector = Icons.Rounded.BatteryFull,
+                imageVector = KuroIcons.BatteryFull,
                 contentDescription = null,
                 tint = Color.White.copy(alpha = 0.88f),
                 modifier = Modifier.size(15.dp),
@@ -647,15 +642,13 @@ private fun RatingHomescreenPreviewPage(
     contentDescription: String,
     palette: RatingMaterialYouPalette,
 ) {
-    val dockApps = remember {
-        listOf(
-            Icons.Rounded.Call to "Phone",
-            Icons.Rounded.ChatBubble to "Messages",
-            Icons.Rounded.PlayArrow to "Play Store",
-            Icons.Rounded.Public to "Chrome",
-            Icons.Rounded.PhotoCamera to "Camera",
-        )
-    }
+    val dockApps = listOf(
+        Icons.Rounded.Call to "Phone",
+        KuroIcons.ChatBubble to "Messages",
+        Icons.Rounded.PlayArrow to "Play Store",
+        KuroIcons.Public to "Chrome",
+        KuroIcons.PhotoCamera to "Camera",
+    )
 
     Box(
         modifier = Modifier
@@ -766,13 +759,13 @@ private fun RatingHomescreenPreviewPage(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Mic,
+                            imageVector = KuroIcons.Mic,
                             contentDescription = null,
                             tint = palette.homeIconContainer,
                             modifier = Modifier.size(20.dp),
                         )
                         Icon(
-                            imageVector = Icons.Rounded.CenterFocusWeak,
+                            imageVector = KuroIcons.CenterFocusWeak,
                             contentDescription = null,
                             tint = palette.homeIconContainer,
                             modifier = Modifier.size(20.dp),
@@ -836,18 +829,16 @@ private data class QuickSettingsTileSpec(
 private fun RatingQuickSettingsThemePage(
     palette: RatingMaterialYouPalette,
 ) {
-    val tiles = remember {
-        listOf(
-            QuickSettingsTileSpec("wifi", "Wi-Fi", "GoogleGuest", "Off", Icons.Rounded.Wifi, true),
-            QuickSettingsTileSpec("bt", "Bluetooth", "On", "Off", Icons.Rounded.Bluetooth, false),
-            QuickSettingsTileSpec("flash", "Flashlight", "On", "Off", Icons.Rounded.FlashlightOn, false),
-            QuickSettingsTileSpec("dark", "Dark theme", "On", "Off", Icons.Rounded.DarkMode, false),
-            QuickSettingsTileSpec("mic", "Mic access", "Available", "Blocked", Icons.Rounded.Mic, true),
-            QuickSettingsTileSpec("gpay", "GPay", "Ready", "Not set up", Icons.Rounded.CreditCard, false),
-            QuickSettingsTileSpec("plane", "Airplane mode", "On", "Off", Icons.Rounded.AirplanemodeActive, true),
-            QuickSettingsTileSpec("dnd", "Do not disturb", "On", "Off", Icons.Rounded.DoNotDisturbOn, false),
-        )
-    }
+    val tiles = listOf(
+        QuickSettingsTileSpec("wifi", "Wi-Fi", "GoogleGuest", "Off", KuroIcons.Wifi, true),
+        QuickSettingsTileSpec("bt", "Bluetooth", "On", "Off", KuroIcons.Bluetooth, false),
+        QuickSettingsTileSpec("flash", "Flashlight", "On", "Off", KuroIcons.FlashlightOn, false),
+        QuickSettingsTileSpec("dark", "Dark theme", "On", "Off", KuroIcons.DarkMode, false),
+        QuickSettingsTileSpec("mic", "Mic access", "Available", "Blocked", KuroIcons.Mic, true),
+        QuickSettingsTileSpec("gpay", "GPay", "Ready", "Not set up", KuroIcons.CreditCard, false),
+        QuickSettingsTileSpec("plane", "Airplane mode", "On", "Off", KuroIcons.AirplanemodeActive, true),
+        QuickSettingsTileSpec("dnd", "Do not disturb", "On", "Off", KuroIcons.DoNotDisturbOn, false),
+    )
     val tileStates = remember {
         mutableStateMapOf<String, Boolean>().apply {
             tiles.forEach { put(it.id, it.defaultActive) }
@@ -910,19 +901,19 @@ private fun RatingQuickSettingsThemePage(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Wifi,
+                        imageVector = KuroIcons.Wifi,
                         contentDescription = null,
                         tint = palette.qsInactiveContent,
                         modifier = Modifier.size(16.dp),
                     )
                     Icon(
-                        imageVector = Icons.Rounded.SignalCellularAlt,
+                        imageVector = KuroIcons.SignalCellularAlt,
                         contentDescription = null,
                         tint = palette.qsInactiveContent,
                         modifier = Modifier.size(16.dp),
                     )
                     Icon(
-                        imageVector = Icons.Rounded.BatteryFull,
+                        imageVector = KuroIcons.BatteryFull,
                         contentDescription = null,
                         tint = palette.qsActiveTile,
                         modifier = Modifier.size(16.dp),
@@ -953,7 +944,7 @@ private fun RatingQuickSettingsThemePage(
                             .padding(end = 14.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.BrightnessHigh,
+                            imageVector = KuroIcons.BrightnessHigh,
                             contentDescription = null,
                             tint = palette.qsActiveContent,
                             modifier = Modifier.size(20.dp),
@@ -1090,7 +1081,7 @@ private fun RatingQuickSettingsThemePage(
                     modifier = Modifier.weight(1f),
                 )
                 QuickSettingsUtilityPill(
-                    icon = Icons.Rounded.PowerSettingsNew,
+                    icon = KuroIcons.PowerSettingsNew,
                     label = "Power",
                     containerColor = palette.qsUtilityPill,
                     contentColor = palette.qsInactiveContent,

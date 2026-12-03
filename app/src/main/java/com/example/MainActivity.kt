@@ -31,20 +31,21 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.rounded.Explore
-import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import com.example.ui.theme.KuroIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -63,6 +64,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -221,6 +223,8 @@ private fun KuroWallAppRoot(
     var pendingLiveWallpaperComponent by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingLiveWallpaperTarget by rememberSaveable { mutableStateOf(WallpaperTarget.BOTH.name) }
     var pendingWasComponentAlreadyActive by rememberSaveable { mutableStateOf(false) }
+    var pendingPickerLaunchTimeMs by rememberSaveable { mutableLongStateOf(0L) }
+    var pendingUsedChooserFallback by rememberSaveable { mutableStateOf(false) }
     var pendingLegacyStorageAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
@@ -265,16 +269,21 @@ private fun KuroWallAppRoot(
         val target = runCatching { WallpaperTarget.valueOf(pendingLiveWallpaperTarget) }
             .getOrDefault(WallpaperTarget.BOTH)
         val wasAlreadyActive = pendingWasComponentAlreadyActive
+        val pickerLaunchTimeMs = pendingPickerLaunchTimeMs
+        val usedChooserFallback = pendingUsedChooserFallback
         pendingLiveWallpaperComponent = null
         pendingLiveWallpaperTarget = WallpaperTarget.BOTH.name
         pendingWasComponentAlreadyActive = false
-        val isSpatialComponent = expectedComponent?.className ==
-            LiveWallpaperHelper.getSpatialLiveWallpaperComponent(context).className
+        pendingPickerLaunchTimeMs = 0L
+        pendingUsedChooserFallback = false
+        val isSpatialComponent = LiveWallpaperHelper.isSpatialServiceComponent(expectedComponent)
         val applied = LiveWallpaperHelper.wasLiveWallpaperApplied(
             context = context,
             resultCode = result.resultCode,
             expectedComponent = expectedComponent,
             wasAlreadyActiveBeforeLaunch = wasAlreadyActive,
+            pickerLaunchTimeMs = pickerLaunchTimeMs,
+            usedChooserFallback = usedChooserFallback,
         )
         if (isSpatialComponent) {
             if (applied) {
@@ -343,10 +352,14 @@ private fun KuroWallAppRoot(
         pendingLiveWallpaperComponent = targetComponent.flattenToString()
         pendingLiveWallpaperTarget = target.name
         pendingWasComponentAlreadyActive = alreadyActive
+        pendingPickerLaunchTimeMs = System.currentTimeMillis()
+        pendingUsedChooserFallback = false
         val changeIntent = LiveWallpaperHelper.createChangeLiveWallpaperIntent(targetComponent)
         try {
             liveWallpaperLauncher.launch(changeIntent)
         } catch (_: Exception) {
+            pendingUsedChooserFallback = true
+            pendingPickerLaunchTimeMs = System.currentTimeMillis()
             runCatching {
                 liveWallpaperLauncher.launch(LiveWallpaperHelper.createLiveWallpaperChooserIntent())
             }.onFailure {
@@ -357,6 +370,8 @@ private fun KuroWallAppRoot(
                 pendingLiveWallpaperComponent = null
                 pendingLiveWallpaperTarget = WallpaperTarget.BOTH.name
                 pendingWasComponentAlreadyActive = false
+                pendingPickerLaunchTimeMs = 0L
+                pendingUsedChooserFallback = false
                 coroutineScope.launch {
                     snackbarHostState.currentSnackbarData?.dismiss()
                     snackbarHostState.showSnackbar(
@@ -382,20 +397,26 @@ private fun KuroWallAppRoot(
             }
             return
         }
-        val targetComponent = LiveWallpaperHelper.getSpatialLiveWallpaperComponent(context)
+        val targetComponent = LiveWallpaperHelper.getNextSpatialLiveWallpaperComponent(context)
         pendingLiveWallpaperComponent = targetComponent.flattenToString()
         pendingLiveWallpaperTarget = WallpaperTarget.BOTH.name
         pendingWasComponentAlreadyActive = LiveWallpaperHelper.isComponentCurrentlyActive(context, targetComponent)
-        val changeIntent = LiveWallpaperHelper.createSpatialLiveWallpaperIntent(context)
+        pendingPickerLaunchTimeMs = System.currentTimeMillis()
+        pendingUsedChooserFallback = false
+        val changeIntent = LiveWallpaperHelper.createChangeLiveWallpaperIntent(targetComponent)
         try {
             liveWallpaperLauncher.launch(changeIntent)
         } catch (_: Exception) {
+            pendingUsedChooserFallback = true
+            pendingPickerLaunchTimeMs = System.currentTimeMillis()
             runCatching {
                 liveWallpaperLauncher.launch(LiveWallpaperHelper.createLiveWallpaperChooserIntent())
             }.onFailure {
                 pendingLiveWallpaperComponent = null
                 pendingLiveWallpaperTarget = WallpaperTarget.BOTH.name
                 pendingWasComponentAlreadyActive = false
+                pendingPickerLaunchTimeMs = 0L
+                pendingUsedChooserFallback = false
                 coroutineScope.launch(Dispatchers.IO) {
                     SpatialWallpaperStorage.rollbackStaged(context)
                 }
@@ -560,20 +581,25 @@ private fun KuroWallAppRoot(
         }
     }
 
-    val topDestinations = remember {
+    val exploreFilled = KuroIcons.Explore
+    val exploreOutlined = KuroIcons.ExploreOutlined
+    val gridViewFilled = KuroIcons.GridView
+    val gridViewOutlined = KuroIcons.GridViewOutlined
+    val topDestinations = remember(exploreFilled, exploreOutlined, gridViewFilled, gridViewOutlined) {
         listOf(
-            TopLevelDestination(HomeRoute, R.string.nav_home, Icons.Rounded.Explore, Icons.Outlined.Explore),
-            TopLevelDestination(CategoriesRoute, R.string.nav_categories, Icons.Rounded.GridView, Icons.Outlined.GridView),
+            TopLevelDestination(HomeRoute, R.string.nav_home, exploreFilled, exploreOutlined),
+            TopLevelDestination(CategoriesRoute, R.string.nav_categories, gridViewFilled, gridViewOutlined),
             TopLevelDestination(SearchRoute, R.string.nav_search, Icons.Rounded.Search, Icons.Outlined.Search),
             TopLevelDestination(SettingsRoute, R.string.nav_settings, Icons.Rounded.Settings, Icons.Outlined.Settings),
         )
     }
 
+    val isSplashRoute = currentDestination == null || currentDestination.hasRoute<SplashRoute>()
     val isFavoritesRoute = currentDestination?.hasRoute<FavoritesRoute>() == true
     val isRatingDetailRoute = currentDestination?.hasRoute<RatingDetailRoute>() == true
     val isPrivacyPolicyRoute = currentDestination?.hasRoute<PrivacyPolicyRoute>() == true
     val hideBottomChromeCompletely = isFavoritesRoute || isRatingDetailRoute || isPrivacyPolicyRoute
-    val isFullScreenRoute = currentDestination?.hasRoute<SplashRoute>() == true ||
+    val isFullScreenRoute = isSplashRoute ||
             hideBottomChromeCompletely ||
             currentDestination?.hasRoute<DetailRoute>() == true ||
             currentDestination?.hasRoute<SetupWallpaperRoute>() == true ||
@@ -643,7 +669,15 @@ private fun KuroWallAppRoot(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(ObsidianSurface)
-                            .then(if (!isFullScreenRoute) Modifier.navigationBarsPadding() else Modifier),
+                            .then(
+                                if (!isFullScreenRoute) {
+                                    Modifier
+                                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                                        .navigationBarsPadding()
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     ) {
                         AnimatedVisibility(
                             visible = !isFullScreenRoute,
@@ -688,11 +722,11 @@ private fun KuroWallAppRoot(
                             }
                         }
 
-                        if (canRequestAds) {
+                        if (canRequestAds && !isSplashRoute && !isFullScreenRoute) {
                             AdaptiveBannerAd(
                                 adUnitId = BuildConfig.ADMOB_BANNER_AD_UNIT_ID,
                                 topSafeMargin = 24.dp,
-                                isVisible = !isFullScreenRoute,
+                                isVisible = true,
                             )
                         }
                     }
@@ -1946,11 +1980,11 @@ private fun KuroWallAppRoot(
                             }
                         }
                     }
-                    if (useNavigationRail && canRequestAds) {
+                    if (useNavigationRail && canRequestAds && !isSplashRoute && !isFullScreenRoute) {
                         AdaptiveBannerAd(
                             adUnitId = BuildConfig.ADMOB_BANNER_AD_UNIT_ID,
                             topSafeMargin = 24.dp,
-                            isVisible = !isFullScreenRoute,
+                            isVisible = true,
                         )
                     }
                 }

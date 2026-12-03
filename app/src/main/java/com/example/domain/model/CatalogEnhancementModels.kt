@@ -5,13 +5,20 @@ import androidx.compose.runtime.Immutable
 import java.time.LocalDate
 import java.util.TimeZone
 
-private val SEARCH_KEY_REGEX = Regex("[^a-z0-9]")
-
 /**
  * Chuẩn hóa chuỗi tìm kiếm: "One Piece", "onepiece", "One-Piece" -> "onepiece"
  */
-fun String.toSearchKey(): String =
-    this.lowercase().replace(SEARCH_KEY_REGEX, "")
+fun String.toSearchKey(): String {
+    if (isEmpty()) return ""
+    val sb = StringBuilder(length)
+    for (i in 0 until length) {
+        val ch = this[i].lowercaseChar()
+        if (ch in 'a'..'z' || ch in '0'..'9') {
+            sb.append(ch)
+        }
+    }
+    return sb.toString()
+}
 
 /**
  * Trả về số ngày kể từ epoch (1970-01-01) an toàn cho cả Android 7.0+ (minSdk = 24).
@@ -95,6 +102,8 @@ data class SeriesCollectionItem(
     val displayName: String,
     val totalCount: Int,
     val previewWallpapers: List<AppWallpaper>,
+    val displayNameLower: String = displayName.lowercase(),
+    val displayNameSearchKey: String = displayName.toSearchKey(),
 ) {
     val overflowBadgeText: String?
         get() = if (totalCount > 4) "+${totalCount - 3}" else null

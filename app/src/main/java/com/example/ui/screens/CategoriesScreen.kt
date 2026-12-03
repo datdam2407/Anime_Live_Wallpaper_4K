@@ -32,8 +32,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Search
+import com.example.ui.theme.KuroIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -87,6 +87,25 @@ import com.example.ui.theme.InkWhite
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.ObsidianVoid
 import com.kuroanimelivewallpapers.app.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+private fun filterSeriesCollections(
+    seriesCollections: List<SeriesCollectionItem>,
+    trimmedQuery: String,
+): List<SeriesCollectionItem> {
+    if (trimmedQuery.isEmpty()) return seriesCollections
+    val queryLower = trimmedQuery.lowercase()
+    val normalizedQuery = trimmedQuery.toSearchKey()
+    return seriesCollections.filter { series ->
+        series.displayNameLower.contains(queryLower) ||
+            series.normalizedKey.contains(queryLower) ||
+            (normalizedQuery.isNotEmpty() &&
+                (series.normalizedKey.contains(normalizedQuery) ||
+                    series.displayNameSearchKey.contains(normalizedQuery)))
+    }
+}
 
 private sealed interface SeriesFeedGridEntry {
     data class SeriesRow(val series: SeriesCollectionItem) : SeriesFeedGridEntry
@@ -144,18 +163,20 @@ fun CategoriesScreen(
     var lastHandledScrollTick by rememberSaveable { mutableIntStateOf(scrollToTopTick) }
     var lastHandledFilterText by rememberSaveable { mutableStateOf(filterText) }
 
-    val filteredSeries = remember(seriesCollections, filterText) {
+    var filteredSeries by remember {
+        mutableStateOf(
+            if (filterText.isBlank()) seriesCollections else emptyList(),
+        )
+    }
+
+    LaunchedEffect(seriesCollections, filterText) {
         val trimmed = filterText.trim()
         if (trimmed.isEmpty()) {
-            seriesCollections
+            filteredSeries = seriesCollections
         } else {
-            val normalizedQuery = trimmed.toSearchKey()
-            seriesCollections.filter { series ->
-                series.displayName.contains(trimmed, ignoreCase = true) ||
-                    series.normalizedKey.contains(trimmed, ignoreCase = true) ||
-                    (normalizedQuery.isNotEmpty() &&
-                        (series.normalizedKey.contains(normalizedQuery) ||
-                            series.displayName.toSearchKey().contains(normalizedQuery)))
+            delay(120L)
+            filteredSeries = withContext(Dispatchers.Default) {
+                filterSeriesCollections(seriesCollections, trimmed)
             }
         }
     }
@@ -196,11 +217,14 @@ fun CategoriesScreen(
         }
     }
 
-    val gridEntries = remember(filteredSeries, canRequestAds) {
-        buildSeriesEntriesWithProgressiveAds(
-            seriesList = filteredSeries.distinctBy { it.normalizedKey },
-            includeAds = canRequestAds,
-        )
+    var gridEntries by remember { mutableStateOf<List<SeriesFeedGridEntry>>(emptyList()) }
+    LaunchedEffect(filteredSeries, canRequestAds) {
+        gridEntries = withContext(Dispatchers.Default) {
+            buildSeriesEntriesWithProgressiveAds(
+                seriesList = filteredSeries.distinctBy { it.normalizedKey },
+                includeAds = canRequestAds,
+            )
+        }
     }
 
     BoxWithConstraints(
@@ -371,7 +395,7 @@ fun CategoriesScreen(
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.CloudOff,
+                                        imageVector = KuroIcons.CloudOff,
                                         contentDescription = null,
                                         tint = CrimsonBlade,
                                         modifier = Modifier.size(36.dp),

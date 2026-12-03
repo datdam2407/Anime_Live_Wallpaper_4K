@@ -9,11 +9,16 @@
     <exclude domain="file" path="wallpaper_b.mp4" />
     <exclude domain="file" path="active_spatial_image.jpg" />
     <exclude domain="file" path="active_spatial_depth.png" />
+    <exclude domain="file" path="staged_spatial_image.jpg" />
+    <exclude domain="file" path="staged_spatial_depth.png" />
     <exclude domain="file" path="static_catalog_cache_v1.json" />
     <exclude domain="file" path="live_catalog_cache_v1.json" />
     <exclude domain="file" path="double_catalog_cache_v1.json" />
     <exclude domain="file" path="matching_catalog_cache_v1.json" />
     <exclude domain="file" path="spatial_3d_catalog_cache_v1.json" />
-    <exclude domain="file" path="rating_hot_catalog_cache_v1.json" />
+    <exclude domain="file" path="hot_catalog_cache_v1.json" />
+    <exclude domain="file" path="ai_catalog_cache_v1.json" />
     <exclude domain="sharedpref" path="live_wallpaper_prefs.xml" />
+    <exclude domain="sharedpref" path="kuro_fullscreen_ad_gate.xml" />
+    <exclude domain="sharedpref" path="kuro_interstitial_ad_prefs.xml" />
 </full-backup-content>

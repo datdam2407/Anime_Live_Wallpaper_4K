@@ -13,8 +13,13 @@ import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.TimeUnit
 
 object NetworkModule {
@@ -117,29 +122,7 @@ object NetworkModule {
             }
             chain.proceed(builder.build())
         }
-        val transientGetRetryInterceptor = Interceptor { chain ->
-            val request = chain.request()
-            if (!request.method.equals("GET", ignoreCase = true)) {
-                return@Interceptor chain.proceed(request)
-            }
-            var attempt = 0
-            var lastError: IOException? = null
-            while (attempt < 2) {
-                attempt += 1
-                try {
-                    val response = chain.proceed(request)
-                    val retryableHttp = response.code in setOf(429, 502, 503, 504)
-                    if (!retryableHttp || attempt >= 2) {
-                        return@Interceptor response
-                    }
-                    response.close()
-                } catch (io: IOException) {
-                    lastError = io
-                    if (attempt >= 2) throw io
-                }
-            }
-            throw lastError ?: IOException("Media request failed")
-        }
+        val transientGetRetryInterceptor = createTransientGetRetryInterceptor()
         rootOkHttpClient.newBuilder()
             .connectTimeout(25, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
@@ -148,6 +131,80 @@ object NetworkModule {
             .addInterceptor(transientGetRetryInterceptor)
             .addInterceptor(createLoggingInterceptor())
             .build()
+    }
+
+    internal const val MAX_RETRY_AFTER_MS = 5_000L
+    private val RETRYABLE_HTTP_CODES = setOf(429, 502, 503, 504)
+    private val RETRY_BASE_DELAYS_MS = longArrayOf(300L, 800L)
+    private val RETRY_JITTER_BOUNDS_MS = longArrayOf(150L, 250L)
+
+    internal fun parseRetryAfterDelayMs(
+        headerValue: String?,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long? {
+        val raw = headerValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        raw.toLongOrNull()?.let { seconds ->
+            return (seconds.coerceAtLeast(0L) * 1_000L).coerceAtMost(MAX_RETRY_AFTER_MS)
+        }
+        return runCatching {
+            val formatter = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("GMT")
+            }
+            val parsedDate = formatter.parse(raw) ?: return null
+            (parsedDate.time - nowMs).coerceIn(0L, MAX_RETRY_AFTER_MS)
+        }.getOrNull()
+    }
+
+    internal fun createTransientGetRetryInterceptor(
+        sleepFn: (Long) -> Unit = { delayMs ->
+            if (delayMs > 0L) Thread.sleep(delayMs)
+        },
+        jitterProvider: (Long) -> Long = { bound ->
+            if (bound <= 0L) 0L else ThreadLocalRandom.current().nextLong(0L, bound + 1L)
+        },
+        clock: () -> Long = { System.currentTimeMillis() },
+    ): Interceptor = Interceptor { chain ->
+        val request = chain.request()
+        if (!request.method.equals("GET", ignoreCase = true)) {
+            return@Interceptor chain.proceed(request)
+        }
+        val maxAttempts = RETRY_BASE_DELAYS_MS.size + 1
+        var attempt = 0
+        var lastError: IOException? = null
+        while (attempt < maxAttempts) {
+            attempt += 1
+            var retryDelayMs: Long? = null
+            try {
+                val response = chain.proceed(request)
+                val retryableHttp = response.code in RETRYABLE_HTTP_CODES
+                if (!retryableHttp || attempt >= maxAttempts) {
+                    return@Interceptor response
+                }
+                val retryIdx = (attempt - 1).coerceIn(0, RETRY_BASE_DELAYS_MS.lastIndex)
+                val retryAfterHeader = response.header("Retry-After")
+                response.close()
+                val parsedRetryAfter = parseRetryAfterDelayMs(retryAfterHeader, nowMs = clock())
+                retryDelayMs = parsedRetryAfter ?: (
+                    RETRY_BASE_DELAYS_MS[retryIdx] + jitterProvider(RETRY_JITTER_BOUNDS_MS[retryIdx])
+                    ).coerceIn(0L, MAX_RETRY_AFTER_MS)
+            } catch (io: IOException) {
+                lastError = io
+                if (attempt >= maxAttempts) throw io
+                val retryIdx = (attempt - 1).coerceIn(0, RETRY_BASE_DELAYS_MS.lastIndex)
+                retryDelayMs = (
+                    RETRY_BASE_DELAYS_MS[retryIdx] + jitterProvider(RETRY_JITTER_BOUNDS_MS[retryIdx])
+                    ).coerceIn(0L, MAX_RETRY_AFTER_MS)
+            }
+            if (retryDelayMs != null && retryDelayMs > 0L) {
+                try {
+                    sleepFn(retryDelayMs)
+                } catch (ie: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw InterruptedIOException("Retry backoff interrupted").apply { initCause(ie) }
+                }
+            }
+        }
+        throw lastError ?: IOException("Media request failed")
     }
 
     val redditService: RedditService by lazy {

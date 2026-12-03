@@ -47,6 +47,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -95,6 +96,7 @@ import com.google.android.gms.ads.nativead.NativeAd
 import com.google.android.gms.ads.nativead.NativeAdOptions
 import com.google.android.gms.ads.nativead.NativeAdView
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.delay
 
 enum class NativeAdStyle {
@@ -106,9 +108,6 @@ enum class NativeAdStyle {
 
     /** Compact Native Ad card pinned below metadata & actions on the Detail screen. */
     DETAIL_BOTTOM,
-
-    /** Sleek horizontal inline Native Ad banner placed between Trending Color and Trending Categories on Search screen. */
-    SEARCH_BANNER,
 
     /** Full-height vertical Native Ad card sized to fill the 430.dp Double Wallpapers VerticalPager slot. */
     DOUBLE_VERTICAL,
@@ -270,6 +269,8 @@ tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+private val NOOP_AD_LISTENER = object : AdListener() {}
+
 /**
  * Anchored Adaptive Banner Ad that scales dynamically to available screen width.
  * Placed inside dedicated layout space (e.g. Scaffold bottomBar) with divider + safe margin
@@ -299,9 +300,10 @@ fun AdaptiveBannerAd(
     var isAdLoaded by remember(adUnitId) { mutableStateOf(false) }
     var retryAttempt by remember(adUnitId) { mutableIntStateOf(0) }
     var reloadNonce by remember(adUnitId) { mutableIntStateOf(0) }
+    val latestIsVisible by rememberUpdatedState(isVisible)
 
-    LaunchedEffect(isAdFailed, retryAttempt, canRequestAds) {
-        if (isAdFailed && canRequestAds && retryAttempt < 3) {
+    LaunchedEffect(isAdFailed, retryAttempt, canRequestAds, isVisible) {
+        if (isVisible && isAdFailed && canRequestAds && retryAttempt < 3) {
             val backoffMs = when (retryAttempt) {
                 0 -> 15_000L
                 1 -> 30_000L
@@ -314,20 +316,13 @@ fun AdaptiveBannerAd(
         }
     }
 
-    if (!isPreview && !canRequestAds) return
+    // Do NOT mount AdView or call loadAd() when banner is hidden or consent forbids ad requests.
+    if (!isVisible || (!isPreview && !canRequestAds)) return
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                if (isVisible) {
-                    Modifier.wrapContentHeight()
-                } else {
-                    Modifier
-                        .height(0.dp)
-                        .clipToBounds()
-                },
-            )
+            .wrapContentHeight()
             .background(ObsidianVoid)
             .testTag("adaptive_banner_container"),
         contentAlignment = Alignment.Center,
@@ -398,8 +393,10 @@ fun AdaptiveBannerAd(
                         }
                     }
 
-                    LaunchedEffect(adView) {
-                        adView.loadAd(AdRequest.Builder().build())
+                    LaunchedEffect(adView, isVisible) {
+                        if (isVisible) {
+                            adView.loadAd(AdRequest.Builder().build())
+                        }
                     }
 
                     LaunchedEffect(adView, isVisible) {
@@ -416,7 +413,7 @@ fun AdaptiveBannerAd(
                         val observer = LifecycleEventObserver { _, event ->
                             when (event) {
                                 Lifecycle.Event.ON_RESUME -> {
-                                    if (isVisible) {
+                                    if (latestIsVisible) {
                                         runCatching { adView.resume() }
                                     }
                                 }
@@ -427,6 +424,7 @@ fun AdaptiveBannerAd(
                         lifecycleOwner.lifecycle.addObserver(observer)
                         onDispose {
                             lifecycleOwner.lifecycle.removeObserver(observer)
+                            adView.adListener = NOOP_AD_LISTENER
                             adView.destroy()
                         }
                     }
@@ -589,6 +587,7 @@ fun InlineAdaptiveBannerAd(
                             lifecycleOwner.lifecycle.addObserver(observer)
                             onDispose {
                                 lifecycleOwner.lifecycle.removeObserver(observer)
+                                adView.adListener = NOOP_AD_LISTENER
                                 adView.destroy()
                             }
                         }
@@ -745,22 +744,8 @@ private fun rememberManagedNativeAd(
     val ownerToken = remember(adUnitId, slotKey) { Any() }
 
     val holder = remember(adUnitId, slotKey, adManager, isPreview, canRequestAds, ownerToken) {
-        val initial = if (!isPreview && canRequestAds && adManager != null && adUnitId == adManager.adUnitId) {
-            adManager.getCachedSlotAd(slotKey, ownerToken)
-                ?: if (requestEnabled) {
-                    adManager.popAd()?.also { popped ->
-                        if (slotKey.isNotBlank()) {
-                            adManager.putCachedSlotAd(slotKey, popped, ownerToken)
-                        }
-                    }
-                } else {
-                    null
-                }
-        } else {
-            null
-        }
         ManagedNativeAdHolder(
-            initialAd = initial,
+            initialAd = null,
             isPreview = isPreview,
             managedBySlotCache = useSlotCache,
             onReleaseOwner = {
@@ -786,27 +771,35 @@ private fun rememberManagedNativeAd(
             if (cached != null) {
                 holder.replaceAd(cached)
             } else if (adManager != null && adUnitId == adManager.adUnitId) {
-                cancelPendingRequest = adManager.requestAd(
-                    onLoaded = { loadedAd ->
-                        if (disposed) {
-                            if (slotKey.isNotBlank()) {
-                                adManager.putCachedSlotAd(slotKey, loadedAd, ownerToken = null)
+                val popped = adManager.popAd()
+                if (popped != null) {
+                    if (slotKey.isNotBlank()) {
+                        adManager.putCachedSlotAd(slotKey, popped, ownerToken = ownerToken)
+                    }
+                    holder.replaceAd(popped)
+                } else {
+                    cancelPendingRequest = adManager.requestAd(
+                        onLoaded = { loadedAd ->
+                            if (disposed) {
+                                if (slotKey.isNotBlank()) {
+                                    adManager.putCachedSlotAd(slotKey, loadedAd, ownerToken = null)
+                                } else {
+                                    loadedAd.destroy()
+                                }
                             } else {
-                                loadedAd.destroy()
+                                if (slotKey.isNotBlank()) {
+                                    adManager.putCachedSlotAd(slotKey, loadedAd, ownerToken = ownerToken)
+                                }
+                                holder.replaceAd(loadedAd)
                             }
-                        } else {
-                            if (slotKey.isNotBlank()) {
-                                adManager.putCachedSlotAd(slotKey, loadedAd, ownerToken = ownerToken)
+                        },
+                        onFailed = {
+                            if (!disposed) {
+                                holder.markFailed()
                             }
-                            holder.replaceAd(loadedAd)
-                        }
-                    },
-                    onFailed = {
-                        if (!disposed) {
-                            holder.markFailed()
-                        }
-                    },
-                )
+                        },
+                    )
+                }
             } else {
                 loadSingleNativeAdDirect(
                     context = context,
@@ -899,7 +892,6 @@ fun NativeAdCard(
         NativeAdStyle.GRID_CARD -> 18.dp
         NativeAdStyle.FULL_PAGER -> 24.dp
         NativeAdStyle.DETAIL_BOTTOM -> 18.dp
-        NativeAdStyle.SEARCH_BANNER -> 14.dp
         NativeAdStyle.DOUBLE_VERTICAL -> 20.dp
     }
     val shape = RoundedCornerShape(cornerRadius)
@@ -908,7 +900,6 @@ fun NativeAdCard(
         NativeAdStyle.GRID_CARD -> Modifier.fillMaxWidth().heightIn(min = 216.dp).wrapContentHeight()
         NativeAdStyle.FULL_PAGER -> Modifier.fillMaxSize()
         NativeAdStyle.DETAIL_BOTTOM -> Modifier.fillMaxWidth().heightIn(min = 160.dp).wrapContentHeight()
-        NativeAdStyle.SEARCH_BANNER -> Modifier.fillMaxWidth().heightIn(min = 76.dp)
         NativeAdStyle.DOUBLE_VERTICAL -> Modifier.fillMaxSize()
     }
 
@@ -938,7 +929,6 @@ fun NativeAdCard(
                                 NativeAdStyle.GRID_CARD -> 216.dp
                                 NativeAdStyle.FULL_PAGER -> 420.dp
                                 NativeAdStyle.DETAIL_BOTTOM -> 116.dp
-                                NativeAdStyle.SEARCH_BANNER -> 76.dp
                                 NativeAdStyle.DOUBLE_VERTICAL -> 418.dp
                             },
                         )
@@ -965,7 +955,6 @@ fun NativeAdCard(
                                 NativeAdStyle.GRID_CARD -> 216.dp
                                 NativeAdStyle.FULL_PAGER -> 420.dp
                                 NativeAdStyle.DETAIL_BOTTOM -> 116.dp
-                                NativeAdStyle.SEARCH_BANNER -> 76.dp
                                 NativeAdStyle.DOUBLE_VERTICAL -> 418.dp
                             },
                         )
@@ -999,7 +988,7 @@ fun NativeAdCard(
                 val ad = adState.nativeAd
                 val adLabelText = stringResource(id = R.string.ad_badge_label)
                 val ctaFallbackText = stringResource(id = R.string.ad_cta_fallback)
-                var nativeAdViewRef by remember { mutableStateOf<NativeAdView?>(null) }
+                val nativeAdViewRef = remember { AtomicReference<NativeAdView?>(null) }
 
                 DisposableEffect(lifecycleOwner, ad) {
                     var wasStopped = false
@@ -1032,7 +1021,7 @@ fun NativeAdCard(
                                         )
                                     }
                                 }
-                                val view = nativeAdViewRef
+                                val view = nativeAdViewRef.get()
                                 if (wasStopped && view != null) {
                                     wasStopped = false
                                     bindNativeAd(view, ad, ctaFallbackText)
@@ -1069,28 +1058,25 @@ fun NativeAdCard(
                             adBadgeText = adLabelText,
                             ctaFallback = ctaFallbackText,
                         ).also { createdView ->
-                            nativeAdViewRef = createdView
+                            nativeAdViewRef.set(createdView)
                         }
                     },
                     update = { view ->
-                        nativeAdViewRef = view
+                        nativeAdViewRef.set(view)
                         if (view.getTag(R.id.tag_bound_native_ad) !== ad) {
                             view.setTag(R.id.tag_bound_native_ad, ad)
                             bindNativeAd(view, ad, ctaFallbackText)
                         }
                     },
                     onRelease = { view ->
-                        if (nativeAdViewRef === view) {
-                            nativeAdViewRef = null
-                        }
+                        nativeAdViewRef.compareAndSet(view, null)
                         view.findViewWithTag<MediaView>(TAG_MEDIA)?.mediaContent = null
                         view.setTag(R.id.tag_bound_native_ad, null)
                         view.destroy()
                     },
                     modifier = if (
                         style == NativeAdStyle.GRID_CARD ||
-                        style == NativeAdStyle.DETAIL_BOTTOM ||
-                        style == NativeAdStyle.SEARCH_BANNER
+                        style == NativeAdStyle.DETAIL_BOTTOM
                     ) {
                         Modifier.fillMaxWidth().wrapContentHeight()
                     } else {
@@ -1557,85 +1543,6 @@ private fun buildNativeAdView(
             nativeAdView.addView(rootCol)
         }
 
-        NativeAdStyle.SEARCH_BANNER -> {
-            val rootCol = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                )
-                setPadding(10.dpToPx(context), 6.dpToPx(context), 10.dpToPx(context), 8.dpToPx(context))
-            }
-
-            // Compact top meta bar: Ad badge left, AdChoices right
-            val topMetaRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                )
-            }
-            topMetaRow.addView(badgeView)
-            topMetaRow.addView(
-                View(context).apply {
-                    layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-                },
-            )
-            topMetaRow.addView(adChoicesView)
-            rootCol.addView(topMetaRow)
-
-            // Main horizontal banner row: App icon + Headline/Body + Pill CTA button on right
-            val bannerRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                    topMargin = 4.dpToPx(context)
-                }
-            }
-
-            iconView.layoutParams = LinearLayout.LayoutParams(40.dpToPx(context), 40.dpToPx(context)).apply {
-                marginEnd = 10.dpToPx(context)
-            }
-            bannerRow.addView(iconView)
-
-            val textCol = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = 10.dpToPx(context)
-                }
-            }
-            headlineView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            textCol.addView(headlineView)
-            textCol.addView(bodyView)
-            bannerRow.addView(textCol)
-
-            ctaButton.setPadding(14.dpToPx(context), 8.dpToPx(context), 14.dpToPx(context), 8.dpToPx(context))
-            ctaButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            ctaButton.background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(
-                    AndroidColor.parseColor("#00E676"),
-                    AndroidColor.parseColor("#00C853"),
-                ),
-            ).apply {
-                cornerRadius = 50.dpToPx(context).toFloat()
-            }
-            ctaButton.setTextColor(AndroidColor.parseColor("#09130D"))
-            ctaButton.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                36.dpToPx(context),
-            )
-            bannerRow.addView(ctaButton)
-
-            rootCol.addView(bannerRow)
-            nativeAdView.addView(rootCol)
-        }
-
         NativeAdStyle.DOUBLE_VERTICAL -> {
             val rootCol = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1761,9 +1668,7 @@ private fun buildNativeAdView(
     nativeAdView.bodyView = bodyView
     nativeAdView.iconView = iconView
     nativeAdView.callToActionView = ctaButton
-    if (style != NativeAdStyle.SEARCH_BANNER) {
-        nativeAdView.mediaView = mediaView
-    }
+    nativeAdView.mediaView = mediaView
 
     return nativeAdView
 }

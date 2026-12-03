@@ -1,64 +1,107 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.io.StringReader
 import java.util.Properties
 
-val envProperties = Properties().apply {
-  val envFile = rootProject.file(".env")
-  if (envFile.exists()) {
-    envFile.inputStream().use { load(it) }
+fun parsePropertiesText(content: String?): Map<String, String> {
+  if (content.isNullOrBlank()) return emptyMap()
+  val props = Properties()
+  props.load(StringReader(content))
+  return props.stringPropertyNames().associateWith { key ->
+    props.getProperty(key).orEmpty().trim().removeSurrounding("\"").removeSurrounding("'")
   }
 }
+
+val envFileProps: Map<String, String> = parsePropertiesText(
+  providers.fileContents(rootProject.layout.projectDirectory.file(".env")).asText.orNull
+)
+val localFileProps: Map<String, String> = parsePropertiesText(
+  providers.fileContents(rootProject.layout.projectDirectory.file("local.properties")).asText.orNull
+)
 
 fun readEnvConfig(key: String): String? {
-  return envProperties.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
-    ?: System.getenv(key)?.trim()?.takeIf { it.isNotEmpty() }
+  return envFileProps[key]?.takeIf { it.isNotEmpty() }
+    ?: localFileProps[key]?.takeIf { it.isNotEmpty() }
+    ?: providers.environmentVariable(key).orNull
+      ?.trim()
+      ?.removeSurrounding("\"")
+      ?.removeSurrounding("'")
+      ?.takeIf { it.isNotEmpty() }
 }
 
-val testAdMobAppId = "ca-app-pub-3940256099942544~3347511713"
-val testAdMobBannerId = "ca-app-pub-3940256099942544/9214589741"
-val testAdMobInterstitialId = "ca-app-pub-3940256099942544/1033173712"
-val testAdMobNativeId = "ca-app-pub-3940256099942544/2247696110"
-val testAdMobRewardedId = "ca-app-pub-3940256099942544/5224354917"
+val googleTestAdMobPublisherId = "3940256099942544"
+val testAdMobAppId = "ca-app-pub-$googleTestAdMobPublisherId~3347511713"
+val testAdMobBannerId = "ca-app-pub-$googleTestAdMobPublisherId/9214589741"
+val testAdMobInterstitialId = "ca-app-pub-$googleTestAdMobPublisherId/1033173712"
+val testAdMobNativeId = "ca-app-pub-$googleTestAdMobPublisherId/2247696110"
+val testAdMobRewardedId = "ca-app-pub-$googleTestAdMobPublisherId/5224354917"
 
-val useProductionAdMob = readEnvConfig("ADMOB_USE_PRODUCTION_IDS").equals("true", ignoreCase = true)
-val adMobTestDeviceIds = readEnvConfig("ADMOB_TEST_DEVICE_IDS").orEmpty().replace("\"", "")
+val useProductionAdMob =
+  readEnvConfig("ADMOB_USE_PRODUCTION_IDS").equals("true", ignoreCase = true) ||
+  readEnvConfig("ADMOB_USE_PROD").equals("true", ignoreCase = true)
+val adMobTestDeviceIds = readEnvConfig("ADMOB_TEST_DEVICE_IDS").orEmpty()
 val umpDebugGeographyEea = readEnvConfig("UMP_DEBUG_GEOGRAPHY_EEA").equals("true", ignoreCase = true)
-tasks.matching {
-  it.name in setOf("assembleRelease", "bundleRelease", "packageRelease", "packageReleaseBundle")
+
+val prodAdMobAppId = readEnvConfig("ADMOB_PROD_APP_ID").orEmpty()
+val prodAdMobBannerId = readEnvConfig("ADMOB_PROD_BANNER_AD_UNIT_ID").orEmpty()
+val prodAdMobInterstitialId = readEnvConfig("ADMOB_PROD_INTERSTITIAL_AD_UNIT_ID").orEmpty()
+val prodAdMobNativeId = readEnvConfig("ADMOB_PROD_NATIVE_AD_UNIT_ID").orEmpty()
+val prodAdMobRewardedId = readEnvConfig("ADMOB_PROD_REWARDED_AD_UNIT_ID").orEmpty()
+
+val prodAdMobIdsSnapshot: Map<String, String> = linkedMapOf(
+  "ADMOB_PROD_APP_ID" to prodAdMobAppId,
+  "ADMOB_PROD_BANNER_AD_UNIT_ID" to prodAdMobBannerId,
+  "ADMOB_PROD_INTERSTITIAL_AD_UNIT_ID" to prodAdMobInterstitialId,
+  "ADMOB_PROD_NATIVE_AD_UNIT_ID" to prodAdMobNativeId,
+  "ADMOB_PROD_REWARDED_AD_UNIT_ID" to prodAdMobRewardedId,
+)
+
+tasks.matching { task ->
+  task.name.contains("Release") &&
+    !task.name.contains("UnitTest") &&
+    !task.name.contains("Lint")
 }.configureEach {
   val prodEnabled = useProductionAdMob
+  val ids = prodAdMobIdsSnapshot
+  val testPublisherPrefix = googleTestAdMobPublisherId
+  val appIdPattern = "^ca-app-pub-\\d{16}~\\d{10}$"
+  val unitIdPattern = "^ca-app-pub-\\d{16}/\\d{10}$"
   doFirst {
-    if (!prodEnabled) throw GradleException("Production AdMob must be enabled for release builds.")
+    if (!prodEnabled) {
+      throw GradleException(
+        "Production AdMob must be enabled for release builds (set ADMOB_USE_PRODUCTION_IDS=true or ADMOB_USE_PROD=true)."
+      )
+    }
+    val appIdRegex = Regex(appIdPattern)
+    val unitIdRegex = Regex(unitIdPattern)
+    ids.forEach { (key, value) ->
+      if (value.isBlank()) {
+        throw GradleException("Missing required production AdMob key '$key' for release build.")
+      }
+      if (value.contains(testPublisherPrefix)) {
+        throw GradleException(
+          "Production AdMob key '$key' must not use Google's test publisher prefix ($testPublisherPrefix)."
+        )
+      }
+      val expectedRegex = if (key == "ADMOB_PROD_APP_ID") appIdRegex else unitIdRegex
+      if (!expectedRegex.matches(value)) {
+        val expectedFormat = if (key == "ADMOB_PROD_APP_ID") {
+          "ca-app-pub-<16 digits>~<10 digits>"
+        } else {
+          "ca-app-pub-<16 digits>/<10 digits>"
+        }
+        throw GradleException(
+          "Production AdMob key '$key' has invalid format '$value' (expected $expectedFormat)."
+        )
+      }
+    }
   }
 }
-fun requireProdAdMobId(key: String): String {
-  return readEnvConfig(key)
-    ?: error("ADMOB_USE_PRODUCTION_IDS=true but required production key '$key' is missing.")
-}
-val releaseAdMobAppId = if (useProductionAdMob) {
-  requireProdAdMobId("ADMOB_PROD_APP_ID")
-} else {
-  testAdMobAppId
-}
-val releaseAdMobBannerId = if (useProductionAdMob) {
-  requireProdAdMobId("ADMOB_PROD_BANNER_AD_UNIT_ID")
-} else {
-  testAdMobBannerId
-}
-val releaseAdMobInterstitialId = if (useProductionAdMob) {
-  requireProdAdMobId("ADMOB_PROD_INTERSTITIAL_AD_UNIT_ID")
-} else {
-  testAdMobInterstitialId
-}
-val releaseAdMobNativeId = if (useProductionAdMob) {
-  requireProdAdMobId("ADMOB_PROD_NATIVE_AD_UNIT_ID")
-} else {
-  testAdMobNativeId
-}
-val releaseAdMobRewardedId = if (useProductionAdMob) {
-  requireProdAdMobId("ADMOB_PROD_REWARDED_AD_UNIT_ID")
-} else {
-  testAdMobRewardedId
-}
+
+val releaseAdMobAppId = if (useProductionAdMob) prodAdMobAppId else testAdMobAppId
+val releaseAdMobBannerId = if (useProductionAdMob) prodAdMobBannerId else testAdMobBannerId
+val releaseAdMobInterstitialId = if (useProductionAdMob) prodAdMobInterstitialId else testAdMobInterstitialId
+val releaseAdMobNativeId = if (useProductionAdMob) prodAdMobNativeId else testAdMobNativeId
+val releaseAdMobRewardedId = if (useProductionAdMob) prodAdMobRewardedId else testAdMobRewardedId
 
 plugins {
   alias(libs.plugins.android.application)
@@ -103,7 +146,6 @@ android {
 
   buildTypes {
     release {
-      isCrunchPngs = false
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -159,17 +201,23 @@ android {
   }
 }
 
+ksp {
+  arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+composeCompiler {
+  stabilityConfigurationFiles.add(
+    layout.projectDirectory.file("compose_compiler_config.conf")
+  )
+}
+
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.
 secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
-  ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
-  ignoreList.add("ADMOB_.*")
-  ignoreList.add("UMP_.*")
-  ignoreList.add("KEYSTORE_.*")
-  ignoreList.add("STORE_PASSWORD")
-  ignoreList.add("KEY_PASSWORD")
+  // Block arbitrary .env keys from leaking into BuildConfig; AdMob/UMP fields are injected explicitly above.
+  ignoreList.add(".*")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
@@ -186,7 +234,6 @@ dependencies {
   // implementation(libs.androidx.camera.lifecycle)
   // implementation(libs.androidx.camera.view)
   implementation(libs.androidx.compose.material.icons.core)
-  implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)

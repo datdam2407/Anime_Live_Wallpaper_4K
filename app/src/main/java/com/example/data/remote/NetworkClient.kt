@@ -144,15 +144,6 @@ object NetworkClient {
         val cache = Cache(cacheDir, DISK_CACHE_SIZE_BYTES)
         registeredHttpCaches.add(cacheFolderName to cache)
 
-        val headerInterceptor = Interceptor { chain ->
-            val builder = chain.request().newBuilder()
-                .header("User-Agent", APP_USER_AGENT)
-            if (includeJsonHeaders) {
-                builder.header("Accept", "application/json, text/plain, */*")
-            }
-            chain.proceed(builder.build())
-        }
-
         // Offline-resilient interceptor:
         // 1. If device reports offline, try 7-day stale cache first; if uncached (504), still try network
         //    in case ConnectivityManager lagged during cold start or VPN handoff.
@@ -215,7 +206,6 @@ object NetworkClient {
 
         return sharedCatalogOkHttpClient.newBuilder()
             .cache(cache)
-            .addInterceptor(headerInterceptor)
             .addInterceptor(offlineInterceptor)
             .addNetworkInterceptor(onlineInterceptor)
             .addInterceptor(logging)

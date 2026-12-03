@@ -1,30 +1,17 @@
 package com.example.data.local
 
-import android.content.Context
-import android.util.Log
-import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.longPreferencesKey
-import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import okio.Buffer
 import okio.BufferedSource
 import okio.buffer
 import okio.sink
 import okio.source
 import java.io.File
-
-private val Context.staticWallpaperCacheDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "kuro_static_wallpaper_cache",
-)
 
 /**
  * Local persistence contract for the static wallpaper catalog JSON string
@@ -36,78 +23,37 @@ interface WallpaperLocalCache {
     suspend fun saveJson(json: String)
     suspend fun getLastUpdatedAtMs(): Long
     fun observeJson(): Flow<String?>
-}
 
-/**
- * DataStore-backed persistent JSON cache for `static_wallpapers_v1.json`.
- * Automatically migrates any legacy file cache into DataStore on first read.
- */
-class DataStoreWallpaperLocalCache(
-    private val context: Context,
-    private val legacyCacheFile: File? = null,
-    private val clock: () -> Long = { System.currentTimeMillis() },
-) : WallpaperLocalCache {
-
-    private object Keys {
-        val STATIC_CATALOG_JSON = stringPreferencesKey("static_catalog_json")
-        val STATIC_CATALOG_UPDATED_AT_MS = longPreferencesKey("static_catalog_updated_at_ms")
-    }
-
-    override suspend fun getJson(): String? = withContext(Dispatchers.IO) {
-        val prefs = runCatching { context.staticWallpaperCacheDataStore.data.first() }.getOrNull()
-        val stored = prefs?.get(Keys.STATIC_CATALOG_JSON)?.takeIf { it.isNotBlank() }
-        if (stored != null) {
-            return@withContext stored
-        }
-
-        // One-time migration from legacy disk file cache if present.
-        val legacy = legacyCacheFile
-        if (legacy != null && legacy.exists() && legacy.length() > 0L) {
-            val migrated = runCatching { legacy.readText(Charsets.UTF_8) }
-                .getOrNull()
-                ?.takeIf { it.isNotBlank() }
-            if (migrated != null) {
-                runCatching { saveJson(migrated) }
-                return@withContext migrated
+    /**
+     * Streams a network [BufferedSource] via Okio, validates leading `{` and runs [validator]
+     * against a [BufferedSource] without allocating an intermediate full-body [String] prior to
+     * validation, persisting ONLY when [validator] returns non-null.
+     */
+    suspend fun <T : Any> saveFromBufferedSourceValidated(
+        source: BufferedSource,
+        validator: (BufferedSource) -> T?,
+    ): T? {
+        val peeked = source.peek()
+        var sawLeadingBrace = false
+        var checkedLeadingNonWhitespace = false
+        while (!peeked.exhausted()) {
+            val b = peeked.readByte().toInt() and 0xFF
+            if (b == ' '.code || b == '\n'.code || b == '\r'.code || b == '\t'.code || b == 0xEF || b == 0xBB || b == 0xBF) {
+                continue
             }
+            checkedLeadingNonWhitespace = true
+            sawLeadingBrace = (b == '{'.code)
+            break
         }
-        null
-    }
-
-    override suspend fun saveJson(json: String) {
-        if (json.isBlank()) return
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val now = clock()
-                context.staticWallpaperCacheDataStore.edit { prefs ->
-                    prefs[Keys.STATIC_CATALOG_JSON] = json
-                    prefs[Keys.STATIC_CATALOG_UPDATED_AT_MS] = now
-                }
-            }.onFailure { err ->
-                runCatching { Log.w(TAG, "Failed to persist static wallpaper JSON to DataStore: ${err.message}") }
-            }
+        if (!checkedLeadingNonWhitespace || !sawLeadingBrace) {
+            return null
         }
-    }
-
-    override suspend fun getLastUpdatedAtMs(): Long = withContext(Dispatchers.IO) {
-        val stored = runCatching {
-            context.staticWallpaperCacheDataStore.data.first()[Keys.STATIC_CATALOG_UPDATED_AT_MS]
-        }.getOrNull()
-        if (stored != null && stored > 0L) {
-            return@withContext stored
-        }
-        val legacyModified = legacyCacheFile?.takeIf { it.exists() }?.lastModified() ?: 0L
-        if (legacyModified > 0L) legacyModified else Long.MIN_VALUE
-    }
-
-    override fun observeJson(): Flow<String?> {
-        return context.staticWallpaperCacheDataStore.data.map { prefs ->
-            prefs[Keys.STATIC_CATALOG_JSON]?.takeIf { it.isNotBlank() }
-        }
-    }
-
-    companion object {
-        private const val TAG = "WallpaperLocalCache"
+        val buffer = Buffer()
+        val bytesWritten = buffer.writeAll(source)
+        if (bytesWritten <= 2L) return null
+        val validated = validator(buffer.clone()) ?: return null
+        saveJson(buffer.readUtf8())
+        return validated
     }
 }
 
@@ -148,9 +94,24 @@ class FileWallpaperLocalCache(
                     file.sink().buffer().use { sink -> sink.writeUtf8(json) }
                     tmp.delete()
                 }
+                val ts = clock()
+                if (ts > 0L) {
+                    runCatching { file.setLastModified(ts) }
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
+            }
+        }
+    }
+
+    override suspend fun <T : Any> saveFromBufferedSourceValidated(
+        source: BufferedSource,
+        validator: (BufferedSource) -> T?,
+    ): T? {
+        return saveFromSourceValidated(source) { tmpFile ->
+            tmpFile.source().buffer().use { buffered ->
+                validator(buffered)
             }
         }
     }
@@ -198,6 +159,10 @@ class FileWallpaperLocalCache(
             if (!tmp.renameTo(file)) {
                 tmp.copyTo(file, overwrite = true)
                 tmp.delete()
+            }
+            val ts = clock()
+            if (ts > 0L) {
+                runCatching { file.setLastModified(ts) }
             }
             validated
         } catch (ce: CancellationException) {

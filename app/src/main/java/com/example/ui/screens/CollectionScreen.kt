@@ -32,11 +32,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.LocalFireDepartment
-import androidx.compose.material.icons.rounded.WorkspacePremium
+import com.example.ui.theme.KuroIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,9 +49,12 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -173,17 +174,23 @@ fun CollectionScreen(
         }
     }
 
-    val (trendingSeriesChips, styleTagChips) = remember(
-        popularChips,
-        staticFacets.popularSeries,
-        staticFacets.popularTags,
-        staticFacets.allSeriesCollections,
+    val chipRows by produceState(
+        initialValue = emptyList<CollectionChipItem>() to emptyList<CollectionChipItem>(),
+        keys = arrayOf(
+            popularChips,
+            staticFacets.popularSeries,
+            staticFacets.popularTags,
+            staticFacets.allSeriesCollections,
+        ),
     ) {
-        resolveCollectionChipRows(
-            popularChips = popularChips,
-            staticFacets = staticFacets,
-        )
+        value = withContext(Dispatchers.Default) {
+            resolveCollectionChipRows(
+                popularChips = popularChips,
+                staticFacets = staticFacets,
+            )
+        }
     }
+    val (trendingSeriesChips, styleTagChips) = chipRows
     val safeLiveWallpapers = remember(liveWallpapers) { liveWallpapers.distinctBy { it.id }.take(12) }
     val safeMatchingWallpapers = remember(matchingWallpapers) { matchingWallpapers.distinctBy { it.id }.take(10) }
     val safeMoreWallpapers = remember(moreWallpapers) { moreWallpapers.distinctBy { it.id } }
@@ -327,7 +334,7 @@ fun CollectionScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.CloudOff,
+                                    imageVector = KuroIcons.CloudOff,
                                     contentDescription = null,
                                     tint = CrimsonBlade,
                                     modifier = Modifier.size(36.dp),
@@ -541,7 +548,7 @@ fun CollectionScreen(
                                             modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.LocalFireDepartment,
+                                                imageVector = KuroIcons.LocalFireDepartment,
                                                 contentDescription = null,
                                                 tint = CrimsonBlade,
                                                 modifier = Modifier.size(14.dp),
@@ -886,7 +893,7 @@ private fun CollectionLiveCard(
                 .background(Color.Black.copy(alpha = 0.56f)),
         ) {
             Icon(
-                imageVector = Icons.Rounded.WorkspacePremium,
+                imageVector = KuroIcons.WorkspacePremium,
                 contentDescription = null,
                 tint = PremiumGold,
                 modifier = Modifier.size(14.dp),
