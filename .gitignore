@@ -16,3 +16,12 @@
 local.properties
 .env
 debug.keystore
+
+
+# Release artifacts, ProGuard mappings & signing keystores
+app/release/
+*.aab
+*.apk
+**/mapping.txt
+*.jks
+*.keystore
