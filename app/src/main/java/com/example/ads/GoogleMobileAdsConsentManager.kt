@@ -39,6 +39,10 @@ class GoogleMobileAdsConsentManager(
         onConsentRevoked = onConsentRevoked,
     ) {
         _canRequestAds.value = initialCanRequestAds
+        if (initialCanRequestAds) {
+            isMobileAdsInitializeStarted.set(true)
+            isMobileAdsInitialized.set(true)
+        }
     }
 
     private val appContext: Context? = context?.applicationContext
@@ -53,6 +57,7 @@ class GoogleMobileAdsConsentManager(
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val isMobileAdsInitializeStarted = AtomicBoolean(false)
+    private val isMobileAdsInitialized = AtomicBoolean(false)
 
     private val configuredTestDeviceIds: List<String> by lazy {
         if (!BuildConfig.DEBUG) {
@@ -73,8 +78,8 @@ class GoogleMobileAdsConsentManager(
 
     val isPrivacyOptionsRequired: Boolean
         get() = appContext != null &&
-            consentInformation.privacyOptionsRequirementStatus ==
-            ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
+                consentInformation.privacyOptionsRequirementStatus ==
+                ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
 
     fun refreshPrivacyOptionsStatus() {
         _privacyOptionsRequired.value = isPrivacyOptionsRequired
@@ -162,8 +167,14 @@ class GoogleMobileAdsConsentManager(
         }
     }
 
-    internal fun handlePrivacyOptionsOutcome(canRequestNow: Boolean) {
-        handleConsentUpdateOutcome(canRequestNow = canRequestNow)
+    internal fun handlePrivacyOptionsOutcome(
+        canRequestNow: Boolean,
+        onAdsReady: () -> Unit = {},
+    ) {
+        handleConsentUpdateOutcome(
+            canRequestNow = canRequestNow,
+            onAdsReady = onAdsReady,
+        )
     }
 
     internal fun handleConsentUpdateOutcome(
@@ -173,6 +184,17 @@ class GoogleMobileAdsConsentManager(
         if (canRequestNow) {
             if (appContext != null) {
                 initializeMobileAdsIfAllowed(onAdsReady)
+            } else {
+                if (isMobileAdsInitializeStarted.getAndSet(true)) {
+                    if (isMobileAdsInitialized.get()) {
+                        _canRequestAds.value = true
+                        onAdsReady()
+                    }
+                } else {
+                    isMobileAdsInitialized.set(true)
+                    _canRequestAds.value = true
+                    onAdsReady()
+                }
             }
         } else {
             revokeConsentIfNeeded()
@@ -200,7 +222,8 @@ class GoogleMobileAdsConsentManager(
         }
 
         if (isMobileAdsInitializeStarted.getAndSet(true)) {
-            if (_canRequestAds.value) {
+            if (isMobileAdsInitialized.get() && consentInformation.canRequestAds()) {
+                _canRequestAds.value = true
                 runOnMain(onAdsReady)
             }
             return
@@ -216,6 +239,7 @@ class GoogleMobileAdsConsentManager(
                     )
                 }
                 MobileAds.initialize(safeAppContext) {
+                    isMobileAdsInitialized.set(true)
                     if (consentInformation.canRequestAds()) {
                         _canRequestAds.value = true
                         runOnMain(onAdsReady)

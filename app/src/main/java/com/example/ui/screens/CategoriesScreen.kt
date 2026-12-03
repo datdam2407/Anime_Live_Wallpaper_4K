@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -91,6 +92,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
+
 private fun filterSeriesCollections(
     seriesCollections: List<SeriesCollectionItem>,
     trimmedQuery: String,
@@ -100,17 +102,19 @@ private fun filterSeriesCollections(
     val normalizedQuery = trimmedQuery.toSearchKey()
     return seriesCollections.filter { series ->
         series.displayNameLower.contains(queryLower) ||
-            series.normalizedKey.contains(queryLower) ||
-            (normalizedQuery.isNotEmpty() &&
-                (series.normalizedKey.contains(normalizedQuery) ||
-                    series.displayNameSearchKey.contains(normalizedQuery)))
+                series.normalizedKey.contains(queryLower) ||
+                (normalizedQuery.isNotEmpty() &&
+                        (series.normalizedKey.contains(normalizedQuery) ||
+                                series.displayNameSearchKey.contains(normalizedQuery)))
     }
 }
+
 
 private sealed interface SeriesFeedGridEntry {
     data class SeriesRow(val series: SeriesCollectionItem) : SeriesFeedGridEntry
     data class NativeAdSlot(val slotKey: String) : SeriesFeedGridEntry
 }
+
 
 private fun buildSeriesEntriesWithProgressiveAds(
     seriesList: List<SeriesCollectionItem>,
@@ -134,6 +138,7 @@ private fun buildSeriesEntriesWithProgressiveAds(
     }
     return entries
 }
+
 
 /**
  * Displays the complete Anime Series catalog from [StaticCatalogFacets.allSeriesCollections]
@@ -163,23 +168,44 @@ fun CategoriesScreen(
     var lastHandledScrollTick by rememberSaveable { mutableIntStateOf(scrollToTopTick) }
     var lastHandledFilterText by rememberSaveable { mutableStateOf(filterText) }
 
+
+    val trimmedFilter = filterText.trim()
     var filteredSeries by remember {
         mutableStateOf(
-            if (filterText.isBlank()) seriesCollections else emptyList(),
+            if (trimmedFilter.isEmpty()) {
+                seriesCollections
+            } else {
+                filterSeriesCollections(seriesCollections, trimmedFilter)
+            },
         )
     }
+    var appliedFilterText by remember { mutableStateOf(trimmedFilter) }
+    var appliedSeriesCollections by remember { mutableStateOf(seriesCollections) }
+    val isFiltering = seriesCollections.isNotEmpty() &&
+            (trimmedFilter != appliedFilterText || seriesCollections !== appliedSeriesCollections)
 
-    LaunchedEffect(seriesCollections, filterText) {
-        val trimmed = filterText.trim()
-        if (trimmed.isEmpty()) {
+
+    LaunchedEffect(seriesCollections, trimmedFilter) {
+        if (trimmedFilter == appliedFilterText && seriesCollections === appliedSeriesCollections) {
+            return@LaunchedEffect
+        }
+        if (trimmedFilter.isEmpty()) {
             filteredSeries = seriesCollections
+            appliedFilterText = ""
+            appliedSeriesCollections = seriesCollections
         } else {
-            delay(120L)
-            filteredSeries = withContext(Dispatchers.Default) {
-                filterSeriesCollections(seriesCollections, trimmed)
+            val isQueryEdit = trimmedFilter != appliedFilterText
+            if (isQueryEdit) {
+                delay(120L)
             }
+            filteredSeries = withContext(Dispatchers.Default) {
+                filterSeriesCollections(seriesCollections, trimmedFilter)
+            }
+            appliedFilterText = trimmedFilter
+            appliedSeriesCollections = seriesCollections
         }
     }
+
 
     LaunchedEffect(scrollToTopTick) {
         if (scrollToTopTick != lastHandledScrollTick) {
@@ -194,6 +220,7 @@ fun CategoriesScreen(
         }
     }
 
+
     LaunchedEffect(filterText) {
         if (filterText != lastHandledFilterText) {
             lastHandledFilterText = filterText
@@ -203,6 +230,7 @@ fun CategoriesScreen(
         }
     }
 
+
     val resolvedAdManager = remember(context, nativeAdManager) {
         nativeAdManager ?: (context.applicationContext as? KuroWallApplication)?.container?.nativeAdManager
     }
@@ -211,11 +239,13 @@ fun CategoriesScreen(
     }
     val canRequestAds = consentManager?.canRequestAds?.collectAsStateWithLifecycle()?.value ?: false
 
+
     LaunchedEffect(resolvedAdManager, canRequestAds, seriesCollections.isNotEmpty()) {
         if (canRequestAds && seriesCollections.isNotEmpty()) {
             resolvedAdManager?.preloadBuffer()
         }
     }
+
 
     var gridEntries by remember { mutableStateOf<List<SeriesFeedGridEntry>>(emptyList()) }
     LaunchedEffect(filteredSeries, canRequestAds) {
@@ -227,6 +257,7 @@ fun CategoriesScreen(
         }
     }
 
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -234,6 +265,7 @@ fun CategoriesScreen(
     ) {
         // 1 column on phones, 2 columns on tablets / expanded layouts
         val columnCount = if (maxWidth >= 600.dp) 2 else 1
+
 
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
@@ -288,7 +320,9 @@ fun CategoriesScreen(
                     }
                 }
 
+
                 Spacer(modifier = Modifier.height(12.dp))
+
 
                 Row(
                     modifier = Modifier
@@ -341,6 +375,7 @@ fun CategoriesScreen(
                     }
                 }
             }
+
 
             LazyVerticalGrid(
                 state = gridState,
@@ -436,7 +471,7 @@ fun CategoriesScreen(
                             }
                         }
                     }
-                } else if (filteredSeries.isEmpty()) {
+                } else if (filteredSeries.isEmpty() && !isFiltering) {
                     item(
                         span = { GridItemSpan(maxLineSpan) },
                         key = "categories_empty_filter_match",
@@ -507,6 +542,7 @@ fun CategoriesScreen(
     }
 }
 
+
 @Composable
 fun SeriesCollectionStripRow(
     series: SeriesCollectionItem,
@@ -515,6 +551,7 @@ fun SeriesCollectionStripRow(
 ) {
     val context = LocalContext.current
     val firstWallpaper = series.previewWallpapers.firstOrNull()
+
 
     Column(
         modifier = modifier
@@ -564,7 +601,9 @@ fun SeriesCollectionStripRow(
             }
         }
 
+
         Spacer(modifier = Modifier.height(4.dp))
+
 
         Row(
             modifier = Modifier

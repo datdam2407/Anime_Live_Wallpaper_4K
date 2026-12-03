@@ -917,6 +917,95 @@ class AdMobPolicyTest {
     }
 
     @Test
+    fun `consent re-grant after revocation restores canRequestAds to true and re-enables ad requests`() {
+        var revokeCallbacks = 0
+        var adsReadyCallbacks = 0
+        var interstitialLoads = 0
+        var rewardedLoads = 0
+        var nativeLoads = 0
+
+        lateinit var consentManager: com.example.ads.GoogleMobileAdsConsentManager
+        lateinit var interstitialManager: InterstitialAdManager
+        lateinit var rewardedManager: com.example.ads.RewardedAdManager
+        lateinit var nativeBuffer: NativeAdBuffer<String>
+
+        consentManager = com.example.ads.GoogleMobileAdsConsentManager(
+            onConsentRevoked = {
+                revokeCallbacks++
+                interstitialManager.clearCachedAds()
+                rewardedManager.clearCachedAds()
+                nativeBuffer.clear()
+            },
+            initialCanRequestAds = true,
+        )
+        interstitialManager = InterstitialAdManager(
+            appContext = null,
+            firstInstallGraceMillis = 0L,
+            clockMillis = { 100_000L },
+            wallClockMillis = { 1_760_000_000_000L },
+            canRequestAds = { consentManager.canRequestAds.value },
+            customAdLoader = { _, _, _ -> interstitialLoads++ },
+        )
+        rewardedManager = com.example.ads.RewardedAdManager(
+            appContext = null,
+            adUnitId = AdMobConstants.TEST_REWARDED_UNIT_ID,
+            canRequestAds = { consentManager.canRequestAds.value },
+            clockMillis = { 100_000L },
+            customAdLoader = { _, _, _ -> rewardedLoads++ },
+        )
+        nativeBuffer = NativeAdBuffer<String>(
+            bufferSize = 2,
+            canRequestAds = { consentManager.canRequestAds.value },
+            onDestroy = {},
+            startLoad = { _, _ -> nativeLoads++ },
+        )
+
+        // Start granted (true)
+        assertTrue(consentManager.canRequestAds.value)
+        assertTrue(interstitialManager.canShowAd())
+
+        // Revoke via Privacy Options (true -> false)
+        consentManager.handlePrivacyOptionsOutcome(canRequestNow = false)
+        assertFalse(consentManager.canRequestAds.value)
+        assertEquals(1, revokeCallbacks)
+        assertFalse(interstitialManager.canShowAd())
+        interstitialManager.preload()
+        rewardedManager.preload()
+        nativeBuffer.preloadBuffer()
+        assertEquals(0, interstitialLoads)
+        assertEquals(0, rewardedLoads)
+        assertEquals(0, nativeLoads)
+
+        // Re-grant via Privacy Options (false -> true)
+        consentManager.handlePrivacyOptionsOutcome(
+            canRequestNow = true,
+            onAdsReady = { adsReadyCallbacks++ },
+        )
+        assertTrue(consentManager.canRequestAds.value)
+        assertEquals(1, adsReadyCallbacks)
+        assertTrue(interstitialManager.canShowAd())
+
+        interstitialManager.preload()
+        rewardedManager.preload()
+        nativeBuffer.preloadBuffer()
+        assertEquals(1, interstitialLoads)
+        assertEquals(1, rewardedLoads)
+        assertEquals(2, nativeLoads)
+
+        // Subsequent revoke -> re-grant via handleConsentUpdateOutcome continues to work cleanly
+        consentManager.handleConsentUpdateOutcome(canRequestNow = false)
+        assertFalse(consentManager.canRequestAds.value)
+        assertEquals(2, revokeCallbacks)
+
+        consentManager.handleConsentUpdateOutcome(
+            canRequestNow = true,
+            onAdsReady = { adsReadyCallbacks++ },
+        )
+        assertTrue(consentManager.canRequestAds.value)
+        assertEquals(2, adsReadyCallbacks)
+    }
+
+    @Test
     fun `rewarded ad manager discards cached ads older than 55 minutes before showing`() {
         var fakeClockMs = 100_000L
         var loadAttempts = 0

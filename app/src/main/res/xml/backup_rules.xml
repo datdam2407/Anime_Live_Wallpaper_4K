@@ -21,4 +21,5 @@
     <exclude domain="sharedpref" path="live_wallpaper_prefs.xml" />
     <exclude domain="sharedpref" path="kuro_fullscreen_ad_gate.xml" />
     <exclude domain="sharedpref" path="kuro_interstitial_ad_prefs.xml" />
+    <exclude domain="sharedpref" path="kuro_live_wallpaper_apply_receipts.xml" />
 </full-backup-content>
