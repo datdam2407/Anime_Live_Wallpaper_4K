@@ -38,33 +38,33 @@ data class RemoteInterstitialTriggers(
             "apply_static_detail",
             "apply_static_setup",
             "apply_double_wallpaper",
-            -> applyStatic
+                -> applyStatic
 
             "apply_live",
             "apply_live_wallpaper",
             "apply_spatial_3d_wallpaper",
-            -> applyLive
+                -> applyLive
 
             "spatial_3d",
             "open_spatial_3d_tab",
-            -> spatial3d
+                -> spatial3d
 
             "matching",
             "open_matching_tab",
-            -> matching
+                -> matching
 
             "rating",
             "open_rating_tab",
-            -> rating
+                -> rating
 
             "discover_3d",
             "open_discover_3d",
             "open_discover_3d_featured",
-            -> discover3d
+                -> discover3d
 
             "collection_matching",
             "open_collection_matching",
-            -> collectionMatching
+                -> collectionMatching
 
             else -> true
         }
@@ -234,6 +234,50 @@ data class RemoteAdConfig(
                     .toInt(),
             )
         }
+
+        /**
+         * Pure parser + policy hard-clamper that falls back to [DEFAULT] whenever a key is
+         * unresolved (`null`, e.g. [FirebaseRemoteConfig.VALUE_SOURCE_STATIC] before XML defaults
+         * finish loading or when a key is omitted on the server).
+         */
+        internal fun parseWithDefaults(
+            getBooleanOrNull: (String) -> Boolean?,
+            getLongOrNull: (String) -> Long?,
+            getStringOrNull: (String) -> String?,
+        ): RemoteAdConfig {
+            return parse(
+                getBoolean = { key ->
+                    getBooleanOrNull(key) ?: when (key) {
+                        KEY_ADS_MASTER_ENABLED -> DEFAULT.adsMasterEnabled
+                        KEY_BANNER_ENABLED -> DEFAULT.bannerEnabled
+                        KEY_NATIVE_ENABLED -> DEFAULT.nativeEnabled
+                        KEY_REWARDED_ENABLED -> DEFAULT.rewardedEnabled
+                        KEY_INTERSTITIAL_ENABLED -> DEFAULT.interstitialEnabled
+                        else -> true
+                    }
+                },
+                getLong = { key ->
+                    getLongOrNull(key) ?: when (key) {
+                        KEY_INTERSTITIAL_COOLDOWN_SEC -> DEFAULT.interstitialCooldownSec
+                        KEY_INTERSTITIAL_AFTER_REWARDED_SEC -> DEFAULT.interstitialAfterRewardedSec
+                        KEY_INTERSTITIAL_FIRST_INSTALL_GRACE_SEC -> DEFAULT.interstitialFirstInstallGraceSec
+                        KEY_INTERSTITIAL_SESSION_WARMUP_SEC -> DEFAULT.interstitialSessionWarmupSec
+                        KEY_INTERSTITIAL_SESSION_CAP -> DEFAULT.interstitialSessionCap.toLong()
+                        KEY_INTERSTITIAL_DAILY_CAP -> DEFAULT.interstitialDailyCap.toLong()
+                        KEY_INTERSTITIAL_PRELOAD_WINDOW_SEC -> DEFAULT.interstitialPreloadWindowSec
+                        KEY_NATIVE_GRID_INTERVAL -> DEFAULT.nativeGridInterval.toLong()
+                        KEY_DETAIL_PAGER_NATIVE_INTERVAL -> DEFAULT.detailPagerNativeInterval.toLong()
+                        else -> 0L
+                    }
+                },
+                getString = { key ->
+                    getStringOrNull(key) ?: when (key) {
+                        KEY_INTERSTITIAL_TRIGGERS_JSON -> ""
+                        else -> ""
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -275,10 +319,10 @@ class RemoteAdConfigManager(
                     fetchTimeoutInSeconds = FETCH_TIMEOUT_SEC
                 }
                 rc.setConfigSettingsAsync(settings)
-                rc.setDefaultsAsync(R.xml.remote_config_defaults)
+                rc.setDefaultsAsync(R.xml.remote_config_defaults).addOnCompleteListener {
+                    refreshFromSnapshot(rc)
+                }
                 remoteConfigInstance = rc
-                // Apply any already-activated disk snapshot immediately on cold start
-                refreshFromSnapshot(rc)
                 rc
             }.onFailure { err ->
                 if (BuildConfig.DEBUG) {
@@ -308,8 +352,8 @@ class RemoteAdConfigManager(
                         runCatching {
                             Log.d(
                                 TAG,
-                                "Remote Config activated (updated=$updated, master=${latest.adsMasterEnabled}, " +
-                                    "cooldown=${latest.interstitialCooldownSec}s, gridInterval=${latest.nativeGridInterval})",
+                                "Remote Config activated (updated=updated,master={latest.adsMasterEnabled}, " +
+                                        "cooldown=latest.interstitialCooldownSecs,gridInterval={latest.nativeGridInterval})",
                             )
                         }
                     }
@@ -324,10 +368,31 @@ class RemoteAdConfigManager(
 
     private fun refreshFromSnapshot(rc: FirebaseRemoteConfig): RemoteAdConfig {
         val parsed = runCatching {
-            RemoteAdConfig.parse(
-                getBoolean = { key -> rc.getBoolean(key) },
-                getLong = { key -> rc.getLong(key) },
-                getString = { key -> rc.getString(key) },
+            RemoteAdConfig.parseWithDefaults(
+                getBooleanOrNull = { key ->
+                    val value = rc.getValue(key)
+                    if (value.source == FirebaseRemoteConfig.VALUE_SOURCE_STATIC) {
+                        null
+                    } else {
+                        runCatching { value.asBoolean() }.getOrNull()
+                    }
+                },
+                getLongOrNull = { key ->
+                    val value = rc.getValue(key)
+                    if (value.source == FirebaseRemoteConfig.VALUE_SOURCE_STATIC) {
+                        null
+                    } else {
+                        runCatching { value.asLong() }.getOrNull()
+                    }
+                },
+                getStringOrNull = { key ->
+                    val value = rc.getValue(key)
+                    if (value.source == FirebaseRemoteConfig.VALUE_SOURCE_STATIC) {
+                        null
+                    } else {
+                        value.asString()
+                    }
+                },
             )
         }.getOrDefault(RemoteAdConfig.DEFAULT)
         _config.value = parsed

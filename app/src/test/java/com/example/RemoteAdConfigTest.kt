@@ -1,7 +1,6 @@
 package com.example
 
 import android.app.Activity
-import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.ads.FullScreenAdGate
 import com.example.ads.InterstitialAdManager
@@ -11,6 +10,7 @@ import com.example.ads.RemoteInterstitialTriggers
 import com.example.ads.RewardedAdManager
 import com.example.analytics.FirebaseKuroAnalytics
 import com.example.analytics.KuroAnalytics
+import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.OnPaidEventListener
 import com.google.android.gms.ads.ResponseInfo
@@ -342,7 +342,7 @@ class RemoteAdConfigTest {
 
     @Test
     fun firebaseAnalyticsAndRemoteConfigManager_safeWhenFirebaseNotInitialized() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val analytics = FirebaseKuroAnalytics(context)
         analytics.warmUp()
         analytics.logScreenView("home")
@@ -358,5 +358,64 @@ class RemoteAdConfigTest {
         val configManager = RemoteAdConfigManager(context, analytics)
         configManager.fetchAndActivateAsync()
         assertEquals(RemoteAdConfig.DEFAULT, configManager.current)
+    }
+
+    @Test
+    fun parseWithDefaults_allStaticSourcesPreserveSafeDefaults() {
+        val parsed = RemoteAdConfig.parseWithDefaults(
+            getBooleanOrNull = { null },
+            getLongOrNull = { null },
+            getStringOrNull = { null },
+        )
+
+        assertEquals(RemoteAdConfig.DEFAULT, parsed)
+        assertTrue(parsed.adsMasterEnabled)
+        assertTrue(parsed.bannerEnabled)
+        assertTrue(parsed.nativeEnabled)
+        assertTrue(parsed.rewardedEnabled)
+        assertTrue(parsed.interstitialEnabled)
+        assertEquals(90L, parsed.interstitialCooldownSec)
+        assertEquals(120L, parsed.interstitialAfterRewardedSec)
+        assertEquals(60L, parsed.interstitialFirstInstallGraceSec)
+        assertEquals(30L, parsed.interstitialSessionWarmupSec)
+        assertEquals(6, parsed.interstitialSessionCap)
+        assertEquals(15, parsed.interstitialDailyCap)
+        assertEquals(20L, parsed.interstitialPreloadWindowSec)
+        assertEquals(9, parsed.nativeGridInterval)
+        assertEquals(5, parsed.detailPagerNativeInterval)
+        assertTrue(parsed.isTriggerEnabled("apply_static_detail"))
+        assertTrue(parsed.isTriggerEnabled("apply_live_wallpaper"))
+        assertTrue(parsed.isTriggerEnabled("open_spatial_3d_tab"))
+        assertTrue(parsed.isTriggerEnabled("open_matching_tab"))
+        assertTrue(parsed.isTriggerEnabled("open_rating_tab"))
+        assertTrue(parsed.isTriggerEnabled("open_discover_3d"))
+        assertTrue(parsed.isTriggerEnabled("open_collection_matching"))
+    }
+
+    @Test
+    fun parseWithDefaults_partialRemoteOnlyOverridesProvidedKeys() {
+        val parsed = RemoteAdConfig.parseWithDefaults(
+            getBooleanOrNull = { null },
+            getLongOrNull = { key ->
+                if (key == RemoteAdConfig.KEY_INTERSTITIAL_COOLDOWN_SEC) 120L else null
+            },
+            getStringOrNull = { null },
+        )
+
+        assertEquals(
+            RemoteAdConfig.DEFAULT.copy(interstitialCooldownSec = 120L),
+            parsed,
+        )
+        assertEquals(120L, parsed.interstitialCooldownSec)
+        assertTrue(parsed.adsMasterEnabled)
+        assertTrue(parsed.bannerEnabled)
+        assertTrue(parsed.nativeEnabled)
+        assertTrue(parsed.rewardedEnabled)
+        assertTrue(parsed.interstitialEnabled)
+        assertEquals(6, parsed.interstitialSessionCap)
+        assertEquals(15, parsed.interstitialDailyCap)
+        assertEquals(9, parsed.nativeGridInterval)
+        assertEquals(5, parsed.detailPagerNativeInterval)
+        assertEquals(RemoteInterstitialTriggers.ALL_ENABLED, parsed.interstitialTriggers)
     }
 }
