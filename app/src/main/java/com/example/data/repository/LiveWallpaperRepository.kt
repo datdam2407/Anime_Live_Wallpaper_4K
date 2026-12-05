@@ -16,12 +16,15 @@ import com.example.domain.model.LiveCatalogFacets
 import com.example.domain.model.LiveFilterState
 import com.example.domain.model.LiveSearchSuggestion
 import com.example.domain.model.LiveTagChip
+import com.example.domain.model.PrebuiltSuggestionEntry
 import com.example.domain.model.SearchSuggestionType
 import com.example.domain.model.TitleIndexEntry
 import com.example.domain.model.buildTitleIndexSnapshot
 import com.example.domain.model.filterIndexedTitlesInMemory
+import com.example.domain.model.queryFastPrebuiltSuggestions
 import com.example.domain.model.queryFastTitleSuggestions
 import com.example.domain.model.sanitizeWallpaperDisplayTitle
+import com.example.domain.model.toSearchKey
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -186,6 +189,8 @@ class LiveWallpaperRepository(
     @Volatile
     private var cachedTitleIndex: List<TitleIndexEntry> = emptyList()
     @Volatile
+    private var cachedFullSuggestionIndex: List<PrebuiltSuggestionEntry> = emptyList()
+    @Volatile
     private var cachedIndexedTitleItems: List<IndexedTitleItem<LiveWallpaperItem>> = emptyList()
     private val liveCoverUrlCache = ConcurrentHashMap<String, List<String>>()
     @Volatile
@@ -300,7 +305,83 @@ class LiveWallpaperRepository(
         if (lastDisplayedTagKeys.isEmpty()) {
             lastDisplayedTagKeys = nextFacets.displayTags.map { normalize(it.query) }.toSet()
         }
+        cachedFullSuggestionIndex = buildFullSuggestionIndex(
+            facets = nextFacets,
+            titleIndex = titleIndex,
+        )
         _catalogFacets.value = nextFacets
+    }
+
+
+    private fun buildFullSuggestionIndex(
+        facets: LiveCatalogFacets,
+        titleIndex: List<TitleIndexEntry>,
+    ): List<PrebuiltSuggestionEntry> {
+        val entries = ArrayList<PrebuiltSuggestionEntry>(
+            facets.categories.size + facets.series.size + facets.tags.size + titleIndex.size,
+        )
+        for (chip in facets.categories) {
+            if (chip.count <= 0) continue
+            val cleanLabel = chip.label.trim()
+            val cleanQuery = chip.query.trim()
+            if (cleanLabel.isEmpty() || cleanQuery.isEmpty()) continue
+            entries.add(
+                PrebuiltSuggestionEntry(
+                    label = cleanLabel,
+                    query = cleanQuery,
+                    lowerLabel = cleanLabel.lowercase(),
+                    searchKey = cleanLabel.toSearchKey(),
+                    type = SearchSuggestionType.CATEGORY,
+                    count = chip.count,
+                ),
+            )
+        }
+        for (chip in facets.series) {
+            if (chip.count <= 0) continue
+            val cleanLabel = sanitizeWallpaperDisplayTitle(chip.label)
+            val cleanQuery = sanitizeWallpaperDisplayTitle(chip.query)
+            if (cleanLabel.isEmpty() || cleanQuery.isEmpty()) continue
+            entries.add(
+                PrebuiltSuggestionEntry(
+                    label = cleanLabel,
+                    query = cleanQuery,
+                    lowerLabel = cleanLabel.lowercase(),
+                    searchKey = cleanLabel.toSearchKey(),
+                    type = SearchSuggestionType.SERIES,
+                    count = chip.count,
+                ),
+            )
+        }
+        for (chip in facets.tags) {
+            if (chip.count <= 0) continue
+            val cleanQuery = chip.query.trim().removePrefix("#").trim()
+            if (cleanQuery.isEmpty() || isSliveNoiseTag(cleanQuery)) continue
+            val lower = cleanQuery.lowercase()
+            entries.add(
+                PrebuiltSuggestionEntry(
+                    label = "#$cleanQuery",
+                    query = cleanQuery,
+                    lowerLabel = lower,
+                    searchKey = cleanQuery.toSearchKey(),
+                    type = SearchSuggestionType.TAG,
+                    count = chip.count,
+                ),
+            )
+        }
+        for (titleEntry in titleIndex) {
+            if (titleEntry.count <= 0) continue
+            entries.add(
+                PrebuiltSuggestionEntry(
+                    label = titleEntry.cleanTitle,
+                    query = titleEntry.cleanTitle,
+                    lowerLabel = titleEntry.lowerTitle,
+                    searchKey = titleEntry.searchKey,
+                    type = SearchSuggestionType.TITLE,
+                    count = titleEntry.count,
+                ),
+            )
+        }
+        return entries
     }
 
 
@@ -650,103 +731,16 @@ class LiveWallpaperRepository(
 
 
     /**
-     * Produces instant search autocomplete suggestions from the loaded live JSON catalog
-     * across categories, #tags, and wallpaper titles.
+     * Instant (<5ms) O(N) autocomplete over the pre-built [cachedFullSuggestionIndex] in RAM
+     * (Categories, Series, clean #Tags excluding `#slive`, and clean Titles) with ZERO per-item
+     * Regex or Unicode normalization.
      */
     fun getSearchSuggestions(rawInput: String, limit: Int = 8): List<LiveSearchSuggestion> {
-        val trimmed = sanitizeWallpaperDisplayTitle(rawInput.trim().removePrefix("#").trim())
-        if (trimmed.isEmpty()) return emptyList()
-        val items = memoryCatalog
-        if (items.isEmpty()) return emptyList()
-
-
-        val collapsedInput = normalize(trimmed)
-        val inputTokens = tokenize(trimmed)
-        if (collapsedInput.isEmpty() && inputTokens.isEmpty()) return emptyList()
-
-
-        val facets = _catalogFacets.value.takeIf { it.totalWallpapers == items.size }
-            ?: extractCatalogFacets(items)
-        val suggestions = LinkedHashMap<String, LiveSearchSuggestion>()
-
-
-        fun matchesFacet(value: String): Boolean {
-            val normalizedVal = normalize(value)
-            if (normalizedVal.contains(collapsedInput)) return true
-            val valTokens = tokenize(value)
-            return inputTokens.isNotEmpty() && inputTokens.all { qTok ->
-                valTokens.any { it.contains(qTok) } || normalizedVal.contains(qTok)
-            }
-        }
-
-
-        // 1. Matching categories first
-        facets.categories
-            .filter { matchesFacet(it.label) }
-            .forEach { chip ->
-                val key = "cat:${normalize(chip.label)}"
-                if (suggestions.size < limit) {
-                    suggestions[key] = LiveSearchSuggestion(
-                        label = chip.label,
-                        query = chip.query,
-                        type = SearchSuggestionType.CATEGORY,
-                        count = chip.count,
-                    )
-                }
-            }
-
-
-        // 2. Matching series second (highest-intent anime/game franchises)
-        facets.series
-            .filter { matchesFacet(it.label) }
-            .forEach { chip ->
-                val key = "series:${normalize(chip.label)}"
-                if (suggestions.size < limit) {
-                    suggestions[key] = LiveSearchSuggestion(
-                        label = chip.label,
-                        query = chip.query,
-                        type = SearchSuggestionType.SERIES,
-                        count = chip.count,
-                    )
-                }
-            }
-
-
-        // 3. Matching #tags third (excluding "slive" filename noise tags)
-        facets.tags
-            .filter { chip -> !isSliveNoiseTag(chip.query) && matchesFacet(chip.query) }
-            .forEach { chip ->
-                val key = "tag:${normalize(chip.query)}"
-                if (suggestions.size < limit) {
-                    suggestions[key] = LiveSearchSuggestion(
-                        label = chip.label,
-                        query = chip.query,
-                        type = SearchSuggestionType.TAG,
-                        count = chip.count,
-                    )
-                }
-            }
-
-
-        // 4. Matching sanitized wallpaper titles fourth
-        items.forEach { item ->
-            if (suggestions.size >= limit) return@forEach
-            val title = sanitizeWallpaperDisplayTitle(item.title.orEmpty())
-            if (title.isNotEmpty() && matchesFacet(title)) {
-                val key = "title:${normalize(title)}"
-                if (key !in suggestions) {
-                    suggestions[key] = LiveSearchSuggestion(
-                        label = title,
-                        query = title,
-                        type = SearchSuggestionType.TITLE,
-                        count = 1,
-                    )
-                }
-            }
-        }
-
-
-        return suggestions.values.toList()
+        return queryFastPrebuiltSuggestions(
+            index = cachedFullSuggestionIndex,
+            rawInput = rawInput,
+            limit = limit,
+        )
     }
 
 

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -78,7 +79,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+
 internal const val SEARCH_RESULTS_NATIVE_AD_INTERVAL = 9
+
 
 @Composable
 fun SearchScreen(
@@ -114,10 +117,12 @@ fun SearchScreen(
     val gridState = rememberLazyGridState()
     var lastHandledScrollTick by rememberSaveable { mutableIntStateOf(scrollToTopTick) }
 
+
     var queryInput by rememberSaveable { mutableStateOf("") }
     var isSearchFocused by remember { mutableStateOf(false) }
     var filterState by remember { mutableStateOf(SearchFilterState()) }
     var suggestions by remember { mutableStateOf<List<LiveSearchSuggestion>>(emptyList()) }
+
 
     var searchResults by remember { mutableStateOf<List<AppWallpaper>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
@@ -127,8 +132,10 @@ fun SearchScreen(
         (context.applicationContext as? KuroWallApplication)?.container?.analytics ?: NoOpKuroAnalytics
     }
 
+
     val clearedSnackbarMsg = stringResource(id = R.string.search_recent_cleared)
     val undoLabel = stringResource(id = R.string.search_undo)
+
 
     fun resetAllFilters() {
         queryInput = ""
@@ -140,24 +147,27 @@ fun SearchScreen(
         keyboardController?.hide()
     }
 
+
     BackHandler(enabled = filterState.hasAnyActiveFilter) {
         resetAllFilters()
     }
 
+
     // Off-main instant autocomplete suggestions (Artworks, Live, 3D Spatial, AI Art only)
-    LaunchedEffect(queryInput, liveFacets, staticFacets) {
+    LaunchedEffect(queryInput, liveFacets.totalWallpapers, staticFacets.totalWallpapers) {
         val trimmed = queryInput.trim()
         if (trimmed.isEmpty() || isExcludedSearchKeyword(trimmed)) {
             suggestions = emptyList()
             return@LaunchedEffect
         }
-        delay(120L)
+        delay(40L)
         suggestions = withContext(Dispatchers.Default) {
             onComputeSuggestions(trimmed)
                 .filterNot { isExcludedSearchKeyword(it.label) || isExcludedSearchKeyword(it.query) }
                 .distinctBy { it.label.removePrefix("#").trim().lowercase() }
         }
     }
+
 
     // Execute unified CDN search on Dispatchers.Default whenever filters change
     LaunchedEffect(filterState, liveFacets, staticFacets.totalWallpapers) {
@@ -189,9 +199,11 @@ fun SearchScreen(
         }
     }
 
+
     LaunchedEffect(Unit) {
         onScreenEntered()
     }
+
 
     LaunchedEffect(filterState.hasAnyActiveFilter) {
         if (filterState.hasAnyActiveFilter &&
@@ -200,6 +212,7 @@ fun SearchScreen(
             gridState.scrollToItem(0, 0)
         }
     }
+
 
     LaunchedEffect(scrollToTopTick) {
         if (scrollToTopTick != lastHandledScrollTick) {
@@ -214,6 +227,7 @@ fun SearchScreen(
         }
     }
 
+
     val resolvedAdManager = remember(context, nativeAdManager) {
         nativeAdManager ?: (context.applicationContext as? KuroWallApplication)?.container?.nativeAdManager
     }
@@ -222,10 +236,12 @@ fun SearchScreen(
     }
     val canRequestAds = consentManager?.canRequestAds?.collectAsStateWithLifecycle()?.value ?: false
 
+
     // Off-main derivation of Popular Series, filtered Popular Tags, and Trending Categories
     var popularSeries by remember { mutableStateOf<List<SearchPopularSeriesItem>>(emptyList()) }
     var popularTags by remember { mutableStateOf<List<SearchPopularTagItem>>(emptyList()) }
     var categoryCards by remember { mutableStateOf<List<SearchTrendingCategoryItem>>(emptyList()) }
+
 
     LaunchedEffect(staticFacets, liveFacets, verifiedStaticTags, categoryCovers, trendingBanners) {
         val computed = withContext(Dispatchers.Default) {
@@ -249,10 +265,12 @@ fun SearchScreen(
         categoryCards = computed.third
     }
 
+
     // Filter out any legacy excluded terms (Double, Matching, Rating, 2/3 friends) from Recent & Trending
     val visibleRecentSearches = remember(recentSearches) {
         recentSearches.filterNot { isExcludedSearchKeyword(it) }
     }
+
 
     val trendingQueries = remember(popularSeries, popularTags) {
         buildList {
@@ -263,12 +281,15 @@ fun SearchScreen(
             .distinct()
     }
 
+
     val activeFilterChips = remember(filterState) { filterState.toActiveFilterChips() }
     val isResultsMode = filterState.hasAnyActiveFilter
+
 
     val distinctSearchResults = remember(searchResults) {
         searchResults.distinctBy { it.id }
     }
+
 
     val remoteAdConfig = rememberRemoteAdConfig()
     val effectiveNativeInterval = remoteAdConfig.nativeGridInterval
@@ -289,6 +310,7 @@ fun SearchScreen(
         }
     }
 
+
     LaunchedEffect(
         resolvedAdManager,
         canRequestAds,
@@ -307,6 +329,7 @@ fun SearchScreen(
         }
     }
 
+
     fun submitTextQuery(raw: String, fromSuggestion: Boolean = false) {
         val trimmed = sanitizeWallpaperDisplayTitle(raw.trim())
         focusManager.clearFocus()
@@ -323,6 +346,7 @@ fun SearchScreen(
         filterState = filterState.copy(submittedQuery = trimmed)
     }
 
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -334,6 +358,7 @@ fun SearchScreen(
         val gridHorizontalPadding = if (isResultsMode) 10.dp else 16.dp
         val gridItemSpacing = if (isResultsMode) 6.dp else 8.dp
         val sharedShimmerOffset = rememberSharedShimmerOffset()
+
 
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -369,6 +394,7 @@ fun SearchScreen(
                     },
                     onClearAllFilters = { resetAllFilters() },
                 )
+
 
                 // Instant Suggestions / Trending Searches panel when search input is focused
                 if (isSearchFocused) {
@@ -431,6 +457,7 @@ fun SearchScreen(
                     )
                 }
 
+
                 // Main Scrollable Body (Discovery Mode: Banner + 3-col Categories | Results Mode: 3-col Wallpapers + Native Ad every 9)
                 LazyVerticalGrid(
                     state = gridState,
@@ -465,6 +492,7 @@ fun SearchScreen(
                             )
                         }
 
+
                         // 1. Recent Searches (hidden when empty after excluded keyword filtering)
                         if (visibleRecentSearches.isNotEmpty()) {
                             item(
@@ -498,6 +526,7 @@ fun SearchScreen(
                             }
                         }
 
+
                         // 2. Browse by Color (1-row 8 flat swatches)
                         item(
                             span = { GridItemSpan(maxLineSpan) },
@@ -517,6 +546,7 @@ fun SearchScreen(
                                     .padding(bottom = 8.dp),
                             )
                         }
+
 
                         // 3. Popular Series (mini-cards with real 44dp thumbnails + See all, no counts)
                         if (popularSeries.isNotEmpty()) {
@@ -550,6 +580,7 @@ fun SearchScreen(
                             }
                         }
 
+
                         // 4. Popular Tags (FlowRow chips, filtered against series fragments & excluded terms)
                         if (popularTags.isNotEmpty()) {
                             item(
@@ -581,6 +612,7 @@ fun SearchScreen(
                             }
                         }
 
+
                         // 5. Trending Categories Header (title only, no count)
                         if (categoryCards.isNotEmpty()) {
                             item(
@@ -598,6 +630,7 @@ fun SearchScreen(
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
                             }
+
 
                             // 3-Column Visual Category Cards (3:4 ratio, Coil 360x480, no count line)
                             items(
@@ -642,6 +675,7 @@ fun SearchScreen(
                             }
                         }
 
+
                         if (!filterState.selectedSeries.isNullOrBlank() && popularSeries.isNotEmpty()) {
                             item(
                                 span = { GridItemSpan(maxLineSpan) },
@@ -668,6 +702,7 @@ fun SearchScreen(
                             }
                         }
 
+
                         when {
                             isSearching -> {
                                 item(
@@ -690,6 +725,7 @@ fun SearchScreen(
                                     }
                                 }
                             }
+
 
                             distinctSearchResults.isEmpty() -> {
                                 item(
@@ -715,6 +751,7 @@ fun SearchScreen(
                                     }
                                 }
                             }
+
 
                             else -> {
                                 // Unified 3-column results grid (Artworks, Live, 3D Spatial, AI Art) with 1 Dark NativeAdCard every 9 wallpapers
@@ -764,6 +801,7 @@ fun SearchScreen(
                                             }
                                         }
 
+
                                         is WallpaperGridEntry.WallpaperItem -> {
                                             val wallpaper = entry.wallpaper
                                             val isFav by remember(wallpaper.id, favoriteIdsState) {
@@ -790,6 +828,7 @@ fun SearchScreen(
                 }
             }
 
+
             // Local SnackbarHost for Recent Clear + Undo
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -807,6 +846,7 @@ fun SearchScreen(
         }
     }
 }
+
 
 private fun Modifier.searchBleedHorizontal(padding: Dp): Modifier = this.layout { measurable, constraints ->
     val extraPx = padding.roundToPx()

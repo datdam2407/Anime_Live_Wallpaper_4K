@@ -1,6 +1,8 @@
 package com.example.domain.model
 
+
 import androidx.compose.runtime.Immutable
+
 
 /**
  * Lightweight pre-built title index entry stored in RAM for instant (<5ms) Discover autocomplete.
@@ -15,6 +17,23 @@ data class TitleIndexEntry(
     val count: Int,
 )
 
+
+/**
+ * Lightweight pre-built multi-facet suggestion entry stored in RAM for instant (<5ms) autocomplete
+ * across Artworks, Live, 3D Spatial, AI Art, Double, Matching, Rating, and SearchScreen.
+ * Built once when a catalog loads/updates so keystrokes perform ZERO Regex/Normalizer per item.
+ */
+@Immutable
+data class PrebuiltSuggestionEntry(
+    val label: String,
+    val query: String,
+    val lowerLabel: String,
+    val searchKey: String,
+    val type: SearchSuggestionType,
+    val count: Int,
+)
+
+
 /**
  * Per-item pre-computed clean title fields stored alongside [TitleIndexEntry] so title-only
  * in-memory search executes in O(N) without calling Regex/Normalizer per item.
@@ -24,6 +43,7 @@ internal data class IndexedTitleItem<T>(
     val lowerTitle: String,
     val searchKey: String,
 )
+
 
 /**
  * Builds both the deduplicated [TitleIndexEntry] table (sorted by popularity desc, then title asc)
@@ -35,9 +55,11 @@ internal fun <T> buildTitleIndexSnapshot(
 ): Pair<List<TitleIndexEntry>, List<IndexedTitleItem<T>>> {
     if (items.isEmpty()) return emptyList<TitleIndexEntry>() to emptyList()
 
+
     val indexedItems = ArrayList<IndexedTitleItem<T>>(items.size)
     // Map lowerTitle -> (canonical cleanTitle, searchKey, count)
     val grouped = LinkedHashMap<String, Triple<String, String, Int>>()
+
 
     for (item in items) {
         val cleanTitle = sanitizeWallpaperDisplayTitle(rawTitleSelector(item))
@@ -62,6 +84,7 @@ internal fun <T> buildTitleIndexSnapshot(
         }
     }
 
+
     val entries = ArrayList<TitleIndexEntry>(grouped.size)
     for ((lowerTitle, triple) in grouped) {
         entries.add(
@@ -79,6 +102,7 @@ internal fun <T> buildTitleIndexSnapshot(
     )
     return entries to indexedItems
 }
+
 
 /**
  * Fast, zero-Regex token splitter over an already-lowercased query string.
@@ -104,6 +128,118 @@ internal fun splitQueryTokensFast(lowerQuery: String): List<String> {
     return tokens
 }
 
+
+internal fun defaultPrebuiltTypePriority(type: SearchSuggestionType): Int = when (type) {
+    SearchSuggestionType.SERIES -> 4
+    SearchSuggestionType.CATEGORY -> 3
+    SearchSuggestionType.TAG -> 2
+    SearchSuggestionType.TITLE -> 1
+}
+
+
+/**
+ * Pure O(N) autocomplete over a pre-built [PrebuiltSuggestionEntry] index in RAM with
+ * ZERO per-item Regex or Unicode normalization.
+ * Ranks matches strictly `exact` > `startsWith` > `contains` > optional `synonymAlias`,
+ * then by [typePriority] descending, then [PrebuiltSuggestionEntry.count] descending,
+ * then `lowerLabel` ascending.
+ */
+internal fun queryFastPrebuiltSuggestions(
+    index: List<PrebuiltSuggestionEntry>,
+    rawInput: String,
+    limit: Int = 8,
+    typePriority: (SearchSuggestionType) -> Int = ::defaultPrebuiltTypePriority,
+    synonymAliases: Set<String> = emptySet(),
+): List<LiveSearchSuggestion> {
+    if (limit <= 0 || index.isEmpty()) return emptyList()
+    val cleaned = sanitizeWallpaperDisplayTitle(rawInput.trim().removePrefix("#").trim())
+    if (cleaned.isEmpty()) return emptyList()
+
+
+    val queryLower = cleaned.lowercase()
+    val queryKey = cleaned.toSearchKey()
+    val tokens = splitQueryTokensFast(queryLower)
+    val hasMultiTokens = tokens.size > 1
+    val tokenKeys = if (hasMultiTokens) {
+        tokens.map { it.toSearchKey() }.filter { it.isNotEmpty() }
+    } else {
+        emptyList()
+    }
+
+
+    data class MatchedEntry(
+        val entry: PrebuiltSuggestionEntry,
+        val matchTier: Int,
+        val typeTier: Int,
+    )
+
+
+    val matched = ArrayList<MatchedEntry>(minOf(limit * 4, 64))
+    val seenDedupKeys = HashSet<String>(minOf(limit * 4, 64))
+
+
+    for (entry in index) {
+        if (entry.count <= 0) continue
+        val lower = entry.lowerLabel
+        if (lower.isEmpty()) continue
+        val key = entry.searchKey
+
+
+        val matchTier = when {
+            lower == queryLower || (queryKey.isNotEmpty() && key == queryKey) -> 3
+            lower.startsWith(queryLower) || (queryKey.isNotEmpty() && key.startsWith(queryKey)) -> 2
+            lower.contains(queryLower) ||
+                    (queryKey.isNotEmpty() && key.contains(queryKey)) ||
+                    (hasMultiTokens && tokens.all { tok -> lower.contains(tok) || key.contains(tok) }) ||
+                    (tokenKeys.size > 1 && tokenKeys.all { tk -> key.contains(tk) }) -> 1
+            synonymAliases.isNotEmpty() &&
+                    entry.type == SearchSuggestionType.SERIES &&
+                    key.isNotEmpty() &&
+                    synonymAliases.any { alias -> key == alias || key.contains(alias) } -> 0
+            else -> continue
+        }
+
+
+        val dedupKey = "entry.type.name:{entry.query.lowercase()}"
+        if (!seenDedupKeys.add(dedupKey)) continue
+        matched.add(
+            MatchedEntry(
+                entry = entry,
+                matchTier = matchTier,
+                typeTier = typePriority(entry.type),
+            ),
+        )
+    }
+
+
+    if (matched.isEmpty()) return emptyList()
+
+
+    matched.sortWith(
+        compareByDescending<MatchedEntry> { it.matchTier }
+            .thenByDescending { it.typeTier }
+            .thenByDescending { it.entry.count }
+            .thenBy { it.entry.lowerLabel },
+    )
+
+
+    val result = ArrayList<LiveSearchSuggestion>(minOf(limit, matched.size))
+    for (item in matched) {
+        if (result.size >= limit) break
+        val e = item.entry
+        result.add(
+            LiveSearchSuggestion(
+                label = e.label,
+                query = e.query,
+                type = e.type,
+                count = e.count,
+            ),
+        )
+    }
+    return result
+}
+
+
 /**
  * O(N) autocomplete over a pre-built [TitleIndexEntry] list with ZERO per-item Regex/Normalizer.
  * Prioritizes `exact` > `startsWith` > `contains` while preserving pre-sorted popularity order.
@@ -117,6 +253,7 @@ internal fun queryFastTitleSuggestions(
     val cleaned = sanitizeWallpaperDisplayTitle(rawInput.trim().removePrefix("#").trim())
     if (cleaned.isEmpty()) return emptyList()
 
+
     val queryLower = cleaned.lowercase()
     val queryKey = cleaned.toSearchKey()
     val tokens = splitQueryTokensFast(queryLower)
@@ -127,9 +264,11 @@ internal fun queryFastTitleSuggestions(
         emptyList()
     }
 
+
     val exact = ArrayList<LiveSearchSuggestion>(4)
     val startsWith = ArrayList<LiveSearchSuggestion>(limit)
     val contains = ArrayList<LiveSearchSuggestion>(limit)
+
 
     for (entry in index) {
         val lower = entry.lowerTitle
@@ -147,7 +286,7 @@ internal fun queryFastTitleSuggestions(
             continue
         }
         val isStartsWith = lower.startsWith(queryLower) ||
-            (queryKey.isNotEmpty() && key.startsWith(queryKey))
+                (queryKey.isNotEmpty() && key.startsWith(queryKey))
         if (isStartsWith) {
             if (startsWith.size < limit) {
                 startsWith.add(
@@ -163,9 +302,9 @@ internal fun queryFastTitleSuggestions(
         }
         if (contains.size < limit) {
             val isContains = lower.contains(queryLower) ||
-                (queryKey.isNotEmpty() && key.contains(queryKey)) ||
-                (hasMultiTokens && tokens.all { tok -> lower.contains(tok) || key.contains(tok) }) ||
-                (tokenKeys.size > 1 && tokenKeys.all { tk -> key.contains(tk) })
+                    (queryKey.isNotEmpty() && key.contains(queryKey)) ||
+                    (hasMultiTokens && tokens.all { tok -> lower.contains(tok) || key.contains(tok) }) ||
+                    (tokenKeys.size > 1 && tokenKeys.all { tk -> key.contains(tk) })
             if (isContains) {
                 contains.add(
                     LiveSearchSuggestion(
@@ -178,6 +317,7 @@ internal fun queryFastTitleSuggestions(
             }
         }
     }
+
 
     val result = ArrayList<LiveSearchSuggestion>(limit)
     for (s in exact) {
@@ -195,6 +335,7 @@ internal fun queryFastTitleSuggestions(
     return result
 }
 
+
 /**
  * O(N) title-only filtering directly in RAM over pre-computed [IndexedTitleItem] entries.
  * Supports exact cleanTitle matches, prefix matches, substring matches, and multi-token AND.
@@ -208,6 +349,7 @@ internal fun <T> filterIndexedTitlesInMemory(
     val cleaned = sanitizeWallpaperDisplayTitle(rawQuery.trim().removePrefix("#").trim())
     if (cleaned.isEmpty()) return emptyList()
 
+
     val queryLower = cleaned.lowercase()
     val queryKey = cleaned.toSearchKey()
     val tokens = splitQueryTokensFast(queryLower)
@@ -218,14 +360,17 @@ internal fun <T> filterIndexedTitlesInMemory(
         emptyList()
     }
 
+
     val exactMatches = ArrayList<T>()
     val startsWithMatches = ArrayList<T>()
     val containsMatches = ArrayList<T>()
+
 
     for (entry in indexedItems) {
         val lower = entry.lowerTitle
         if (lower.isEmpty()) continue
         val key = entry.searchKey
+
 
         when {
             lower == queryLower || (queryKey.isNotEmpty() && key == queryKey) -> {
@@ -235,13 +380,14 @@ internal fun <T> filterIndexedTitlesInMemory(
                 startsWithMatches.add(entry.item)
             }
             lower.contains(queryLower) ||
-                (queryKey.isNotEmpty() && key.contains(queryKey)) ||
-                (hasMultiTokens && tokens.all { tok -> lower.contains(tok) || key.contains(tok) }) ||
-                (tokenKeys.size > 1 && tokenKeys.all { tk -> key.contains(tk) }) -> {
+                    (queryKey.isNotEmpty() && key.contains(queryKey)) ||
+                    (hasMultiTokens && tokens.all { tok -> lower.contains(tok) || key.contains(tok) }) ||
+                    (tokenKeys.size > 1 && tokenKeys.all { tk -> key.contains(tk) }) -> {
                 containsMatches.add(entry.item)
             }
         }
     }
+
 
     if (exactMatches.isEmpty() && startsWithMatches.isEmpty() && containsMatches.isEmpty()) {
         return emptyList()

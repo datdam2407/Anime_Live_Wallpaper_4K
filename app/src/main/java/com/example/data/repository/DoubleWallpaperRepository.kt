@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+
 import android.util.Log
 import com.example.core.util.UserFacingErrorMapper
 import com.example.data.local.FileWallpaperLocalCache
@@ -11,9 +12,12 @@ import com.example.domain.model.DoubleCatalogResponse
 import com.example.domain.model.DoubleFilterMode
 import com.example.domain.model.DoubleWallpaperDto
 import com.example.domain.model.DoubleWallpaperItem
+import com.example.domain.model.IndexedTitleItem
 import com.example.domain.model.LiveSearchSuggestion
-import com.example.domain.model.SearchSuggestionType
+import com.example.domain.model.TitleIndexEntry
+import com.example.domain.model.buildTitleIndexSnapshot
 import com.example.domain.model.currentLocalEpochDay
+import com.example.domain.model.queryFastTitleSuggestions
 import com.example.domain.model.sanitizeWallpaperDisplayTitle
 import com.example.domain.model.toSearchKey
 import com.squareup.moshi.Moshi
@@ -35,6 +39,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
+
 
 /**
  * Manages the real Double Wallpapers catalog (`double_wallpapers_v1.json`, 204+ pairs) from:
@@ -61,6 +66,7 @@ class DoubleWallpaperRepository(
         clock = clock,
     )
 
+
     companion object {
         private const val TAG = "DoubleWallpaperRepo"
         const val CDN_URL =
@@ -71,8 +77,10 @@ class DoubleWallpaperRepository(
         const val CATALOG_FRESH_TTL_MS = 6L * 60L * 60L * 1000L // 6 hours
         private val TOKEN_SPLIT_REGEX = Regex("\\s+")
 
+
         private val moshi: Moshi by lazy { Moshi.Builder().build() }
         private val responseAdapter by lazy { moshi.adapter(DoubleCatalogResponse::class.java) }
+
 
         fun defaultFastDoubleClient(): OkHttpClient {
             return OkHttpClient.Builder()
@@ -87,6 +95,7 @@ class DoubleWallpaperRepository(
                 .build()
         }
 
+
         private fun normalizedMediaFileKey(url: String): String {
             return url.trim()
                 .substringBefore('?')
@@ -95,118 +104,98 @@ class DoubleWallpaperRepository(
                 .substringAfterLast('/')
         }
 
+
         private val bestComparator = Comparator<DoubleWallpaperItem> { a, b ->
             val aDark = if (a.tone.equals("dark", ignoreCase = true)) 0 else 1
             val bDark = if (b.tone.equals("dark", ignoreCase = true)) 0 else 1
             if (aDark != bDark) return@Comparator aDark - bDark
 
+
             val sizeCmp = b.sizeMb.compareTo(a.sizeMb)
             if (sizeCmp != 0) return@Comparator sizeCmp
+
 
             val aPixels = a.width.toLong() * a.height.toLong()
             val bPixels = b.width.toLong() * b.height.toLong()
             val pixelCmp = bPixels.compareTo(aPixels)
             if (pixelCmp != 0) return@Comparator pixelCmp
 
+
             a.id.compareTo(b.id)
         }
     }
 
+
     private val hydrationMutex = Mutex()
     private val fetchMutex = Mutex()
+
 
     @Volatile
     private var isDiskHydrated: Boolean = false
 
+
     @Volatile
     private var lastFetchedAtMs: Long = Long.MIN_VALUE
+
 
     @Volatile
     private var rawItems: List<DoubleWallpaperItem> = emptyList()
 
+
+    @Volatile
+    private var cachedTitleIndex: List<TitleIndexEntry> = emptyList()
+
+
+    @Volatile
+    private var cachedIndexedTitleItems: List<IndexedTitleItem<DoubleWallpaperItem>> = emptyList()
+
+
     private val _popularItems = MutableStateFlow<List<DoubleWallpaperItem>>(emptyList())
     val popularItems: StateFlow<List<DoubleWallpaperItem>> = _popularItems.asStateFlow()
+
 
     private val _bestItems = MutableStateFlow<List<DoubleWallpaperItem>>(emptyList())
     val bestItems: StateFlow<List<DoubleWallpaperItem>> = _bestItems.asStateFlow()
 
+
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
+
     val hasItemsInMemory: Boolean
         get() = rawItems.isNotEmpty()
+
 
     fun getItemsForMode(mode: DoubleFilterMode): List<DoubleWallpaperItem> = when (mode) {
         DoubleFilterMode.POPULAR -> _popularItems.value
         DoubleFilterMode.BEST -> _bestItems.value
     }
 
+
     fun findById(id: String): DoubleWallpaperItem? {
         return rawItems.firstOrNull { it.id == id }
     }
 
+
     /**
-     * Scans only the in-memory `double_wallpapers_v1.json` catalog for title autocomplete
-     * suggestions (`startsWith` ranked ahead of `contains`, normalized via [toSearchKey]).
+     * Instant (<5ms) title autocomplete over the pre-built RAM Title Index for
+     * `double_wallpapers_v1.json` (`exact` > `startsWith` > `contains`, zero per-item Regex).
      */
     fun getSearchSuggestions(
         rawInput: String,
         limit: Int = 8,
     ): List<LiveSearchSuggestion> {
-        val cleaned = sanitizeWallpaperDisplayTitle(rawInput.trim().removePrefix("#").trim())
-        if (cleaned.isEmpty() || limit <= 0) return emptyList()
-        val source = rawItems
-        if (source.isEmpty()) return emptyList()
-
-        val queryLower = cleaned.lowercase()
-        val queryKey = cleaned.toSearchKey()
-        val seenTitles = HashSet<String>()
-        val startsWithMatches = ArrayList<LiveSearchSuggestion>()
-        val containsMatches = ArrayList<LiveSearchSuggestion>()
-
-        for (item in source) {
-            val title = sanitizeWallpaperDisplayTitle(item.title)
-            if (title.isEmpty()) continue
-            val titleLower = title.lowercase()
-            if (titleLower in seenTitles) continue
-            val titleKey = title.toSearchKey()
-
-            val isStartsWith = titleLower.startsWith(queryLower) ||
-                    (queryKey.isNotEmpty() && titleKey.startsWith(queryKey))
-            val isContains = !isStartsWith && (
-                    titleLower.contains(queryLower) ||
-                            (queryKey.isNotEmpty() && titleKey.contains(queryKey))
-                    )
-            if (!isStartsWith && !isContains) continue
-
-            seenTitles.add(titleLower)
-            val suggestion = LiveSearchSuggestion(
-                label = title,
-                query = title,
-                type = SearchSuggestionType.TITLE,
-                count = 1,
-            )
-            if (isStartsWith) {
-                startsWithMatches.add(suggestion)
-            } else {
-                containsMatches.add(suggestion)
-            }
-        }
-
-        val combined = ArrayList<LiveSearchSuggestion>(minOf(limit, startsWithMatches.size + containsMatches.size))
-        for (item in startsWithMatches) {
-            if (combined.size >= limit) break
-            combined.add(item)
-        }
-        for (item in containsMatches) {
-            if (combined.size >= limit) break
-            combined.add(item)
-        }
-        return combined
+        return queryFastTitleSuggestions(
+            index = cachedTitleIndex,
+            rawInput = rawInput,
+            limit = limit,
+        )
     }
+
 
     /**
      * Filters the precomputed [popularItems] or [bestItems] directly in RAM by `title`
@@ -222,10 +211,12 @@ class DoubleWallpaperRepository(
         val cleaned = sanitizeWallpaperDisplayTitle(rawQuery.trim().removePrefix("#").trim())
         if (cleaned.isEmpty() || source.isEmpty()) return source
 
+
         val tokens = cleaned.split(TOKEN_SPLIT_REGEX)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return source
+
 
         return source.filter { item ->
             val cleanTitle = sanitizeWallpaperDisplayTitle(item.title)
@@ -242,6 +233,7 @@ class DoubleWallpaperRepository(
         }
     }
 
+
     fun prefetchCatalog(scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
             hydrateFromDiskIfNeeded()
@@ -251,6 +243,7 @@ class DoubleWallpaperRepository(
             loadDoubleWallpapers(forceRefresh = false)
         }
     }
+
 
     /**
      * Hydrates the cached catalog file from internal storage using Okio [BufferedSource]
@@ -277,6 +270,7 @@ class DoubleWallpaperRepository(
                 emptyList()
             }
 
+
             isDiskHydrated = true
             if (parsed.isNotEmpty()) {
                 val cachedAt = runCatching { localCache.getLastUpdatedAtMs() }.getOrDefault(Long.MIN_VALUE)
@@ -292,6 +286,7 @@ class DoubleWallpaperRepository(
         }
     }
 
+
     /**
      * Loads the Double Wallpapers catalog from disk cache (if fresh & not [forceRefresh]) or
      * fetches from jsDelivr CDN with automatic failover to GitHub Raw.
@@ -306,10 +301,12 @@ class DoubleWallpaperRepository(
             }
         }
 
+
         fetchMutex.withLock {
             if (!forceRefresh && rawItems.isNotEmpty() && isCacheFresh()) {
                 return@withLock _popularItems.value
             }
+
 
             if (rawItems.isEmpty()) {
                 _isLoading.value = true
@@ -341,24 +338,32 @@ class DoubleWallpaperRepository(
         }
     }
 
+
     internal fun isCacheFresh(nowMs: Long = clock()): Boolean {
         val fetched = lastFetchedAtMs
         return fetched != Long.MIN_VALUE && (nowMs - fetched) in 0L until CATALOG_FRESH_TTL_MS
     }
 
+
     private suspend fun publishComputedLists(
         items: List<DoubleWallpaperItem>,
         randomSeed: Long,
     ) {
-        val (popular, best) = withContext(Dispatchers.Default) {
+        val computed = withContext(Dispatchers.Default) {
             val shuffledPopular = items.shuffled(Random(randomSeed))
             val sortedBest = items.sortedWith(bestComparator)
-            shuffledPopular to sortedBest
+            val (titleIndex, indexedItems) = buildTitleIndexSnapshot(items) { it.title }
+            Pair(shuffledPopular to sortedBest, titleIndex to indexedItems)
         }
+        val (popular, best) = computed.first
+        val (titleIndex, indexedItems) = computed.second
         rawItems = items
+        cachedTitleIndex = titleIndex
+        cachedIndexedTitleItems = indexedItems
         _popularItems.value = popular
         _bestItems.value = best
     }
+
 
     private suspend fun fetchRemoteCatalogWithError(
         forceRefresh: Boolean,
@@ -375,6 +380,7 @@ class DoubleWallpaperRepository(
         }.getOrNull()
         if (!primary.isNullOrEmpty()) return primary to null
 
+
         val fallbackUrl = if (forceRefresh) "FALLBACKURL?t={clock()}" else FALLBACK_URL
         val fallback = runCatching {
             executeStreamedCatalogRequest(url = fallbackUrl, forceNetwork = forceRefresh)
@@ -387,6 +393,7 @@ class DoubleWallpaperRepository(
         }.getOrNull()
         return if (!fallback.isNullOrEmpty()) fallback to null else null to lastErr
     }
+
 
     private suspend fun executeStreamedCatalogRequest(
         url: String,
@@ -411,6 +418,7 @@ class DoubleWallpaperRepository(
         }
     }
 
+
     private fun parseFromBufferedSource(source: BufferedSource): List<DoubleWallpaperItem> {
         val response = source.use { buffered ->
             runCatching { responseAdapter.fromJson(buffered) }.getOrNull()
@@ -418,17 +426,20 @@ class DoubleWallpaperRepository(
         return mapDtosToDeduplicatedItems(response.resolvedItems)
     }
 
+
     internal fun parseJson(rawJson: String): List<DoubleWallpaperItem> {
         if (!rawJson.trimStart().startsWith("{")) return emptyList()
         val response = runCatching { responseAdapter.fromJson(rawJson) }.getOrNull() ?: return emptyList()
         return mapDtosToDeduplicatedItems(response.resolvedItems)
     }
 
+
     private fun mapDtosToDeduplicatedItems(dtos: List<DoubleWallpaperDto>): List<DoubleWallpaperItem> {
         if (dtos.isEmpty()) return emptyList()
         val seenIds = HashSet<String>(dtos.size)
         val seenLockFiles = HashSet<String>(dtos.size)
         val result = ArrayList<DoubleWallpaperItem>(dtos.size)
+
 
         dtos.forEachIndexed { index, dto ->
             val item = dto.toDomain(index + 1) ?: return@forEachIndexed

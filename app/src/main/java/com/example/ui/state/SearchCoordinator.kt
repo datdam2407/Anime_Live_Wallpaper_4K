@@ -20,6 +20,7 @@ import com.example.domain.model.FacetType
 import com.example.domain.model.HomeTab
 import com.example.domain.model.LiveFilterState
 import com.example.domain.model.LiveSearchSuggestion
+import com.example.domain.model.ResolutionTier
 import com.example.domain.model.SearchSuggestionType
 import com.example.domain.model.StaticFilterState
 import com.example.domain.model.WallpaperFilter
@@ -165,7 +166,7 @@ internal class SearchCoordinator(
                 it.copy(searchInput = value)
             }
             searchSuggestionJob = scope.launch(Dispatchers.Default) {
-                delay(if (activeTab == HomeTab.DISCOVER) 40L else 80L)
+                delay(40L)
                 val snapshot = rawState.value
                 if (snapshot.searchInput != value) return@launch
                 val suggestions = computeSearchSuggestions(value, selectedTab = snapshot.selectedTab)
@@ -178,158 +179,98 @@ internal class SearchCoordinator(
                 }
             }
         }
-        val isTagPrefix = trimmedRaw.startsWith("#")
         val cleaned = sanitizeWallpaperDisplayTitle(trimmedRaw.removePrefix("#").trim())
         activeSearchJob?.cancel()
         activeSearchJob = null
         searchDebounceJob?.cancel()
 
+        // While typing non-empty text on ANY Home tab, ONLY show instant (<5ms) autocomplete
+        // suggestions from the pre-built RAM indexes without re-filtering the entire wallpaper
+        // grid behind the keyboard on every keystroke. Full search executes immediately on
+        // submitSearch() or selectSearchSuggestion(). When cleared completely, restore the tab's
+        // default feed immediately.
+        if (cleaned.isNotEmpty()) return
+
         when (activeTab) {
             HomeTab.DOUBLE -> {
-                searchDebounceJob = scope.launch {
-                    delay(120L)
-                    val snapshot = rawState.value
-                    if (snapshot.selectedTab != HomeTab.DOUBLE) return@launch
-                    val filtered = withContext(Dispatchers.Default) {
-                        doubleWallpaperRepository.searchDoubleWallpapers(
-                            rawQuery = cleaned,
-                            mode = snapshot.doubleFilterMode,
-                            titleOnly = true,
-                        )
-                    }
-                    rawState.update { state ->
-                        if (state.selectedTab != HomeTab.DOUBLE) return@update state
-                        state.copy(
-                            doubleWallpapers = filtered,
-                            scrollToTopSignal = state.scrollToTopSignal + 1,
-                        )
-                    }
+                rawState.update { state ->
+                    if (state.selectedTab != HomeTab.DOUBLE) return@update state
+                    state.copy(
+                        doubleWallpapers = doubleWallpaperRepository.getItemsForMode(state.doubleFilterMode),
+                        scrollToTopSignal = state.scrollToTopSignal + 1,
+                    )
                 }
             }
 
             HomeTab.LIVE -> {
-                val currentLiveFilter = rawState.value.liveFilter
-                if (cleaned.isEmpty() && currentLiveFilter.isHome) {
-                    return
+                if (rawState.value.liveFilter.isHome) return
+                rawState.update { state ->
+                    if (state.selectedTab != HomeTab.LIVE) return@update state
+                    state.copy(
+                        liveFilter = LiveFilterState(),
+                        isActiveColorSearch = false,
+                        activeQuery = WallpaperRepository.HOME_TRENDING_KEY,
+                        scrollToTopSignal = state.scrollToTopSignal + 1,
+                    )
                 }
-                if (cleaned.isNotEmpty() &&
-                    currentLiveFilter.query.equals(cleaned, ignoreCase = true) &&
-                    currentLiveFilter.selectedCategory == null &&
-                    currentLiveFilter.selectedSeries == null &&
-                    currentLiveFilter.selectedTags.isEmpty() &&
-                    !currentLiveFilter.isColorSearch
-                ) {
-                    return
-                }
-                searchDebounceJob = scope.launch {
-                    delay(120L)
-                    val nextLiveFilter = when {
-                        cleaned.isEmpty() -> LiveFilterState()
-                        isTagPrefix -> LiveFilterState(selectedTags = setOf(cleaned.lowercase()))
-                        else -> LiveFilterState(query = cleaned)
-                    }
-                    rawState.update { state ->
-                        if (state.selectedTab != HomeTab.LIVE) return@update state
-                        state.copy(
-                            liveFilter = nextLiveFilter,
-                            isActiveColorSearch = false,
-                            activeQuery = cleaned.ifEmpty { WallpaperRepository.HOME_TRENDING_KEY },
-                            scrollToTopSignal = state.scrollToTopSignal + 1,
-                        )
-                    }
-                    loadFeed(false)
-                }
+                loadFeed(false)
             }
 
             HomeTab.AI_ART -> {
-                searchDebounceJob = scope.launch {
-                    delay(120L)
+                activeSearchJob = scope.launch {
                     val snapshot = rawState.value
                     if (snapshot.selectedTab != HomeTab.AI_ART) return@launch
-                    executeAiArtSearch(rawQuery = cleaned)
+                    executeAiArtSearch(rawQuery = "")
                 }
             }
 
             HomeTab.RATING -> {
-                searchDebounceJob = scope.launch {
-                    delay(120L)
-                    val snapshot = rawState.value
-                    if (snapshot.selectedTab != HomeTab.RATING) return@launch
-                    val filtered = withContext(Dispatchers.Default) {
-                        ratingWallpaperRepository.searchRatingWallpapers(cleaned)
-                    }
-                    rawState.update { state ->
-                        if (state.selectedTab != HomeTab.RATING) return@update state
-                        state.copy(
-                            ratingItems = filtered,
-                            scrollToTopSignal = state.scrollToTopSignal + 1,
-                        )
-                    }
+                rawState.update { state ->
+                    if (state.selectedTab != HomeTab.RATING) return@update state
+                    state.copy(
+                        ratingItems = ratingWallpaperRepository.getCachedWallpapers(),
+                        scrollToTopSignal = state.scrollToTopSignal + 1,
+                    )
                 }
             }
 
             HomeTab.DISCOVER -> {
-                // While typing non-empty text on Discover, ONLY show instant title suggestions
-                // (avoid re-rendering thousands of wallpapers behind the keyboard on every keystroke).
-                // When the user clears the search box completely, restore the default Discover feed immediately.
-                if (cleaned.isEmpty()) {
-                    activeSearchJob = scope.launch {
-                        val snapshot = rawState.value
-                        if (snapshot.selectedTab != HomeTab.DISCOVER) return@launch
-                        executeDiscoverTabSearch(cleaned = "")
-                    }
+                activeSearchJob = scope.launch {
+                    val snapshot = rawState.value
+                    if (snapshot.selectedTab != HomeTab.DISCOVER) return@launch
+                    executeDiscoverTabSearch(cleaned = "")
                 }
             }
 
             HomeTab.ARTWORKS -> {
-                searchDebounceJob = scope.launch {
-                    delay(120L)
+                activeSearchJob = scope.launch {
                     val snapshot = rawState.value
                     if (snapshot.selectedTab != HomeTab.ARTWORKS) return@launch
                     executeStaticTabSearch(
-                        cleaned = cleaned,
-                        isTagPrefix = isTagPrefix,
+                        cleaned = "",
+                        isTagPrefix = false,
                         expectedTab = HomeTab.ARTWORKS,
                     )
                 }
             }
 
             HomeTab.MATCHING -> {
-                searchDebounceJob = scope.launch {
-                    delay(120L)
-                    val snapshot = rawState.value
-                    if (snapshot.selectedTab != HomeTab.MATCHING) return@launch
-                    val filtered = withContext(Dispatchers.Default) {
-                        matchingWallpaperRepository.searchMatchingWallpapers(
-                            rawQuery = cleaned,
-                            filterTab = snapshot.matchingFilterTab,
-                        )
-                    }
-                    rawState.update { state ->
-                        if (state.selectedTab != HomeTab.MATCHING) return@update state
-                        state.copy(
-                            matchingWallpapers = filtered,
-                            scrollToTopSignal = state.scrollToTopSignal + 1,
-                        )
-                    }
+                rawState.update { state ->
+                    if (state.selectedTab != HomeTab.MATCHING) return@update state
+                    state.copy(
+                        matchingWallpapers = matchingWallpaperRepository.getItemsForFilter(state.matchingFilterTab),
+                        scrollToTopSignal = state.scrollToTopSignal + 1,
+                    )
                 }
             }
 
             HomeTab.SPATIAL_3D -> {
-                searchDebounceJob = scope.launch {
-                    delay(120L)
-                    val snapshot = rawState.value
-                    if (snapshot.selectedTab != HomeTab.SPATIAL_3D) return@launch
-                    val filtered = withContext(Dispatchers.Default) {
-                        spatialWallpaperRepository.searchSpatialWallpapers(cleaned)
-                    }
-                    rawState.update { state ->
-                        if (state.selectedTab != HomeTab.SPATIAL_3D) return@update state
-                        state.copy(
-                            spatialWallpapers = filtered,
-                            scrollToTopSignal = state.scrollToTopSignal + 1,
-                        )
-                    }
+                rawState.update { state ->
+                    if (state.selectedTab != HomeTab.SPATIAL_3D) return@update state
+                    state.copy(
+                        spatialWallpapers = spatialWallpaperRepository.items.value,
+                        scrollToTopSignal = state.scrollToTopSignal + 1,
+                    )
                 }
             }
         }
@@ -953,22 +894,6 @@ internal class SearchCoordinator(
         }
     }
 
-    private fun buildDiscoverLiveFilter(
-        cleanQuery: String,
-        suggestionType: SearchSuggestionType?,
-        isTagPrefix: Boolean = false,
-    ): LiveFilterState = when (suggestionType) {
-        SearchSuggestionType.CATEGORY -> LiveFilterState(selectedCategory = cleanQuery)
-        SearchSuggestionType.SERIES -> LiveFilterState(selectedSeries = cleanQuery)
-        SearchSuggestionType.TAG -> LiveFilterState(selectedTags = setOf(cleanQuery.lowercase()))
-        SearchSuggestionType.TITLE -> LiveFilterState(query = cleanQuery)
-        null -> if (isTagPrefix) {
-            LiveFilterState(selectedTags = setOf(cleanQuery.lowercase()))
-        } else {
-            LiveFilterState(query = cleanQuery)
-        }
-    }
-
     private fun sanitizeSuggestion(suggestion: LiveSearchSuggestion): LiveSearchSuggestion? {
         val cleanQuery = sanitizeWallpaperDisplayTitle(suggestion.query).removePrefix("#").trim()
         if (cleanQuery.isEmpty()) return null
@@ -982,136 +907,12 @@ internal class SearchCoordinator(
         return suggestion.copy(label = cleanLabel, query = cleanQuery)
     }
 
-    private fun verifySuggestionHasResults(
-        suggestion: LiveSearchSuggestion,
-        selectedTab: HomeTab,
-        snapshot: HomeUiState,
-    ): Boolean {
-        val cleanQuery = sanitizeWallpaperDisplayTitle(suggestion.query).removePrefix("#").trim()
-        if (cleanQuery.isEmpty()) return false
-        return when (selectedTab) {
-            HomeTab.ARTWORKS -> {
-                when (suggestion.type) {
-                    SearchSuggestionType.CATEGORY -> staticCatalogRepository.searchRankedInMemory(
-                        rawQuery = "",
-                        categoryFilter = cleanQuery,
-                        isColorSearch = false,
-                        filter = snapshot.filter,
-                        allowSoftFallback = false,
-                    ).isNotEmpty()
-                    SearchSuggestionType.SERIES, SearchSuggestionType.TAG -> staticCatalogRepository.searchRankedInMemory(
-                        rawQuery = cleanQuery,
-                        categoryFilter = null,
-                        isColorSearch = false,
-                        filter = snapshot.filter,
-                        allowSoftFallback = false,
-                    ).isNotEmpty()
-                    SearchSuggestionType.TITLE -> staticCatalogRepository.searchRankedInMemory(
-                        rawQuery = cleanQuery,
-                        categoryFilter = snapshot.staticFilter.selectedCategory,
-                        isColorSearch = false,
-                        filter = snapshot.filter,
-                        allowSoftFallback = false,
-                    ).isNotEmpty()
-                }
-            }
-
-            HomeTab.LIVE -> {
-                val liveFilter = buildDiscoverLiveFilter(cleanQuery, suggestion.type)
-                liveWallpaperRepository
-                    .getCachedCatalogSnapshot(filterState = liveFilter, page = 1, pageSize = 1)
-                    ?.items
-                    ?.isNotEmpty() == true
-            }
-
-            HomeTab.SPATIAL_3D -> spatialWallpaperRepository.searchSpatialWallpapers(cleanQuery).isNotEmpty()
-            HomeTab.AI_ART -> aiWallpaperRepository.searchAiWallpapers(cleanQuery).isNotEmpty()
-            HomeTab.DOUBLE -> doubleWallpaperRepository.searchDoubleWallpapers(
-                rawQuery = cleanQuery,
-                mode = snapshot.doubleFilterMode,
-                titleOnly = true,
-            ).isNotEmpty()
-
-            HomeTab.MATCHING -> matchingWallpaperRepository.searchMatchingWallpapers(
-                rawQuery = cleanQuery,
-                filterTab = snapshot.matchingFilterTab,
-            ).isNotEmpty()
-
-            HomeTab.RATING -> ratingWallpaperRepository.searchRatingWallpapers(cleanQuery).isNotEmpty()
-
-            HomeTab.DISCOVER -> true
-        }
-    }
-
-    private fun verifyUnifiedSuggestionHasResults(suggestion: LiveSearchSuggestion): Boolean {
-        val cleanQuery = sanitizeWallpaperDisplayTitle(suggestion.query).removePrefix("#").trim()
-        if (cleanQuery.isEmpty()) return false
-        val queryLower = cleanQuery.lowercase()
-        val queryKey = cleanQuery.toSearchKey()
-
-        val staticHit = when (suggestion.type) {
-            SearchSuggestionType.CATEGORY -> staticCatalogRepository.searchRankedInMemory(
-                rawQuery = "",
-                categoryFilter = cleanQuery,
-                isColorSearch = false,
-                filter = WallpaperFilter(),
-                allowSoftFallback = false,
-            ).isNotEmpty()
-            else -> staticCatalogRepository.searchRankedInMemory(
-                rawQuery = cleanQuery,
-                categoryFilter = null,
-                isColorSearch = false,
-                filter = WallpaperFilter(),
-                allowSoftFallback = false,
-            ).isNotEmpty()
-        }
-        if (staticHit) return true
-
-        val liveFilter = when (suggestion.type) {
-            SearchSuggestionType.CATEGORY -> LiveFilterState(selectedCategory = cleanQuery)
-            SearchSuggestionType.SERIES -> LiveFilterState(query = cleanQuery)
-            SearchSuggestionType.TAG -> LiveFilterState(selectedTags = setOf(cleanQuery))
-            SearchSuggestionType.TITLE -> LiveFilterState(query = cleanQuery)
-        }
-        val liveHit = liveWallpaperRepository
-            .getCachedCatalogSnapshot(filterState = liveFilter, page = 1, pageSize = 1)
-            ?.items
-            ?.isNotEmpty() == true
-        if (liveHit) return true
-
-        val spatialHit = spatialWallpaperRepository.searchSpatialWallpapers(cleanQuery).any { item ->
-            if (suggestion.type == SearchSuggestionType.CATEGORY) {
-                val wp = item.toAppWallpaper()
-                wp.category.equals(cleanQuery, ignoreCase = true) ||
-                        wp.category.lowercase().contains(queryLower) ||
-                        wp.title.lowercase().contains(queryLower) ||
-                        wp.precomputedSearchKey.contains(queryKey)
-            } else {
-                true
-            }
-        }
-        if (spatialHit) return true
-
-        val aiHit = aiWallpaperRepository.searchAiWallpapers(cleanQuery).any { wp ->
-            if (suggestion.type == SearchSuggestionType.CATEGORY) {
-                wp.category.equals(cleanQuery, ignoreCase = true) ||
-                        wp.category.lowercase().contains(queryLower) ||
-                        wp.title.lowercase().contains(queryLower) ||
-                        wp.precomputedSearchKey.contains(queryKey)
-            } else {
-                true
-            }
-        }
-        return aiHit
-    }
-
     fun computeSearchSuggestions(
         rawInput: String,
         selectedTab: HomeTab,
     ): List<LiveSearchSuggestion> {
         val cleaned = sanitizeWallpaperDisplayTitle(rawInput.trim().removePrefix("#").trim())
         if (cleaned.isEmpty()) return emptyList()
-        val snapshot = rawState.value
         val limit = 8
         if (selectedTab == HomeTab.DISCOVER) {
             return computeDiscoverSearchSuggestions(
@@ -1120,30 +921,41 @@ internal class SearchCoordinator(
             )
         }
 
-        val candidateLimit = limit * 3
+        val snapshot = rawState.value
+        val hasArtworksScope = selectedTab == HomeTab.ARTWORKS && (
+                snapshot.staticFilter.selectedCategory != null ||
+                        snapshot.filter.resolution != ResolutionTier.ALL
+                )
+        val fetchLimit = if (hasArtworksScope) limit * 2 else limit
         val rawCandidates = when (selectedTab) {
-            HomeTab.ARTWORKS -> staticCatalogRepository.getSearchSuggestions(cleaned, limit = candidateLimit)
-            HomeTab.SPATIAL_3D -> spatialWallpaperRepository.getSearchSuggestions(cleaned, limit = candidateLimit)
-            HomeTab.LIVE -> liveWallpaperRepository.getSearchSuggestions(cleaned, limit = candidateLimit)
-            HomeTab.DOUBLE -> doubleWallpaperRepository.getSearchSuggestions(cleaned, limit = candidateLimit)
-            HomeTab.MATCHING -> matchingWallpaperRepository.getSearchSuggestions(cleaned, limit = candidateLimit)
-            HomeTab.AI_ART -> aiWallpaperRepository.getSearchSuggestions(cleaned, limit = candidateLimit)
-            HomeTab.RATING -> ratingWallpaperRepository.getSearchSuggestions(cleaned, limit = candidateLimit)
+            HomeTab.ARTWORKS -> staticCatalogRepository.getSearchSuggestions(cleaned, limit = fetchLimit)
+            HomeTab.SPATIAL_3D -> spatialWallpaperRepository.getSearchSuggestions(cleaned, limit = fetchLimit)
+            HomeTab.LIVE -> liveWallpaperRepository.getSearchSuggestions(cleaned, limit = fetchLimit)
+            HomeTab.DOUBLE -> doubleWallpaperRepository.getSearchSuggestions(cleaned, limit = fetchLimit)
+            HomeTab.MATCHING -> matchingWallpaperRepository.getSearchSuggestions(cleaned, limit = fetchLimit)
+            HomeTab.AI_ART -> aiWallpaperRepository.getSearchSuggestions(cleaned, limit = fetchLimit)
+            HomeTab.RATING -> ratingWallpaperRepository.getSearchSuggestions(cleaned, limit = fetchLimit)
             HomeTab.DISCOVER -> emptyList()
         }
 
-        val verified = ArrayList<LiveSearchSuggestion>(limit)
+        val result = ArrayList<LiveSearchSuggestion>(limit)
         val seenNormalizedLabels = HashSet<String>(limit * 2)
         for (candidate in rawCandidates) {
-            if (verified.size >= limit) break
+            if (result.size >= limit) break
             val sanitized = sanitizeSuggestion(candidate) ?: continue
             val normLabel = sanitized.label.removePrefix("#").trim().lowercase()
             if (normLabel.isEmpty() || !seenNormalizedLabels.add(normLabel)) continue
-            if (verifySuggestionHasResults(sanitized, selectedTab, snapshot)) {
-                verified.add(sanitized)
+            if (hasArtworksScope && !staticCatalogRepository.hasAnyMatchForScopedSuggestion(
+                    suggestion = sanitized,
+                    categoryFilter = snapshot.staticFilter.selectedCategory,
+                    filter = snapshot.filter,
+                )
+            ) {
+                continue
             }
+            result.add(sanitized)
         }
-        return verified
+        return result
     }
 
     /**
@@ -1256,136 +1068,7 @@ internal class SearchCoordinator(
             .map { it.suggestion }
     }
 
-    /**
-     * Collects candidates from ONLY the 4 Discover JSON sources (Static, Live, 3D Spatial, AI Art),
-     * sanitizes & pre-verifies every candidate for >= 1 real match, deduplicates case-insensitively
-     * by normalized label, guarantees fair representation across all non-empty sources so Static
-     * never starves Live/Spatial/AI, and orders by (`startsWith` > `contains`, `SERIES` > `CATEGORY` > `TAG` > `TITLE`).
-     */
-    private fun mergeBalancedDiscoverSuggestions(
-        rawInput: String,
-        limit: Int,
-        excludeSearchKeywords: Boolean,
-        verify: (LiveSearchSuggestion) -> Boolean,
-    ): List<LiveSearchSuggestion> {
-        val cleanInput = sanitizeWallpaperDisplayTitle(rawInput.trim().removePrefix("#").trim())
-        if (cleanInput.isEmpty() || limit <= 0) return emptyList()
-        if (excludeSearchKeywords && isExcludedSearchKeyword(cleanInput)) return emptyList()
 
-        val inputLower = cleanInput.lowercase()
-        val inputKey = cleanInput.toSearchKey()
-        val perSourceFetchLimit = maxOf(limit * 2, 16)
-
-        data class ScoredCandidate(
-            val suggestion: LiveSearchSuggestion,
-            val normLabel: String,
-            val score: Int,
-            val sourceIndex: Int,
-        )
-
-        fun scoreSuggestion(suggestion: LiveSearchSuggestion): Int {
-            val bareLabel = suggestion.label.removePrefix("#").trim().lowercase()
-            val bareKey = bareLabel.toSearchKey()
-            val queryLower = suggestion.query.trim().lowercase()
-            val queryKey = queryLower.toSearchKey()
-
-            val matchTier = when {
-                bareLabel == inputLower || queryLower == inputLower ||
-                        (inputKey.isNotEmpty() && (bareKey == inputKey || queryKey == inputKey)) -> 3000
-                bareLabel.startsWith(inputLower) || queryLower.startsWith(inputLower) ||
-                        (inputKey.isNotEmpty() && (bareKey.startsWith(inputKey) || queryKey.startsWith(inputKey))) -> 2000
-                bareLabel.contains(inputLower) || queryLower.contains(inputLower) ||
-                        (inputKey.isNotEmpty() && (bareKey.contains(inputKey) || queryKey.contains(inputKey))) -> 1000
-                else -> 500
-            }
-            val typeTier = when (suggestion.type) {
-                SearchSuggestionType.SERIES -> 400
-                SearchSuggestionType.CATEGORY -> 300
-                SearchSuggestionType.TAG -> 200
-                SearchSuggestionType.TITLE -> 100
-            }
-            return matchTier + typeTier
-        }
-
-        val candidateComparator = compareByDescending<ScoredCandidate> { it.score }
-            .thenByDescending { it.suggestion.count }
-            .thenBy { it.normLabel }
-
-        val rawSources: List<List<LiveSearchSuggestion>> = listOf(
-            staticCatalogRepository.getSearchSuggestions(cleanInput, limit = perSourceFetchLimit),
-            liveWallpaperRepository.getSearchSuggestions(cleanInput, limit = perSourceFetchLimit),
-            spatialWallpaperRepository.getSearchSuggestions(cleanInput, limit = perSourceFetchLimit),
-            aiWallpaperRepository.getSearchSuggestions(cleanInput, limit = perSourceFetchLimit),
-        )
-
-        // Prepare per-source verified, scored lists + global best entry per normalized label
-        val verifiedBySource = ArrayList<List<ScoredCandidate>>(rawSources.size)
-        val bestByNormLabel = LinkedHashMap<String, ScoredCandidate>()
-
-        rawSources.forEachIndexed { sourceIdx, rawList ->
-            val seenInSource = HashSet<String>()
-            val scoredList = ArrayList<ScoredCandidate>(rawList.size)
-            for (raw in rawList) {
-                val sanitized = sanitizeSuggestion(raw) ?: continue
-                if (excludeSearchKeywords &&
-                    (isExcludedSearchKeyword(sanitized.label) || isExcludedSearchKeyword(sanitized.query))
-                ) {
-                    continue
-                }
-                val normLabel = sanitized.label.removePrefix("#").trim().lowercase()
-                if (normLabel.isEmpty() || !seenInSource.add(normLabel)) continue
-                if (!verify(sanitized)) continue
-                val scored = ScoredCandidate(
-                    suggestion = sanitized,
-                    normLabel = normLabel,
-                    score = scoreSuggestion(sanitized),
-                    sourceIndex = sourceIdx,
-                )
-                scoredList.add(scored)
-
-                val existingBest = bestByNormLabel[normLabel]
-                if (existingBest == null || candidateComparator.compare(scored, existingBest) < 0) {
-                    bestByNormLabel[normLabel] = scored
-                }
-            }
-            scoredList.sortWith(candidateComparator)
-            verifiedBySource.add(scoredList)
-        }
-
-        if (bestByNormLabel.isEmpty()) return emptyList()
-
-        // Fair allocation Pass 1: reserve 1 top unique pick for each non-empty source (ordered by best candidate score)
-        val selectedByNormLabel = LinkedHashMap<String, ScoredCandidate>(limit)
-        val nonEmptySourceOrder = verifiedBySource.indices
-            .filter { verifiedBySource[it].isNotEmpty() }
-            .sortedWith(
-                Comparator { a, b ->
-                    candidateComparator.compare(verifiedBySource[a].first(), verifiedBySource[b].first())
-                },
-            )
-
-        for (sourceIdx in nonEmptySourceOrder) {
-            if (selectedByNormLabel.size >= limit) break
-            val pick = verifiedBySource[sourceIdx].firstOrNull { it.normLabel !in selectedByNormLabel }
-            if (pick != null) {
-                val canonical = bestByNormLabel[pick.normLabel] ?: pick
-                selectedByNormLabel[canonical.normLabel] = canonical
-            }
-        }
-
-        // Pass 2: fill remaining slots with highest-scoring unique candidates across all 4 sources
-        if (selectedByNormLabel.size < limit) {
-            val globalRanked = bestByNormLabel.values.sortedWith(candidateComparator)
-            for (candidate in globalRanked) {
-                if (selectedByNormLabel.size >= limit) break
-                selectedByNormLabel.putIfAbsent(candidate.normLabel, candidate)
-            }
-        }
-
-        return selectedByNormLabel.values
-            .sortedWith(candidateComparator)
-            .map { it.suggestion }
-    }
 
     fun searchFromSearchScreen(
         query: String,
@@ -1450,13 +1133,116 @@ internal class SearchCoordinator(
         }
     }
 
+    /**
+     * Ultra-fast (<5ms) unified autocomplete for SearchScreen strictly over the 4 pre-built
+     * RAM Title Indexes (Artworks, Live, 3D Spatial, AI Art). Zero full-catalog verification
+     * is needed because every entry has `count >= 1` directly backed by its in-memory catalog.
+     */
     fun getUnifiedSearchSuggestions(rawInput: String): List<LiveSearchSuggestion> {
-        return mergeBalancedDiscoverSuggestions(
-            rawInput = rawInput,
-            limit = 10,
-            excludeSearchKeywords = true,
-            verify = ::verifyUnifiedSuggestionHasResults,
+        val cleanInput = sanitizeWallpaperDisplayTitle(rawInput.trim().removePrefix("#").trim())
+        val limit = 10
+        if (cleanInput.isEmpty() || isExcludedSearchKeyword(cleanInput)) return emptyList()
+
+        val inputLower = cleanInput.lowercase()
+        val inputKey = cleanInput.toSearchKey()
+        val perSourceFetchLimit = 12
+
+        data class ScoredUnifiedTitle(
+            val suggestion: LiveSearchSuggestion,
+            val normLabel: String,
+            val matchTier: Int,
+            val count: Int,
         )
+
+        fun scoreTitle(normLabel: String): Int {
+            val titleKey = normLabel.toSearchKey()
+            return when {
+                normLabel == inputLower || (inputKey.isNotEmpty() && titleKey == inputKey) -> 3
+                normLabel.startsWith(inputLower) || (inputKey.isNotEmpty() && titleKey.startsWith(inputKey)) -> 2
+                normLabel.contains(inputLower) || (inputKey.isNotEmpty() && titleKey.contains(inputKey)) -> 1
+                else -> 0
+            }
+        }
+
+        val comparator = compareByDescending<ScoredUnifiedTitle> { it.matchTier }
+            .thenByDescending { it.count }
+            .thenBy { it.normLabel }
+
+        val rawSources = listOf(
+            staticCatalogRepository.getFastTitleSuggestions(cleanInput, limit = perSourceFetchLimit),
+            liveWallpaperRepository.getFastTitleSuggestions(cleanInput, limit = perSourceFetchLimit),
+            spatialWallpaperRepository.getFastTitleSuggestions(cleanInput, limit = perSourceFetchLimit),
+            aiWallpaperRepository.getFastTitleSuggestions(cleanInput, limit = perSourceFetchLimit),
+        )
+
+        val scoredBySource = ArrayList<List<ScoredUnifiedTitle>>(4)
+        val bestByNormLabel = LinkedHashMap<String, ScoredUnifiedTitle>()
+
+        for (rawList in rawSources) {
+            val seenInSource = HashSet<String>(rawList.size * 2)
+            val scoredList = ArrayList<ScoredUnifiedTitle>(rawList.size)
+            for (candidate in rawList) {
+                if (isExcludedSearchKeyword(candidate.label) || isExcludedSearchKeyword(candidate.query)) {
+                    continue
+                }
+                val normLabel = candidate.label.removePrefix("#").trim().lowercase()
+                if (normLabel.isEmpty() || !seenInSource.add(normLabel)) continue
+                val scored = ScoredUnifiedTitle(
+                    suggestion = candidate,
+                    normLabel = normLabel,
+                    matchTier = scoreTitle(normLabel),
+                    count = candidate.count,
+                )
+                scoredList.add(scored)
+
+                val existing = bestByNormLabel[normLabel]
+                if (existing == null) {
+                    bestByNormLabel[normLabel] = scored
+                } else {
+                    val mergedCount = existing.count + scored.count
+                    val preferred = if (scored.matchTier > existing.matchTier) scored else existing
+                    bestByNormLabel[normLabel] = preferred.copy(
+                        suggestion = preferred.suggestion.copy(count = mergedCount),
+                        count = mergedCount,
+                    )
+                }
+            }
+            scoredList.sortWith(comparator)
+            scoredBySource.add(scoredList)
+        }
+
+        if (bestByNormLabel.isEmpty()) return emptyList()
+
+        // Pass 1: fair representation — reserve 1 top unique pick per non-empty source
+        val selected = LinkedHashMap<String, ScoredUnifiedTitle>(limit)
+        val nonEmptySourceOrder = scoredBySource.indices
+            .filter { scoredBySource[it].isNotEmpty() }
+            .sortedWith(
+                Comparator { a, b ->
+                    comparator.compare(scoredBySource[a].first(), scoredBySource[b].first())
+                },
+            )
+        for (sourceIdx in nonEmptySourceOrder) {
+            if (selected.size >= limit) break
+            val pick = scoredBySource[sourceIdx].firstOrNull { it.normLabel !in selected }
+            if (pick != null) {
+                val canonical = bestByNormLabel[pick.normLabel] ?: pick
+                selected[canonical.normLabel] = canonical
+            }
+        }
+
+        // Pass 2: fill remaining slots up to `limit` across all 4 sources
+        if (selected.size < limit) {
+            val globalRanked = bestByNormLabel.values.sortedWith(comparator)
+            for (candidate in globalRanked) {
+                if (selected.size >= limit) break
+                selected.putIfAbsent(candidate.normLabel, candidate)
+            }
+        }
+
+        return selected.values
+            .sortedWith(comparator)
+            .map { it.suggestion }
     }
 
     fun addRecentSearch(query: String) {
@@ -1492,7 +1278,7 @@ internal class SearchCoordinator(
             val colorQuery = filterState.selectedColor?.query?.trim().orEmpty()
             val colorMaskTarget = if (colorQuery.isNotEmpty()) ColorBucketMask.maskForColorQuery(colorQuery) else 0
             val seriesClean = sanitizeWallpaperDisplayTitle(filterState.selectedSeries?.trim().orEmpty())
-            val seriesKey = seriesClean.lowercase().replace(Regex("[^a-z0-9]+"), "")
+            val seriesKey = seriesClean.lowercase().replace(NON_ALNUM_REGEX, "")
             val tagClean = sanitizeWallpaperDisplayTitle(filterState.selectedTag?.trim()?.removePrefix("#")?.trim().orEmpty())
             val tagLower = tagClean.lowercase()
             val tagColorMask = if (tagLower.isNotEmpty()) ColorBucketMask.maskForColorQuery(tagLower) else 0
@@ -1536,7 +1322,7 @@ internal class SearchCoordinator(
             fun matchesCategory(wp: AppWallpaper): Boolean {
                 val cat = categoryClean ?: return true
                 val catLower = cat.lowercase()
-                val catKey = catLower.replace(Regex("[^a-z0-9]+"), "")
+                val catKey = catLower.replace(NON_ALNUM_REGEX, "")
                 if (wp.category.equals(cat, ignoreCase = true)) return true
                 if (wp.category.lowercase().contains(catLower)) return true
                 if (wp.tags.any { it.equals(cat, ignoreCase = true) || it.lowercase().contains(catLower) }) return true
@@ -1549,7 +1335,7 @@ internal class SearchCoordinator(
                 if (checkCategory && !matchesCategory(wp)) return false
                 if (seriesClean.isNotEmpty()) {
                     val wpSeriesKey = wp.normalizedSeries.ifEmpty {
-                        wp.animeSeries.lowercase().replace(Regex("[^a-z0-9]+"), "")
+                        wp.animeSeries.lowercase().replace(NON_ALNUM_REGEX, "")
                     }
                     val seriesHit = (seriesKey.isNotEmpty() && (wpSeriesKey == seriesKey || wpSeriesKey.contains(seriesKey))) ||
                             wp.animeSeries.contains(seriesClean, ignoreCase = true) ||
@@ -1597,13 +1383,10 @@ internal class SearchCoordinator(
                     selectedCategory = categoryClean,
                     selectedTags = if (tagClean.isNotEmpty()) setOf(tagClean) else emptySet(),
                 )
-                val page1 = liveWallpaperRepository.getCachedCatalogSnapshot(liveFilter, page = 1, pageSize = 50)
-                val page2 = if (page1?.hasMore == true) {
-                    liveWallpaperRepository.getCachedCatalogSnapshot(liveFilter, page = 2, pageSize = 50)
-                } else {
-                    null
-                }
-                return (page1?.items.orEmpty() + page2?.items.orEmpty())
+                return liveWallpaperRepository
+                    .getCachedCatalogSnapshot(liveFilter, page = 1, pageSize = 100)
+                    ?.items
+                    .orEmpty()
                     .filter { wp ->
                         isAllowedSearchResult(wp) && if (textQuery.isNotEmpty() && seriesClean.isNotEmpty()) {
                             matchesSecondaryFacets(wp, checkCategory = false)
@@ -1616,7 +1399,7 @@ internal class SearchCoordinator(
             suspend fun querySpatial(): List<AppWallpaper> {
                 if (!spatialWallpaperRepository.hasItemsInMemory) {
                     withContext(Dispatchers.IO) {
-                        runCatching { spatialWallpaperRepository.loadSpatialWallpapers(forceRefresh = false) }
+                        runCatching { spatialWallpaperRepository.hydrateFromDiskIfNeeded() }
                     }
                 }
                 return spatialWallpaperRepository
@@ -1628,7 +1411,7 @@ internal class SearchCoordinator(
             suspend fun queryAiArt(): List<AppWallpaper> {
                 if (!aiWallpaperRepository.hasItemsInMemory) {
                     withContext(Dispatchers.IO) {
-                        runCatching { aiWallpaperRepository.getAiWallpapers(forceRefresh = false) }
+                        runCatching { aiWallpaperRepository.hydrateFromDiskIfNeeded() }
                     }
                 }
                 return aiWallpaperRepository
@@ -1805,6 +1588,7 @@ internal class SearchCoordinator(
 
     companion object {
         private const val LIVE_COVER_PROBABILITY = 0.45f
+        private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
 
         internal fun pickNextRandomCover(
             staticCandidates: List<CategoryCoverCandidate>,

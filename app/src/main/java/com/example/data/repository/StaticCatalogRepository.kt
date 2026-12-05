@@ -18,6 +18,7 @@ import com.example.domain.model.IndexedTitleItem
 import com.example.domain.model.LiveSearchSuggestion
 import com.example.domain.model.PopularSeriesItem
 import com.example.domain.model.PopularTagItem
+import com.example.domain.model.PrebuiltSuggestionEntry
 import com.example.domain.model.ResolutionTier
 import com.example.domain.model.SearchSuggestionType
 import com.example.domain.model.SeriesCollectionItem
@@ -30,6 +31,7 @@ import com.example.domain.model.currentLocalEpochDay
 import com.example.domain.model.filterIndexedTitlesInMemory
 import com.example.domain.model.findExactAnimeSynonymAliases
 import com.example.domain.model.findLooseAnimeSynonymAliases
+import com.example.domain.model.queryFastPrebuiltSuggestions
 import com.example.domain.model.queryFastTitleSuggestions
 import com.example.domain.model.sanitizeWallpaperDisplayTitle
 import com.example.domain.model.toSearchKey
@@ -263,6 +265,9 @@ class StaticCatalogRepository(
 
     @Volatile
     private var cachedTitleIndex: List<TitleIndexEntry> = emptyList()
+
+    @Volatile
+    private var cachedFullSuggestionIndex: List<PrebuiltSuggestionEntry> = emptyList()
 
     @Volatile
     private var cachedIndexedTitleItems: List<IndexedTitleItem<AppWallpaper>> = emptyList()
@@ -759,18 +764,73 @@ class StaticCatalogRepository(
     }
 
     /**
-     * Scans the in-memory `static_wallpapers_v1.json` catalog directly (no hardcoded list)
-     * in strict priority order: Series -> Tags -> Title.
+     * Instant (<5ms) O(N) autocomplete over the pre-built [cachedFullSuggestionIndex] in RAM
+     * (Series -> Tags -> non-duplicate Clean Titles) with ZERO per-item Regex/Normalizer.
      */
     fun getSearchSuggestions(
         rawInput: String,
         limit: Int = 8,
     ): List<LiveSearchSuggestion> {
-        return computeSuggestionsFromPool(
-            pool = memoryItems,
-            rawInput = rawInput,
+        val cleaned = sanitizeWallpaperDisplayTitle(rawInput.trim().removePrefix("#").trim())
+        if (cleaned.isEmpty() || limit <= 0) return emptyList()
+        val exactSynonymAliases = findExactAnimeSynonymAliases(cleaned.toSearchKey())
+        return queryFastPrebuiltSuggestions(
+            index = cachedFullSuggestionIndex,
+            rawInput = cleaned,
             limit = limit,
+            synonymAliases = exactSynonymAliases,
         )
+    }
+
+    /**
+     * Fast short-circuiting check used ONLY when Artworks has an active resolution tier or
+     * category filter, avoiding expensive full-catalog scoring & sorting during autocomplete.
+     */
+    fun hasAnyMatchForScopedSuggestion(
+        suggestion: LiveSearchSuggestion,
+        categoryFilter: String?,
+        filter: WallpaperFilter,
+    ): Boolean {
+        val cleanQuery = sanitizeWallpaperDisplayTitle(suggestion.query).removePrefix("#").trim()
+        if (cleanQuery.isEmpty()) return false
+        val items = memoryItems
+        if (items.isEmpty()) return false
+        val qLower = cleanQuery.lowercase()
+        val qKey = cleanQuery.toSearchKey()
+        val catFilter = if (suggestion.type == SearchSuggestionType.TITLE) {
+            categoryFilter?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        val exactCatOnly = suggestion.type == SearchSuggestionType.CATEGORY
+        val reqRes = filter.resolution
+
+        for (wp in items) {
+            if (reqRes != ResolutionTier.ALL) {
+                val maxEdge = maxOf(wp.width, wp.height)
+                val minEdge = minOf(wp.width, wp.height)
+                val resOk = when (reqRes) {
+                    ResolutionTier.ALL -> true
+                    ResolutionTier.UHD_4K -> maxEdge >= 3840 || (maxEdge >= 3200 && minEdge >= 1800)
+                    ResolutionTier.QHD_2K -> maxEdge >= 2400 || minEdge >= 1400
+                    ResolutionTier.FHD_1080P -> maxEdge >= 1800 || minEdge >= 1000
+                }
+                if (!resOk) continue
+            }
+            if (catFilter != null && !wp.category.equals(catFilter, ignoreCase = true)) continue
+            if (exactCatOnly) {
+                if (wp.category.equals(cleanQuery, ignoreCase = true)) return true
+                continue
+            }
+            if (qKey.isNotEmpty() && wp.normalizedSeries == qKey) return true
+            if (wp.precomputedSearchKey.contains(qLower) || (qKey.isNotEmpty() && wp.precomputedSearchKey.contains(qKey))) {
+                return true
+            }
+            if (wp.title.contains(qLower, ignoreCase = true)) return true
+            if (wp.animeSeries.contains(qLower, ignoreCase = true)) return true
+            if (wp.tags.any { it.trim().removePrefix("#").contains(qLower, ignoreCase = true) }) return true
+        }
+        return false
     }
 
     /**
@@ -781,11 +841,17 @@ class StaticCatalogRepository(
         rawInput: String,
         limit: Int = 8,
     ): List<LiveSearchSuggestion> {
+        val cleaned = sanitizeWallpaperDisplayTitle(rawInput.trim().removePrefix("#").trim())
+        if (cleaned.isEmpty() || limit <= 0) return emptyList()
         val pool = aiArtItems.ifEmpty { memoryItems.filter { isAiArtWallpaper(it) } }
-        return computeSuggestionsFromPool(
-            pool = pool,
-            rawInput = rawInput,
+        if (pool.isEmpty()) return emptyList()
+        val index = buildFullSuggestionIndex(pool)
+        val exactSynonymAliases = findExactAnimeSynonymAliases(cleaned.toSearchKey())
+        return queryFastPrebuiltSuggestions(
+            index = index,
+            rawInput = cleaned,
             limit = limit,
+            synonymAliases = exactSynonymAliases,
         )
     }
 
@@ -858,26 +924,16 @@ class StaticCatalogRepository(
             .map { it.first }
     }
 
-    private fun computeSuggestionsFromPool(
-        pool: List<AppWallpaper>,
-        rawInput: String,
-        limit: Int,
-    ): List<LiveSearchSuggestion> {
-        val cleaned = sanitizeWallpaperDisplayTitle(rawInput.trim().removePrefix("#").trim())
-        if (cleaned.isEmpty() || limit <= 0 || pool.isEmpty()) return emptyList()
+    /**
+     * Builds the deduplicated RAM [PrebuiltSuggestionEntry] table ONCE whenever `memoryItems` updates
+     * (Series, valid Tags, and non-duplicate Clean Titles — all backed by `count >= 1` real items).
+     */
+    private fun buildFullSuggestionIndex(pool: List<AppWallpaper>): List<PrebuiltSuggestionEntry> {
+        if (pool.isEmpty()) return emptyList()
 
-        val queryLower = cleaned.lowercase()
-        val queryKey = cleaned.toSearchKey()
-        val exactSynonymAliases = findExactAnimeSynonymAliases(queryKey)
-
-        // 1. Series counts & display names
         val seriesCounts = LinkedHashMap<String, Pair<String, Int>>()
-        // 2. Tag counts & display names
         val tagCounts = LinkedHashMap<String, Pair<String, Int>>()
-        // 3. Distinct clean titles that differ from their series
-        val seenTitles = HashSet<String>()
-        val titleStartsWith = ArrayList<LiveSearchSuggestion>()
-        val titleContains = ArrayList<LiveSearchSuggestion>()
+        val titleCounts = LinkedHashMap<String, Triple<String, String, Int>>()
 
         for (wp in pool) {
             val seriesDisplay = sanitizeWallpaperDisplayTitle(wp.animeSeries).ifEmpty { wp.animeSeries.trim() }
@@ -905,125 +961,73 @@ class StaticCatalogRepository(
             }
 
             val cleanTitle = sanitizeWallpaperDisplayTitle(wp.title)
-            val titleKey = cleanTitle.toSearchKey()
-            // Do not emit a redundant TITLE suggestion when the cleaned title equals the series name
-            val duplicatesSeries = cleanTitle.equals(seriesDisplay, ignoreCase = true) ||
-                    (seriesKey.isNotEmpty() && titleKey == seriesKey)
-            if (cleanTitle.isNotEmpty() && !duplicatesSeries) {
+            if (cleanTitle.isNotEmpty()) {
                 val titleLower = cleanTitle.lowercase()
-                if (titleLower !in seenTitles) {
-                    val isStartsWith = titleLower.startsWith(queryLower) ||
-                            (queryKey.isNotEmpty() && startsWithAlnumNormalized(titleLower, queryKey))
-                    val isContains = !isStartsWith && (
-                            titleLower.contains(queryLower) ||
-                                    (queryKey.isNotEmpty() && containsAlnumNormalized(titleLower, queryKey))
-                            )
-                    if (isStartsWith || isContains) {
-                        seenTitles.add(titleLower)
-                        val suggestion = LiveSearchSuggestion(
-                            label = cleanTitle,
-                            query = cleanTitle,
-                            type = SearchSuggestionType.TITLE,
-                            count = 1,
-                        )
-                        if (isStartsWith) {
-                            titleStartsWith.add(suggestion)
-                        } else {
-                            titleContains.add(suggestion)
-                        }
+                val titleKey = cleanTitle.toSearchKey()
+                val duplicatesOwnSeries = cleanTitle.equals(seriesDisplay, ignoreCase = true) ||
+                        (seriesKey.isNotEmpty() && titleKey == seriesKey)
+                if (!duplicatesOwnSeries) {
+                    val existing = titleCounts[titleLower]
+                    titleCounts[titleLower] = if (existing == null) {
+                        Triple(cleanTitle, titleKey, 1)
+                    } else {
+                        Triple(existing.first, existing.second, existing.third + 1)
                     }
                 }
             }
         }
 
-        val merged = LinkedHashMap<String, LiveSearchSuggestion>(limit)
-        fun addIfRoom(suggestion: LiveSearchSuggestion): Boolean {
-            if (merged.size >= limit) return false
-            val dedupKey = "suggestion.type.name:{suggestion.query.lowercase()}"
-            merged.putIfAbsent(dedupKey, suggestion)
-            return merged.size < limit
-        }
+        val entries = ArrayList<PrebuiltSuggestionEntry>(seriesCounts.size + tagCounts.size + titleCounts.size)
+        val seriesLowerNames = HashSet<String>(seriesCounts.size * 2)
 
-        // Priority 1: Series (startsWith -> contains -> synonym alias, then descending count)
-        val matchedSeries = seriesCounts.entries.mapNotNull { (normKey, pair) ->
+        for ((normKey, pair) in seriesCounts) {
             val (displayName, count) = pair
-            val displayLower = displayName.lowercase()
-            val isStartsWith = displayLower.startsWith(queryLower) ||
-                    (queryKey.isNotEmpty() && normKey.startsWith(queryKey))
-            val isContains = !isStartsWith && (
-                    displayLower.contains(queryLower) ||
-                            (queryKey.isNotEmpty() && normKey.contains(queryKey))
-                    )
-            val isSynonym = !isStartsWith && !isContains && exactSynonymAliases.isNotEmpty() &&
-                    exactSynonymAliases.any { alias -> normKey == alias || normKey.contains(alias) }
-            if (!isStartsWith && !isContains && !isSynonym) return@mapNotNull null
-            val matchTier = when {
-                isStartsWith -> 2
-                isContains -> 1
-                else -> 0
-            }
-            Triple(
-                LiveSearchSuggestion(
+            val lower = displayName.lowercase()
+            seriesLowerNames.add(lower)
+            entries.add(
+                PrebuiltSuggestionEntry(
                     label = displayName,
                     query = displayName,
+                    lowerLabel = lower,
+                    searchKey = normKey,
                     type = SearchSuggestionType.SERIES,
                     count = count,
                 ),
-                matchTier,
-                count,
             )
-        }.sortedWith(
-            compareByDescending<Triple<LiveSearchSuggestion, Int, Int>> { it.second }
-                .thenByDescending { it.third }
-                .thenBy { it.first.label.lowercase() },
-        )
-        for ((suggestion, _, _) in matchedSeries) {
-            if (!addIfRoom(suggestion)) return merged.values.toList()
         }
 
-        // Priority 2: Tags (startsWith -> contains, then descending count)
-        val matchedTags = tagCounts.entries.mapNotNull { (tagLower, pair) ->
+        for ((tagLower, pair) in tagCounts) {
             val (displayTag, count) = pair
-            val isStartsWith = tagLower.startsWith(queryLower) ||
-                    (queryKey.isNotEmpty() && startsWithAlnumNormalized(tagLower, queryKey))
-            val isContains = !isStartsWith && (
-                    tagLower.contains(queryLower) ||
-                            (queryKey.isNotEmpty() && containsAlnumNormalized(tagLower, queryKey))
-                    )
-            if (!isStartsWith && !isContains) return@mapNotNull null
-            Triple(
-                LiveSearchSuggestion(
+            entries.add(
+                PrebuiltSuggestionEntry(
                     label = "#$displayTag",
                     query = displayTag,
+                    lowerLabel = tagLower,
+                    searchKey = displayTag.toSearchKey(),
                     type = SearchSuggestionType.TAG,
                     count = count,
                 ),
-                isStartsWith,
-                count,
             )
-        }.sortedWith(
-            compareByDescending<Triple<LiveSearchSuggestion, Boolean, Int>> { it.second }
-                .thenByDescending { it.third }
-                .thenBy { it.first.query.lowercase() },
-        )
-        for ((suggestion, _, _) in matchedTags) {
-            if (!addIfRoom(suggestion)) return merged.values.toList()
         }
 
-        // Priority 3: Title (startsWith -> contains), skipping any title matching a known series
-        val seriesLowerNames = seriesCounts.values.mapTo(HashSet(seriesCounts.size)) { it.first.lowercase() }
-        for (suggestion in titleStartsWith) {
-            val titleKey = suggestion.query.toSearchKey()
-            if (suggestion.query.lowercase() in seriesLowerNames || titleKey in seriesCounts) continue
-            if (!addIfRoom(suggestion)) return merged.values.toList()
-        }
-        for (suggestion in titleContains) {
-            val titleKey = suggestion.query.toSearchKey()
-            if (suggestion.query.lowercase() in seriesLowerNames || titleKey in seriesCounts) continue
-            if (!addIfRoom(suggestion)) return merged.values.toList()
+        for ((titleLower, triple) in titleCounts) {
+            val (cleanTitle, titleKey, count) = triple
+            if (titleLower in seriesLowerNames || (titleKey.isNotEmpty() && titleKey in seriesCounts)) {
+                continue
+            }
+            entries.add(
+                PrebuiltSuggestionEntry(
+                    label = cleanTitle,
+                    query = cleanTitle,
+                    lowerLabel = titleLower,
+                    searchKey = titleKey,
+                    type = SearchSuggestionType.TITLE,
+                    count = count,
+                ),
+            )
         }
 
-        return merged.values.toList()
+        return entries
     }
 
     /**
@@ -1457,9 +1461,11 @@ class StaticCatalogRepository(
         val seed = seedOverride ?: currentLocalEpochDay()
         val interleaved = interleaveBySeriesRoundRobin(parsed, seed)
         val (titleIndex, indexedTitleItems) = buildTitleIndexSnapshot(parsed) { it.title }
+        val fullSuggestionIndex = buildFullSuggestionIndex(parsed)
         // Publish HomeScreen Page 1 immediately before computing facets or HSV colorMasks.
         memoryItems = parsed
         cachedTitleIndex = titleIndex
+        cachedFullSuggestionIndex = fullSuggestionIndex
         cachedIndexedTitleItems = indexedTitleItems
         dailyInterleavedItems = interleaved
         lastPopularSeriesDtos = responsePopularSeries
