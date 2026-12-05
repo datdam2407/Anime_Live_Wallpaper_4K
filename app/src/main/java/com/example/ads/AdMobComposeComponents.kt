@@ -271,6 +271,17 @@ tailrec fun Context.findActivity(): Activity? = when (this) {
 
 private val NOOP_AD_LISTENER = object : AdListener() {}
 
+@Composable
+fun rememberRemoteAdConfig(): RemoteAdConfig {
+    val isPreview = LocalInspectionMode.current
+    if (isPreview) return RemoteAdConfig.DEFAULT
+    val context = LocalContext.current
+    val configManager = remember(context) {
+        (context.applicationContext as? KuroWallApplication)?.container?.remoteAdConfigManager
+    }
+    return configManager?.config?.collectAsStateWithLifecycle()?.value ?: RemoteAdConfig.DEFAULT
+}
+
 /**
  * Anchored Adaptive Banner Ad that scales dynamically to available screen width.
  * Placed inside dedicated layout space (e.g. Scaffold bottomBar) with divider + safe margin
@@ -290,10 +301,12 @@ fun AdaptiveBannerAd(
     val consentManager = remember(context) {
         (context.applicationContext as? KuroWallApplication)?.container?.consentManager
     }
+    val remoteAdConfig = rememberRemoteAdConfig()
     val canRequestAds = if (isPreview) {
         true
     } else {
-        consentManager?.canRequestAds?.collectAsStateWithLifecycle()?.value ?: false
+        (consentManager?.canRequestAds?.collectAsStateWithLifecycle()?.value ?: false) &&
+                remoteAdConfig.isBannerActive
     }
 
     var isAdFailed by remember(adUnitId) { mutableStateOf(false) }
@@ -316,13 +329,15 @@ fun AdaptiveBannerAd(
         }
     }
 
-    // Do NOT mount AdView or call loadAd() when banner is hidden or consent forbids ad requests.
-    if (!isVisible || (!isPreview && !canRequestAds)) return
+    // Do NOT mount AdView or call loadAd() when consent or Remote Config forbids banner ads.
+    // Keep the single AdView mounted across isVisible transitions (Home <-> Detail) and toggle
+    // View.GONE/VISIBLE + pause/resume instead of destroying and recreating AdView.
+    if (!isPreview && !canRequestAds) return
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .wrapContentHeight()
+            .then(if (isVisible) Modifier.wrapContentHeight() else Modifier.height(0.dp))
             .background(ObsidianVoid)
             .testTag("adaptive_banner_container"),
         contentAlignment = Alignment.Center,
@@ -335,6 +350,7 @@ fun AdaptiveBannerAd(
             val px = runCatching { adSize.getHeightInPixels(context) }.getOrDefault(0)
             if (px > 0) with(density) { px.toDp() } else adSize.height.coerceAtLeast(50).dp
         }
+        val effectiveBannerHeightDp = if (isVisible) bannerHeightDp else 0.dp
 
         Column(modifier = Modifier.fillMaxWidth()) {
             if (isVisible && topSafeMargin > 0.dp) {
@@ -363,21 +379,24 @@ fun AdaptiveBannerAd(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(bannerHeightDp)
+                    .height(effectiveBannerHeightDp)
                     .background(Color(0xFF100E18)),
                 contentAlignment = Alignment.Center,
             ) {
                 if (isPreview) {
-                    Text(
-                        text = "Ad • Adaptive Banner (${adSize.width}x${adSize.height})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = InkMuted,
-                    )
+                    if (isVisible) {
+                        Text(
+                            text = "Ad • Adaptive Banner (adSize.widthx{adSize.height})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkMuted,
+                        )
+                    }
                 } else {
                     val adView = remember(adUnitId, adWidthDp, reloadNonce) {
                         AdView(context).apply {
                             this.adUnitId = adUnitId
                             setAdSize(adSize)
+                            visibility = if (latestIsVisible) View.VISIBLE else View.GONE
                             adListener = object : AdListener() {
                                 override fun onAdLoaded() {
                                     isAdLoaded = true
@@ -392,20 +411,21 @@ fun AdaptiveBannerAd(
                             }
                         }
                     }
+                    var hasRequestedLoad by remember(adView) { mutableStateOf(false) }
 
                     LaunchedEffect(adView, isVisible) {
                         if (isVisible) {
-                            adView.loadAd(AdRequest.Builder().build())
-                        }
-                    }
-
-                    LaunchedEffect(adView, isVisible) {
-                        runCatching {
-                            if (!isVisible) {
-                                adView.pause()
-                            } else if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                                adView.resume()
+                            adView.visibility = View.VISIBLE
+                            if (!hasRequestedLoad) {
+                                hasRequestedLoad = true
+                                adView.loadAd(AdRequest.Builder().build())
                             }
+                            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                runCatching { adView.resume() }
+                            }
+                        } else {
+                            adView.visibility = View.GONE
+                            runCatching { adView.pause() }
                         }
                     }
 
@@ -429,7 +449,7 @@ fun AdaptiveBannerAd(
                         }
                     }
 
-                    if (!isAdLoaded || isAdFailed) {
+                    if (isVisible && (!isAdLoaded || isAdFailed)) {
                         Text(
                             text = stringResource(id = R.string.ad_sponsored_label),
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
@@ -443,7 +463,7 @@ fun AdaptiveBannerAd(
                                 factory = { adView },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(bannerHeightDp),
+                                    .height(effectiveBannerHeightDp),
                             )
                         }
                     }
@@ -471,10 +491,12 @@ fun InlineAdaptiveBannerAd(
     val consentManager = remember(context) {
         (context.applicationContext as? KuroWallApplication)?.container?.consentManager
     }
+    val remoteAdConfig = rememberRemoteAdConfig()
     val canRequestAds = if (isPreview) {
         true
     } else {
-        consentManager?.canRequestAds?.collectAsStateWithLifecycle()?.value ?: false
+        (consentManager?.canRequestAds?.collectAsStateWithLifecycle()?.value ?: false) &&
+                remoteAdConfig.isBannerActive
     }
 
     var isAdFailed by remember(adUnitId) { mutableStateOf(false) }
@@ -548,7 +570,7 @@ fun InlineAdaptiveBannerAd(
                 ) {
                     if (isPreview) {
                         Text(
-                            text = "Ad • Inline Adaptive Banner (${adWidthDp}x$safeMaxHeightDp)",
+                            text = "Ad • Inline Adaptive Banner (adWidthDpxsafeMaxHeightDp)",
                             style = MaterialTheme.typography.labelSmall,
                             color = InkMuted,
                         )
@@ -859,10 +881,12 @@ fun NativeAdCard(
     val consentManager = remember(context) {
         (context.applicationContext as? KuroWallApplication)?.container?.consentManager
     }
+    val remoteAdConfig = rememberRemoteAdConfig()
     val canRequestAds = if (isPreview) {
         true
     } else {
-        consentManager?.canRequestAds?.collectAsStateWithLifecycle()?.value ?: false
+        (consentManager?.canRequestAds?.collectAsStateWithLifecycle()?.value ?: false) &&
+                remoteAdConfig.isNativeActive
     }
     val adState = rememberManagedNativeAd(
         adUnitId = adUnitId,
@@ -872,8 +896,8 @@ fun NativeAdCard(
         requestEnabled = requestEnabled,
     )
 
-    // Only hide entirely when UMP consent forbids ads; NEVER collapse on load failure so neighboring
-    // cards/buttons never jump under the user's finger (Accidental Click prevention).
+    // Hide entirely when UMP consent or Remote Config disables native ads; NEVER collapse on load
+    // failure so neighboring cards/buttons never jump under the user's finger (Accidental Click prevention).
     if (!isPreview && !canRequestAds) {
         return
     }
@@ -997,7 +1021,7 @@ fun NativeAdCard(
                             Lifecycle.Event.ON_PAUSE -> {
                                 if (BuildConfig.DEBUG) {
                                     runCatching {
-                                        Log.d("KuroLifecycle", "NativeAdCard ON_PAUSE slot=$slotKey style=$style")
+                                        Log.d("KuroLifecycle", "NativeAdCard ON_PAUSE slot=slotKeystyle=style")
                                     }
                                 }
                                 runCatching {
@@ -1017,7 +1041,7 @@ fun NativeAdCard(
                                     runCatching {
                                         Log.d(
                                             "KuroLifecycle",
-                                            "NativeAdCard ON_RESUME slot=$slotKey style=$style hasVideo=${ad.mediaContent?.hasVideoContent()} wasStopped=$wasStopped",
+                                            "NativeAdCard ON_RESUME slot=slotKeystyle=style hasVideo=ad.mediaContent?.hasVideoContent()wasStopped=wasStopped",
                                         )
                                     }
                                 }

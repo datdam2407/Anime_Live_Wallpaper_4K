@@ -3,6 +3,9 @@ package com.example
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.os.StrictMode
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.example.di.AppContainer
@@ -25,6 +28,19 @@ class KuroWallApplication : Application(), ImageLoaderFactory {
             )
         }
         container = AppContainer(this)
+        // Track process-wide foreground/background transitions via ProcessLifecycleOwner so
+        // Activity configuration changes (screen rotation) never reset or falsify session caps.
+        ProcessLifecycleOwner.get().lifecycle.addObserver(
+            object : DefaultLifecycleObserver {
+                override fun onStart(owner: LifecycleOwner) {
+                    container.interstitialAdManager.onAppForegrounded()
+                }
+
+                override fun onStop(owner: LifecycleOwner) {
+                    container.interstitialAdManager.onAppBackgrounded()
+                }
+            },
+        )
         // Startup catalog prefetch is triggered from MainActivity.onCreate() so OS/Launcher
         // binding of WallpaperService in the background never wakes the network stack or Coil.
         // MobileAds.initialize() and ad preloading remain deferred until UMP GDPR/CCPA completes.

@@ -1,6 +1,7 @@
 package com.example.ads
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.SystemClock
 
 /**
@@ -10,12 +11,18 @@ import android.os.SystemClock
  * Persists wall-clock timestamps via asynchronous `apply()` so process death does not
  * reset the cooldown window, while maintaining a monotonic elapsed-realtime timestamp
  * for clock-skew immunity within the active process.
+ *
+ * Fail-closed clock-rollback protection: if wall clock moves backwards relative to a persisted
+ * timestamp (`nowEpochMs < epochAnchor`), the gate re-anchors monotonically using `elapsedRealtime`
+ * and enforces the full [minGapMillis] instead of bypassing cooldown.
  */
 class FullScreenAdGate(
     appContext: Context? = null,
     private val minGapMillis: Long = AdMobConstants.FULL_SCREEN_AD_MIN_GAP_MS,
     private val elapsedClockMillis: () -> Long = { SystemClock.elapsedRealtime() },
     private val wallClockMillis: () -> Long = { System.currentTimeMillis() },
+    private val sharedPrefsProvider: (() -> SharedPreferences?)? = null,
+    private val minGapMillisProvider: () -> Long = { minGapMillis },
 ) {
     companion object {
         private const val PREFS_NAME = "kuro_fullscreen_ad_gate"
@@ -23,16 +30,18 @@ class FullScreenAdGate(
     }
 
     private val applicationContext: Context? = appContext?.applicationContext
+    private val stateLock = Any()
 
     private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        applicationContext?.getSharedPreferences(
-            PREFS_NAME,
-            Context.MODE_PRIVATE,
-        )
+        sharedPrefsProvider?.invoke()
+            ?: applicationContext?.getSharedPreferences(
+                PREFS_NAME,
+                Context.MODE_PRIVATE,
+            )
     }
 
     @Volatile
-    private var prefsLoaded: Boolean = appContext == null
+    private var prefsLoaded: Boolean = appContext == null && sharedPrefsProvider == null
 
     @Volatile
     private var lastShownElapsedMs: Long? = null
@@ -50,7 +59,7 @@ class FullScreenAdGate(
 
     private fun ensurePrefsLoaded() {
         if (prefsLoaded) return
-        synchronized(this) {
+        synchronized(stateLock) {
             if (prefsLoaded) return
             val persisted = prefs?.getLong(KEY_LAST_FULLSCREEN_EPOCH_MS, 0L) ?: 0L
             if (lastShownEpochMs == 0L && persisted > 0L) {
@@ -64,9 +73,11 @@ class FullScreenAdGate(
         nowElapsedMs: Long = elapsedClockMillis(),
         nowEpochMs: Long = wallClockMillis(),
     ) {
-        lastShownElapsedMs = nowElapsedMs
-        lastShownEpochMs = nowEpochMs
-        prefsLoaded = true
+        synchronized(stateLock) {
+            lastShownElapsedMs = nowElapsedMs
+            lastShownEpochMs = nowEpochMs
+            prefsLoaded = true
+        }
         prefs?.edit()?.putLong(KEY_LAST_FULLSCREEN_EPOCH_MS, nowEpochMs)?.apply()
     }
 
@@ -74,33 +85,52 @@ class FullScreenAdGate(
         nowElapsedMs: Long = elapsedClockMillis(),
         nowEpochMs: Long = wallClockMillis(),
     ): Boolean {
-        val elapsedAnchor = lastShownElapsedMs
-        if (elapsedAnchor != null) {
-            return (nowElapsedMs - elapsedAnchor) >= minGapMillis
-        }
-        ensurePrefsLoaded()
-        val epochAnchor = lastShownEpochMs
-        if (epochAnchor > 0L && nowEpochMs >= epochAnchor) {
-            return (nowEpochMs - epochAnchor) >= minGapMillis
-        }
-        return true
+        return remainingGapMillis(nowElapsedMs = nowElapsedMs, nowEpochMs = nowEpochMs) == 0L
     }
 
     fun remainingGapSeconds(
         nowElapsedMs: Long = elapsedClockMillis(),
         nowEpochMs: Long = wallClockMillis(),
     ): Long {
-        val elapsedAnchor = lastShownElapsedMs
-        if (elapsedAnchor != null) {
-            val remainingMs = (minGapMillis - (nowElapsedMs - elapsedAnchor)).coerceAtLeast(0L)
-            return (remainingMs + 999L) / 1000L
-        }
+        val remainingMs = remainingGapMillis(nowElapsedMs = nowElapsedMs, nowEpochMs = nowEpochMs)
+        return if (remainingMs > 0L) (remainingMs + 999L) / 1000L else 0L
+    }
+
+    private fun remainingGapMillis(
+        nowElapsedMs: Long,
+        nowEpochMs: Long,
+    ): Long {
+        val activeMinGapMs = minGapMillisProvider().coerceAtLeast(0L)
+        if (activeMinGapMs <= 0L) return 0L
         ensurePrefsLoaded()
-        val epochAnchor = lastShownEpochMs
-        if (epochAnchor > 0L && nowEpochMs >= epochAnchor) {
-            val remainingMs = (minGapMillis - (nowEpochMs - epochAnchor)).coerceAtLeast(0L)
-            return (remainingMs + 999L) / 1000L
+        var persistAdjustedEpoch: Long? = null
+        val remaining = synchronized(stateLock) {
+            val elapsedAnchor = lastShownElapsedMs
+            if (elapsedAnchor != null) {
+                if (nowElapsedMs < elapsedAnchor) {
+                    // Monotonic anomaly (fail-closed): re-anchor to nowElapsedMs
+                    lastShownElapsedMs = nowElapsedMs
+                    return@synchronized activeMinGapMs
+                }
+                return@synchronized (activeMinGapMs - (nowElapsedMs - elapsedAnchor)).coerceAtLeast(0L)
+            }
+
+            val epochAnchor = lastShownEpochMs
+            if (epochAnchor > 0L) {
+                if (nowEpochMs < epochAnchor) {
+                    // System/NTP clock moved backwards (fail-closed): re-anchor monotonically
+                    lastShownElapsedMs = nowElapsedMs
+                    lastShownEpochMs = nowEpochMs
+                    persistAdjustedEpoch = nowEpochMs
+                    return@synchronized activeMinGapMs
+                }
+                return@synchronized (activeMinGapMs - (nowEpochMs - epochAnchor)).coerceAtLeast(0L)
+            }
+            0L
         }
-        return 0L
+        persistAdjustedEpoch?.let { adjusted ->
+            prefs?.edit()?.putLong(KEY_LAST_FULLSCREEN_EPOCH_MS, adjusted)?.apply()
+        }
+        return remaining
     }
 }

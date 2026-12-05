@@ -1,5 +1,6 @@
 package com.example
 
+import android.app.Activity
 import com.example.ads.AdMobConstants
 import com.example.ads.CategoryGridEntry
 import com.example.ads.DetailPagerEntry
@@ -13,14 +14,48 @@ import com.example.ads.calculateProgressiveAdPositions
 import com.example.ads.mapWallpaperIndexToPagerPosition
 import com.example.domain.model.AnimeCatalog
 import com.example.domain.model.AppWallpaper
+import com.google.android.gms.ads.AdError
+import com.google.android.gms.ads.FullScreenContentCallback
+import com.google.android.gms.ads.OnPaidEventListener
+import com.google.android.gms.ads.ResponseInfo
+import com.google.android.gms.ads.interstitial.InterstitialAd
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class AdMobPolicyTest {
+
+    private class FakeInterstitialAd : InterstitialAd() {
+        private var callback: FullScreenContentCallback? = null
+        private var paidListener: OnPaidEventListener? = null
+        private var placementIdValue: Long = 0L
+
+        override fun getAdUnitId(): String = AdMobConstants.TEST_INTERSTITIAL_UNIT_ID
+        override fun getFullScreenContentCallback(): FullScreenContentCallback? = callback
+        override fun getOnPaidEventListener(): OnPaidEventListener? = paidListener
+        override fun getPlacementId(): Long = placementIdValue
+        override fun getResponseInfo(): ResponseInfo = throw UnsupportedOperationException("Not needed")
+        override fun setFullScreenContentCallback(cb: FullScreenContentCallback?) {
+            callback = cb
+        }
+        override fun setImmersiveMode(immersiveMode: Boolean) = Unit
+        override fun setOnPaidEventListener(listener: OnPaidEventListener?) {
+            paidListener = listener
+        }
+        override fun setPlacementId(placementId: Long) {
+            placementIdValue = placementId
+        }
+        override fun show(activity: Activity) = Unit
+    }
 
     private fun sampleWallpapers(count: Int): List<AppWallpaper> = List(count) { idx ->
         AppWallpaper(
@@ -34,120 +69,106 @@ class AdMobPolicyTest {
     }
 
     @Test
-    fun `interstitial cooldown strictly enforces 120s post-apply and 150s browse cooldowns`() {
+    fun `interstitial cooldown strictly enforces 90s minimum cooldown and hard floor never below 60s`() {
         var fakeClockMs = 1_000_000L
         var fakeEpochMs = 1_760_000_000_000L
         val manager = InterstitialAdManager(
             appContext = null,
-            cooldownMillis = AdMobConstants.INTERSTITIAL_POST_APPLY_COOLDOWN_MS,
-            browseCooldownMillis = AdMobConstants.INTERSTITIAL_BROWSE_COOLDOWN_MS,
+            cooldownMillis = AdMobConstants.INTERSTITIAL_MIN_COOLDOWN_MS,
             firstInstallGraceMillis = 0L,
             clockMillis = { fakeClockMs },
             wallClockMillis = { fakeEpochMs },
         )
 
-        assertTrue(manager.canShowAd(isPostApply = true))
-        assertTrue(manager.canShowAd(isPostApply = false))
+        assertEquals(90_000L, manager.effectiveCooldownMillisForTest)
+        assertTrue(manager.canShowAd())
         manager.markShownNowForTest()
 
-        // Immediately after showing: blocked for both Post-Apply (120s) and Browse (150s)
-        assertFalse(manager.canShowAd(isPostApply = true))
-        assertFalse(manager.canShowAd(isPostApply = false))
-        assertEquals(120L, manager.remainingCooldownSeconds(isPostApply = true))
-        assertEquals(150L, manager.remainingCooldownSeconds(isPostApply = false))
+        // Immediately after showing: blocked for full 90s
+        assertFalse(manager.canShowAd())
+        assertEquals(90L, manager.remainingCooldownSeconds())
 
-        // At 119.999s: still blocked for both
-        fakeClockMs += 119_999L
-        fakeEpochMs += 119_999L
-        assertFalse(manager.canShowAd(isPostApply = true))
-        assertEquals(1L, manager.remainingCooldownSeconds(isPostApply = true))
+        // At 89.999s: still blocked (1s left)
+        fakeClockMs += 89_999L
+        fakeEpochMs += 89_999L
+        assertFalse(manager.canShowAd())
+        assertEquals(1L, manager.remainingCooldownSeconds())
 
-        // At 120.000s: Post-Apply allowed, Browse still blocked (30s left)
+        // At 90.000s: allowed again
         fakeClockMs += 1L
         fakeEpochMs += 1L
-        assertTrue(manager.canShowAd(isPostApply = true))
-        assertEquals(0L, manager.remainingCooldownSeconds(isPostApply = true))
-        assertFalse(manager.canShowAd(isPostApply = false))
-        assertEquals(30L, manager.remainingCooldownSeconds(isPostApply = false))
+        assertTrue(manager.canShowAd())
+        assertEquals(0L, manager.remainingCooldownSeconds())
 
-        // At 150.000s: Browse also allowed
-        fakeClockMs += 30_000L
-        fakeEpochMs += 30_000L
-        assertTrue(manager.canShowAd(isPostApply = false))
-        assertEquals(0L, manager.remainingCooldownSeconds(isPostApply = false))
+        // Hard floor: attempting to configure < 60s cooldown is clamped up to 60s
+        val flooredManager = InterstitialAdManager(
+            appContext = null,
+            cooldownMillis = 15_000L,
+            firstInstallGraceMillis = 0L,
+            clockMillis = { fakeClockMs },
+            wallClockMillis = { fakeEpochMs },
+        )
+        assertEquals(60_000L, flooredManager.effectiveCooldownMillisForTest)
     }
 
     @Test
-    fun `interstitial unified detail view counter preserves count when blocked and deduplicates consecutive IDs`() {
+    fun `interstitial smart preloading only triggers when remaining cooldown is within 20s window`() {
+        var fakeClockMs = 1_000_000L
+        var fakeEpochMs = 1_760_000_000_000L
+        var loadCalls = 0
         val manager = InterstitialAdManager(
             appContext = null,
+            cooldownMillis = AdMobConstants.INTERSTITIAL_MIN_COOLDOWN_MS,
             firstInstallGraceMillis = 0L,
-            clockMillis = { 100_000L },
-            wallClockMillis = { 1_760_000_000_000L },
+            clockMillis = { fakeClockMs },
+            wallClockMillis = { fakeEpochMs },
+            customAdLoader = { _, _, _ -> loadCalls++ },
         )
 
-        // Duplicate consecutive IDs do not inflate detailViewCount
-        manager.onDetailImageViewed("wp_1")
-        manager.onDetailImageViewed("wp_1")
-        assertEquals(1, manager.detailViewCount)
-
-        // Mix views from Detail, Spatial, Double, and Matching
-        manager.onDetailImageViewed("spatial_2")
-        manager.onDetailImageViewed("double_3")
-        manager.onDetailImageViewed("matching_4")
-        manager.onDetailImageViewed("wp_5")
-        assertEquals(5, manager.detailViewCount)
-
-        // Under 6 views: natural exit navigates without touching accumulated count
-        var navigatedUnderThreshold = false
-        manager.onNaturalExit(activity = null) {
-            navigatedUnderThreshold = true
-        }
-        assertTrue(navigatedUnderThreshold)
-        assertEquals(5, manager.detailViewCount)
-
-        // 6th distinct view reaches threshold; when ad is unavailable (activity=null),
-        // detailViewCount MUST be preserved (not lost!)
-        manager.onDetailImageViewed("wp_6")
-        assertEquals(6, manager.detailViewCount)
-
-        var navigatedAtThreshold = false
-        manager.onNaturalExit(activity = null) {
-            navigatedAtThreshold = true
-        }
-        assertTrue(navigatedAtThreshold)
-        assertEquals(6, manager.detailViewCount)
-
-        // Once an impression actually shows, detailViewCount resets to 0
+        // Show once -> 90s remaining
         manager.markShownNowForTest()
-        assertEquals(0, manager.detailViewCount)
+        assertEquals(90L, manager.remainingCooldownSeconds())
+        assertFalse(manager.shouldPreloadNow())
+        manager.preload()
+        assertEquals(0, loadCalls)
+
+        // At 69s elapsed (21s remaining) -> still outside <= 20s smart preload window
+        fakeClockMs += 69_000L
+        fakeEpochMs += 69_000L
+        assertEquals(21L, manager.remainingCooldownSeconds())
+        assertFalse(manager.shouldPreloadNow())
+        manager.preload()
+        assertEquals(0, loadCalls)
+
+        // At 70s elapsed (20s remaining) -> enters smart preload window and triggers load once
+        fakeClockMs += 1_000L
+        fakeEpochMs += 1_000L
+        assertEquals(20L, manager.remainingCooldownSeconds())
+        assertTrue(manager.shouldPreloadNow())
+        manager.preload()
+        assertEquals(1, loadCalls)
     }
 
     @Test
-    fun `same-flow rewarded immunity skips interstitial on natural exit and preserves detail view count`() {
+    fun `tryShowInterstitial proceeds immediately with zero delay when ineligible or ad unavailable`() {
+        var fakeClockMs = 1_000_000L
+        var fakeEpochMs = 1_760_000_000_000L
         val manager = InterstitialAdManager(
             appContext = null,
             firstInstallGraceMillis = 0L,
-            clockMillis = { 100_000L },
-            wallClockMillis = { 1_760_000_000_000L },
+            clockMillis = { fakeClockMs },
+            wallClockMillis = { fakeEpochMs },
         )
-        for (i in 1..6) {
-            manager.onDetailImageViewed("wp_$i")
-        }
-        assertEquals(6, manager.detailViewCount)
 
-        var navigated = false
-        val shown = manager.onNaturalExit(
+        var proceededCount = 0
+        val shown = manager.tryShowInterstitial(
             activity = null,
-            appliedInThisScreen = true,
-            watchedRewardedInThisScreen = true,
-            triggerLabel = "double_back_after_apply",
+            triggerName = "apply_static_setup",
         ) {
-            navigated = true
+            proceededCount++
         }
         assertFalse(shown)
-        assertTrue(navigated)
-        assertEquals(6, manager.detailViewCount)
+        assertEquals(1, proceededCount)
     }
 
     @Test
@@ -345,16 +366,15 @@ class AdMobPolicyTest {
     @Test
     fun `admob defaults protect show rate and enforce safe interstitial policy parameters`() {
         assertEquals(1, AdMobConstants.NATIVE_AD_BUFFER_SIZE)
-        assertEquals(120_000L, AdMobConstants.INTERSTITIAL_POST_APPLY_COOLDOWN_MS)
-        assertEquals(150_000L, AdMobConstants.INTERSTITIAL_BROWSE_COOLDOWN_MS)
+        assertEquals(90_000L, AdMobConstants.INTERSTITIAL_MIN_COOLDOWN_MS)
+        assertEquals(60_000L, AdMobConstants.INTERSTITIAL_COOLDOWN_FLOOR_MS)
         assertEquals(120_000L, AdMobConstants.FULL_SCREEN_AD_MIN_GAP_MS)
-        assertEquals(120_000L, AdMobConstants.FIRST_INSTALL_GRACE_MS)
-        assertEquals(45_000L, AdMobConstants.SESSION_WARMUP_BROWSE_GRACE_MS)
-        assertEquals(30_000L, AdMobConstants.SESSION_WARMUP_APPLY_GRACE_MS)
-        assertEquals(6, AdMobConstants.DETAIL_VIEW_BACK_THRESHOLD)
-        assertEquals(8, AdMobConstants.SERIES_LIST_FALLBACK_VIEW_THRESHOLD)
-        assertEquals(4, AdMobConstants.INTERSTITIAL_SESSION_CAP)
-        assertEquals(10, AdMobConstants.INTERSTITIAL_DAILY_CAP)
+        assertEquals(60_000L, AdMobConstants.FIRST_INSTALL_GRACE_MS)
+        assertEquals(30_000L, AdMobConstants.SESSION_WARMUP_GRACE_MS)
+        assertEquals(6, AdMobConstants.INTERSTITIAL_SESSION_CAP)
+        assertEquals(15, AdMobConstants.INTERSTITIAL_DAILY_CAP)
+        assertEquals(50L * 60L * 1000L, AdMobConstants.INTERSTITIAL_MAX_AGE_MS)
+        assertEquals(20L, AdMobConstants.INTERSTITIAL_SMART_PRELOAD_WINDOW_SECONDS)
         assertEquals("ca-app-pub-3940256099942544/5224354917", AdMobConstants.TEST_REWARDED_UNIT_ID)
     }
 
@@ -393,7 +413,7 @@ class AdMobPolicyTest {
         )
         val interstitialManager = InterstitialAdManager(
             appContext = null,
-            cooldownMillis = AdMobConstants.INTERSTITIAL_POST_APPLY_COOLDOWN_MS,
+            cooldownMillis = AdMobConstants.INTERSTITIAL_MIN_COOLDOWN_MS,
             firstInstallGraceMillis = 0L,
             clockMillis = { fakeElapsedMs },
             wallClockMillis = { fakeEpochMs },
@@ -538,6 +558,10 @@ class AdMobPolicyTest {
             arrayOf(android.content.SharedPreferences.Editor::class.java),
         ) { proxy, method, args ->
             when (method.name) {
+                "putInt" -> {
+                    backingStore[args[0] as String] = args[1] as Int
+                    proxy
+                }
                 "putLong" -> {
                     backingStore[args[0] as String] = args[1] as Long
                     proxy
@@ -565,6 +589,7 @@ class AdMobPolicyTest {
             arrayOf(android.content.SharedPreferences::class.java),
         ) { _, method, args ->
             when (method.name) {
+                "getInt" -> (backingStore[args[0] as String] as? Int) ?: (args[1] as Int)
                 "getLong" -> (backingStore[args[0] as String] as? Long) ?: (args[1] as Long)
                 "getString" -> (backingStore[args[0] as String] as? String) ?: (args[1] as? String)
                 "contains" -> backingStore.containsKey(args[0] as String)
@@ -576,7 +601,7 @@ class AdMobPolicyTest {
     }
 
     @Test
-    fun `interstitial ad manager persists cooldown in SharedPreferences and restores across new instance`() {
+    fun `interstitial ad manager persists cooldown and session cap across process restart`() {
         val fakePrefs = createInMemorySharedPrefs()
         var elapsed1 = 25_000L
         var epochClock = 1_760_000_000_000L
@@ -585,41 +610,56 @@ class AdMobPolicyTest {
 
         val firstInstance = InterstitialAdManager(
             appContext = null,
-            cooldownMillis = AdMobConstants.INTERSTITIAL_POST_APPLY_COOLDOWN_MS,
+            cooldownMillis = AdMobConstants.INTERSTITIAL_MIN_COOLDOWN_MS,
             clockMillis = { elapsed1 },
             wallClockMillis = { epochClock },
             sharedPrefsProvider = { fakePrefs },
         )
 
-        assertTrue(firstInstance.canShowAd(isPostApply = true))
+        assertTrue(firstInstance.canShowAd())
         firstInstance.markShownNowForTest()
-        assertFalse(firstInstance.canShowAd(isPostApply = true))
+        assertFalse(firstInstance.canShowAd())
+        assertEquals(1, firstInstance.sessionShownCount)
         assertEquals(1_760_000_000_000L, fakePrefs.getLong("last_interstitial_epoch_ms", 0L))
 
-        // Simulate app restart 50 seconds later with a new InterstitialAdManager instance
+        // Simulate app process death & restart 50 seconds later (< 30m idle) -> cooldown AND session cap preserved
         var elapsed2 = 1_000L
         epochClock += 50_000L
         val restartedInstance = InterstitialAdManager(
             appContext = null,
-            cooldownMillis = AdMobConstants.INTERSTITIAL_POST_APPLY_COOLDOWN_MS,
+            cooldownMillis = AdMobConstants.INTERSTITIAL_MIN_COOLDOWN_MS,
             clockMillis = { elapsed2 },
             wallClockMillis = { epochClock },
             sharedPrefsProvider = { fakePrefs },
         )
         restartedInstance.warmUp()
 
-        assertFalse(restartedInstance.canShowAd(isPostApply = true))
-        assertEquals(70L, restartedInstance.remainingCooldownSeconds(isPostApply = true))
+        assertEquals(1, restartedInstance.sessionShownCount)
+        assertFalse(restartedInstance.canShowAd())
+        assertEquals(40L, restartedInstance.remainingCooldownSeconds())
 
-        // Advance wall clock by remaining 70 seconds (total 120s elapsed since persisted timestamp)
-        elapsed2 += 70_000L
-        epochClock += 70_000L
-        assertTrue(restartedInstance.canShowAd(isPostApply = true))
-        assertEquals(0L, restartedInstance.remainingCooldownSeconds(isPostApply = true))
+        // Advance wall clock by remaining 40 seconds (total 90s elapsed since persisted timestamp)
+        elapsed2 += 40_000L
+        epochClock += 40_000L
+        assertTrue(restartedInstance.canShowAd())
+        assertEquals(0L, restartedInstance.remainingCooldownSeconds())
+
+        // Backgrounding >= 30m then restarting process resets persisted session cap to 0
+        restartedInstance.onAppBackgrounded(nowElapsedMs = elapsed2, nowEpochMs = epochClock)
+        epochClock += 30L * 60L * 1000L
+        val afterLongIdleInstance = InterstitialAdManager(
+            appContext = null,
+            cooldownMillis = AdMobConstants.INTERSTITIAL_MIN_COOLDOWN_MS,
+            clockMillis = { 5_000L },
+            wallClockMillis = { epochClock },
+            sharedPrefsProvider = { fakePrefs },
+        )
+        afterLongIdleInstance.warmUp()
+        assertEquals(0, afterLongIdleInstance.sessionShownCount)
     }
 
     @Test
-    fun `interstitial enforces 120s first-install grace and 30s apply vs 45s browse session warm-up`() {
+    fun `interstitial enforces 60s first-install grace and 30s session warm-up`() {
         val fakePrefs = createInMemorySharedPrefs()
         var elapsed = 10_000L
         var epoch = 1_760_000_000_000L
@@ -633,22 +673,21 @@ class AdMobPolicyTest {
         manager.warmUp()
         manager.onHomeEntered(elapsed)
 
-        // First install: blocked for full 120s regardless of Post-Apply or Browse
-        assertFalse(manager.canShowAd(isPostApply = true))
-        assertFalse(manager.canShowAd(isPostApply = false))
-        assertEquals(120L, manager.remainingCooldownSeconds(isPostApply = true))
+        // First install: blocked for full 60s
+        assertFalse(manager.canShowAd())
+        assertEquals(60L, manager.remainingCooldownSeconds())
 
-        elapsed += 119_000L
-        epoch += 119_000L
-        assertFalse(manager.canShowAd(isPostApply = true))
-        assertEquals(1L, manager.remainingCooldownSeconds(isPostApply = true))
+        elapsed += 59_000L
+        epoch += 59_000L
+        assertFalse(manager.canShowAd())
+        assertEquals(1L, manager.remainingCooldownSeconds())
 
         elapsed += 1_000L
         epoch += 1_000L
-        assertTrue(manager.canShowAd(isPostApply = true))
-        assertTrue(manager.canShowAd(isPostApply = false))
+        assertTrue(manager.canShowAd())
+        assertEquals(0L, manager.remainingCooldownSeconds())
 
-        // New session (first_open already > 120s ago): enforce 30s Post-Apply / 45s Browse warm-up
+        // New session (first_open already > 60s ago): enforce 30s session warm-up after Home entered
         val secondSession = InterstitialAdManager(
             appContext = null,
             clockMillis = { elapsed },
@@ -658,21 +697,22 @@ class AdMobPolicyTest {
         secondSession.warmUp()
         secondSession.onHomeEntered(elapsed)
 
-        assertFalse(secondSession.canShowAd(isPostApply = true))
-        assertFalse(secondSession.canShowAd(isPostApply = false))
+        assertFalse(secondSession.canShowAd())
+        assertEquals(30L, secondSession.remainingCooldownSeconds())
 
-        elapsed += 30_000L
-        epoch += 30_000L
-        assertTrue(secondSession.canShowAd(isPostApply = true))
-        assertFalse(secondSession.canShowAd(isPostApply = false))
+        elapsed += 29_999L
+        epoch += 29_999L
+        assertFalse(secondSession.canShowAd())
+        assertEquals(1L, secondSession.remainingCooldownSeconds())
 
-        elapsed += 15_000L
-        epoch += 15_000L
-        assertTrue(secondSession.canShowAd(isPostApply = false))
+        elapsed += 1L
+        epoch += 1L
+        assertTrue(secondSession.canShowAd())
+        assertEquals(0L, secondSession.remainingCooldownSeconds())
     }
 
     @Test
-    fun `interstitial enforces session cap 4 with 30-min background reset, daily cap 10, and 50-min RAM expiry`() {
+    fun `interstitial enforces session cap 6 with 30-min background reset, daily cap 15, and 50-min RAM expiry`() {
         val fakePrefs = createInMemorySharedPrefs()
         var elapsed = 1_000_000L
         var epoch = 1_760_000_000_000L
@@ -686,61 +726,61 @@ class AdMobPolicyTest {
         )
         manager.warmUp()
 
-        // Show 4 interstitials spaced 3 minutes apart -> reaches Session Cap (4)
-        repeat(4) {
-            assertTrue(manager.canShowAd(isPostApply = true))
+        // Show 6 interstitials spaced 2 minutes apart -> reaches Session Cap (6)
+        repeat(6) {
+            assertTrue(manager.canShowAd())
             manager.markShownNowForTest()
-            elapsed += 180_000L
-            epoch += 180_000L
+            elapsed += 120_000L
+            epoch += 120_000L
         }
-        assertEquals(4, manager.sessionShownCount)
-        assertEquals(4, manager.dailyShownCount())
+        assertEquals(6, manager.sessionShownCount)
+        assertEquals(6, manager.dailyShownCount())
         assertTrue(manager.isAtSessionOrDailyCap())
-        assertFalse(manager.canShowAd(isPostApply = true))
+        assertFalse(manager.canShowAd())
 
         // Background < 30 min does NOT reset session cap
-        manager.onAppBackgrounded(elapsed)
+        manager.onAppBackgrounded(nowElapsedMs = elapsed, nowEpochMs = epoch)
         elapsed += 20L * 60L * 1000L
         epoch += 20L * 60L * 1000L
-        manager.onAppForegrounded(elapsed)
-        assertEquals(4, manager.sessionShownCount)
-        assertFalse(manager.canShowAd(isPostApply = true))
+        manager.onAppForegrounded(nowElapsedMs = elapsed, nowEpochMs = epoch)
+        assertEquals(6, manager.sessionShownCount)
+        assertFalse(manager.canShowAd())
 
-        // Background >= 30 min resets session cap (and starts a fresh warm-up window)
-        manager.onAppBackgrounded(elapsed)
+        // Background >= 30 min resets session cap (and starts a fresh 30s warm-up window)
+        manager.onAppBackgrounded(nowElapsedMs = elapsed, nowEpochMs = epoch)
         elapsed += 30L * 60L * 1000L
         epoch += 30L * 60L * 1000L
-        manager.onAppForegrounded(elapsed)
+        manager.onAppForegrounded(nowElapsedMs = elapsed, nowEpochMs = epoch)
         assertEquals(0, manager.sessionShownCount)
 
-        // Advance past warm-up and exhaust remaining 6 impressions to hit Daily Cap (10/24h)
-        elapsed += 60_000L
-        epoch += 60_000L
-        repeat(4) {
-            assertTrue(manager.canShowAd(isPostApply = true))
+        // Advance past 30s warm-up and show 6 more (total 12/15 daily)
+        elapsed += 35_000L
+        epoch += 35_000L
+        repeat(6) {
+            assertTrue(manager.canShowAd())
             manager.markShownNowForTest()
-            elapsed += 180_000L
-            epoch += 180_000L
+            elapsed += 120_000L
+            epoch += 120_000L
         }
-        // Reset session again via 30m idle
-        manager.onAppBackgrounded(elapsed)
+        // Reset session again via 30m idle and show remaining 3 (total 15/15 daily)
+        manager.onAppBackgrounded(nowElapsedMs = elapsed, nowEpochMs = epoch)
         elapsed += 30L * 60L * 1000L
         epoch += 30L * 60L * 1000L
-        manager.onAppForegrounded(elapsed)
-        elapsed += 60_000L
-        epoch += 60_000L
-        repeat(2) {
-            assertTrue(manager.canShowAd(isPostApply = true))
+        manager.onAppForegrounded(nowElapsedMs = elapsed, nowEpochMs = epoch)
+        elapsed += 35_000L
+        epoch += 35_000L
+        repeat(3) {
+            assertTrue(manager.canShowAd())
             manager.markShownNowForTest()
-            elapsed += 180_000L
-            epoch += 180_000L
+            elapsed += 120_000L
+            epoch += 120_000L
         }
 
-        // Now daily cap (10) is reached even though session count is only 2
-        assertEquals(2, manager.sessionShownCount)
-        assertEquals(10, manager.dailyShownCount())
+        // Now daily cap (15) is reached even though session count is only 3
+        assertEquals(3, manager.sessionShownCount)
+        assertEquals(15, manager.dailyShownCount())
         assertTrue(manager.isAtSessionOrDailyCap())
-        assertFalse(manager.canShowAd(isPostApply = true))
+        assertFalse(manager.canShowAd())
 
         // Verify 50-minute RAM expiry helper
         manager.setLoadedTimestampForTest(elapsed)
@@ -752,7 +792,145 @@ class AdMobPolicyTest {
         epoch += 25L * 60L * 60L * 1000L
         assertEquals(0, manager.dailyShownCount())
         assertFalse(manager.isAtSessionOrDailyCap())
-        assertTrue(manager.canShowAd(isPostApply = true))
+        assertTrue(manager.canShowAd())
+    }
+
+    @Test
+    fun `clock rollback fails closed in both InterstitialAdManager and FullScreenAdGate`() {
+        val interstitialPrefs = createInMemorySharedPrefs()
+        val gatePrefs = createInMemorySharedPrefs()
+        var epoch = 1_760_000_000_000L
+        interstitialPrefs.edit()
+            .putLong("first_open_epoch_ms", epoch - 600_000L)
+            .putLong("last_interstitial_epoch_ms", epoch)
+            .apply()
+        gatePrefs.edit()
+            .putLong("last_fullscreen_epoch_ms", epoch)
+            .apply()
+
+        // User rolls device clock backwards by 1 hour before restarting app
+        var elapsed = 50_000L
+        epoch -= 3_600_000L
+
+        val gate = com.example.ads.FullScreenAdGate(
+            appContext = null,
+            minGapMillis = AdMobConstants.FULL_SCREEN_AD_MIN_GAP_MS,
+            elapsedClockMillis = { elapsed },
+            wallClockMillis = { epoch },
+            sharedPrefsProvider = { gatePrefs },
+        )
+        assertFalse(gate.canShowInterstitialAfterAnyFullScreen())
+        assertEquals(120L, gate.remainingGapSeconds())
+
+        val manager = InterstitialAdManager(
+            appContext = null,
+            cooldownMillis = AdMobConstants.INTERSTITIAL_MIN_COOLDOWN_MS,
+            clockMillis = { elapsed },
+            wallClockMillis = { epoch },
+            sharedPrefsProvider = { interstitialPrefs },
+        )
+        assertFalse(manager.canShowAd())
+        assertEquals(90L, manager.remainingCooldownSeconds())
+
+        // After monotonic 90s elapsed, interstitial cooldown expires cleanly; after 120s, gate expires
+        elapsed += 90_000L
+        epoch += 90_000L
+        assertTrue(manager.canShowAd())
+        assertFalse(gate.canShowInterstitialAfterAnyFullScreen())
+        assertEquals(30L, gate.remainingGapSeconds())
+
+        elapsed += 30_000L
+        epoch += 30_000L
+        assertTrue(gate.canShowInterstitialAfterAnyFullScreen())
+    }
+
+    @Test
+    fun `discover 3d wallpaper predicate matches spatial IDs and 3D tags only`() {
+        val spatialById = AppWallpaper(
+            id = "spatial_001",
+            title = "Depth City",
+            animeSeries = "3D Spatial",
+            imageUrl = "https://example.com/1.jpg",
+            thumbnailUrl = "https://example.com/1_t.jpg",
+        )
+        val tagged3d = AppWallpaper(
+            id = "wp_100",
+            title = "Cyber Frame",
+            animeSeries = "Sci-Fi",
+            imageUrl = "https://example.com/2.jpg",
+            thumbnailUrl = "https://example.com/2_t.jpg",
+            tags = listOf("Anime", "3D"),
+        )
+        val tagged3dSpatial = AppWallpaper(
+            id = "wp_101",
+            title = "Parallax Shrine",
+            animeSeries = "Anime",
+            imageUrl = "https://example.com/3.jpg",
+            thumbnailUrl = "https://example.com/3_t.jpg",
+            tags = listOf("3D Spatial"),
+        )
+        val regularStatic = AppWallpaper(
+            id = "wp_102",
+            title = "Naruto",
+            animeSeries = "Naruto",
+            imageUrl = "https://example.com/4.jpg",
+            thumbnailUrl = "https://example.com/4_t.jpg",
+            tags = listOf("anime", "action"),
+        )
+        val regularLive = AppWallpaper(
+            id = "live_103",
+            title = "Gojo Live",
+            animeSeries = "Jujutsu Kaisen",
+            imageUrl = "https://example.com/5.mp4",
+            thumbnailUrl = "https://example.com/5_t.jpg",
+            isLive = true,
+            tags = listOf("live", "anime"),
+        )
+        val regularAi = AppWallpaper(
+            id = "ai_104",
+            title = "Neon Shrine AI",
+            animeSeries = "AI",
+            imageUrl = "https://example.com/6.jpg",
+            thumbnailUrl = "https://example.com/6_t.jpg",
+            tags = listOf("ai", "neon"),
+        )
+
+        assertTrue(isDiscover3DWallpaper(spatialById))
+        assertTrue(isDiscover3DWallpaper(tagged3d))
+        assertTrue(isDiscover3DWallpaper(tagged3dSpatial))
+        assertFalse(isDiscover3DWallpaper(regularStatic))
+        assertFalse(isDiscover3DWallpaper(regularLive))
+        assertFalse(isDiscover3DWallpaper(regularAi))
+    }
+
+    @Test
+    fun `consent manager queues and flushes onAdsReady callbacks while MobileAds init is in flight`() {
+        val consentManager = com.example.ads.GoogleMobileAdsConsentManager(
+            onConsentRevoked = {},
+            initialCanRequestAds = false,
+        )
+        consentManager.beginSimulatedMobileAdsInitForTest()
+
+        var callback1 = 0
+        var callback2 = 0
+        consentManager.handleConsentUpdateOutcome(canRequestNow = true, onAdsReady = { callback1++ })
+        consentManager.handleConsentUpdateOutcome(canRequestNow = true, onAdsReady = { callback2++ })
+
+        // Still initializing -> queued, not swallowed and not prematurely fired
+        assertEquals(0, callback1)
+        assertEquals(0, callback2)
+
+        // When MobileAds.initialize completes -> ALL queued callbacks flush cleanly
+        consentManager.completeSimulatedMobileAdsInitForTest(canRequestNow = true)
+        assertTrue(consentManager.canRequestAds.value)
+        assertEquals(1, callback1)
+        assertEquals(1, callback2)
+    }
+
+    @Test
+    fun `native ad manager resolves slot cap to 5 on normal devices and 3 on low-RAM devices`() {
+        assertEquals(5, com.example.ads.NativeAdManager.resolveMaxCachedSlots(isLowRamDevice = false))
+        assertEquals(3, com.example.ads.NativeAdManager.resolveMaxCachedSlots(isLowRamDevice = true))
     }
 
     @Test
@@ -790,10 +968,10 @@ class AdMobPolicyTest {
         assertEquals(0, interstitialLoadCalls)
 
         var interstitialCompleted = false
-        val interstitialShown = interstitialManager.showIfEligible(
+        val interstitialShown = interstitialManager.tryShowInterstitial(
             activity = null,
             triggerName = "consent_gate_test",
-            onComplete = { interstitialCompleted = true },
+            onProceed = { interstitialCompleted = true },
         )
         assertFalse(interstitialShown)
         assertTrue(interstitialCompleted)
@@ -1043,5 +1221,183 @@ class AdMobPolicyTest {
         assertEquals(0, rewardCount)
         assertEquals(1, fallbackCount)
         assertEquals(1, loadAttempts)
+    }
+
+    @Test
+    fun `interstitial re-entrancy guard isShowing blocks double tap and resets cleanly on dismiss or show failure`() {
+        val activity = Robolectric.buildActivity(Activity::class.java).create().get()
+        var elapsed = 1_000_000L
+        var epoch = 1_760_000_000_000L
+        var activeCallback: FullScreenContentCallback? = null
+        var showCalls = 0
+
+        val manager = InterstitialAdManager(
+            appContext = null,
+            firstInstallGraceMillis = 0L,
+            clockMillis = { elapsed },
+            wallClockMillis = { epoch },
+            customAdShower = { _, _, cb ->
+                showCalls++
+                activeCallback = cb
+                cb.onAdShowedFullScreenContent()
+            },
+        )
+        manager.setCachedAdForTest(FakeInterstitialAd(), loadedAtMs = elapsed)
+
+        var firstProceeds = 0
+        var secondProceeds = 0
+
+        // First tap claims isShowing lock and opens ad
+        assertTrue(
+            manager.tryShowInterstitial(activity, "apply_static_setup") {
+                firstProceeds++
+            },
+        )
+        assertTrue(manager.isAdShowing)
+        assertEquals(1, showCalls)
+        assertEquals(0, firstProceeds)
+
+        // Second tap while isShowing == true MUST be ignored completely (no duplicate onProceed, no second show)
+        assertFalse(
+            manager.tryShowInterstitial(activity, "apply_static_setup") {
+                secondProceeds++
+            },
+        )
+        assertTrue(manager.isAdShowing)
+        assertEquals(1, showCalls)
+        assertEquals(0, secondProceeds)
+
+        // Dismiss releases isShowing, runs firstProceeds once, starts 90s cooldown
+        activeCallback?.onAdDismissedFullScreenContent()
+        assertFalse(manager.isAdShowing)
+        assertEquals(1, firstProceeds)
+        assertEquals(0, secondProceeds)
+        assertEquals(1, manager.sessionShownCount)
+        assertEquals(90L, manager.remainingCooldownSeconds())
+
+        // Verify failure to show also releases isShowing lock and calls onProceed once without stalling
+        elapsed += 95_000L
+        epoch += 95_000L
+        val failingManager = InterstitialAdManager(
+            appContext = null,
+            firstInstallGraceMillis = 0L,
+            clockMillis = { elapsed },
+            wallClockMillis = { epoch },
+            customAdShower = { _, _, cb ->
+                cb.onAdFailedToShowFullScreenContent(AdError(0, "Display error", "test"))
+            },
+        )
+        failingManager.setCachedAdForTest(FakeInterstitialAd(), loadedAtMs = elapsed)
+        var failProceeds = 0
+        failingManager.tryShowInterstitial(activity, "apply_live_wallpaper") {
+            failProceeds++
+        }
+        assertFalse(failingManager.isAdShowing)
+        assertEquals(1, failProceeds)
+        assertEquals(0, failingManager.sessionShownCount)
+    }
+
+    @Test
+    fun `all 7 high-intent interstitial trigger points enforce cooldown and session cap while Back never triggers interstitial`() {
+        val activity = Robolectric.buildActivity(Activity::class.java).create().get()
+        val fakePrefs = createInMemorySharedPrefs()
+        var elapsed = 500_000L
+        var epoch = 1_760_000_000_000L
+        fakePrefs.edit().putLong("first_open_epoch_ms", epoch - 600_000L).apply()
+
+        val shownTriggers = mutableListOf<String>()
+        val manager = InterstitialAdManager(
+            appContext = null,
+            cooldownMillis = AdMobConstants.INTERSTITIAL_MIN_COOLDOWN_MS,
+            clockMillis = { elapsed },
+            wallClockMillis = { epoch },
+            sharedPrefsProvider = { fakePrefs },
+            customAdShower = { _, _, cb ->
+                cb.onAdShowedFullScreenContent()
+                cb.onAdDismissedFullScreenContent()
+            },
+        )
+        manager.warmUp()
+
+        // The exact 7 approved high-intent trigger points (Phase 3 policy):
+        // 1. Apply Static / Double Wallpaper
+        // 2. Apply Live / 3D Spatial Wallpaper
+        // 3. Open 3D Spatial Tab item
+        // 4. Open Matching Tab item
+        // 5. Open Rating Tab item
+        // 6. Open Discover 3D-tagged/spatial item ONLY
+        // 7. Open Collection Matching item
+        val sevenTriggers = listOf(
+            "apply_static_setup",
+            "apply_live_wallpaper",
+            "open_spatial_3d_tab",
+            "open_matching_tab",
+            "open_rating_tab",
+            "open_discover_3d",
+            "open_collection_matching",
+        )
+
+        // First 6 triggers succeed in Session 1 when spaced >= 90s apart;
+        // immediate follow-up during 90s cooldown must NOT show and must still run onProceed immediately.
+        for (index in 0 until 6) {
+            val trigger = sevenTriggers[index]
+            manager.setCachedAdForTest(FakeInterstitialAd(), loadedAtMs = elapsed)
+            var proceeded = 0
+            val shown = manager.tryShowInterstitial(activity, trigger) {
+                proceeded++
+            }
+            assertTrue("Trigger '$trigger' should show when eligible", shown)
+            assertEquals(1, proceeded)
+            shownTriggers += trigger
+
+            // Immediate follow-up inside 90s cooldown must proceed immediately without showing
+            manager.setCachedAdForTest(FakeInterstitialAd(), loadedAtMs = elapsed)
+            var cooldownProceeded = 0
+            val blockedDuringCooldown = manager.tryShowInterstitial(activity, "apply_double_wallpaper") {
+                cooldownProceeded++
+            }
+            assertFalse("Immediate follow-up after '$trigger' must be blocked by 90s cooldown", blockedDuringCooldown)
+            assertEquals(1, cooldownProceeded)
+
+            elapsed += 90_000L
+            epoch += 90_000L
+        }
+
+        // 7th trigger in the same session is blocked by Session Cap (6), but proceeds immediately
+        manager.setCachedAdForTest(FakeInterstitialAd(), loadedAtMs = elapsed)
+        var capProceeded = 0
+        assertFalse(
+            manager.tryShowInterstitial(activity, sevenTriggers[6]) {
+                capProceeded++
+            },
+        )
+        assertEquals(1, capProceeded)
+        assertEquals(6, manager.sessionShownCount)
+
+        // After >= 30 min background idle + 30s session warm-up, session resets and 7th trigger shows cleanly
+        manager.onAppBackgrounded(nowElapsedMs = elapsed, nowEpochMs = epoch)
+        elapsed += 30L * 60L * 1000L
+        epoch += 30L * 60L * 1000L
+        manager.onAppForegrounded(nowElapsedMs = elapsed, nowEpochMs = epoch)
+        elapsed += 30_000L
+        epoch += 30_000L
+
+        manager.setCachedAdForTest(FakeInterstitialAd(), loadedAtMs = elapsed)
+        var trigger7Proceeded = 0
+        assertTrue(
+            manager.tryShowInterstitial(activity, sevenTriggers[6]) {
+                trigger7Proceeded++
+            },
+        )
+        assertEquals(1, trigger7Proceeded)
+        shownTriggers += sevenTriggers[6]
+        assertEquals(sevenTriggers, shownTriggers)
+
+        // Anti-regression: Back navigation & legacy detail-view-count hooks MUST NOT exist on InterstitialAdManager
+        val methodNames = InterstitialAdManager::class.java.declaredMethods.map { it.name }.toSet()
+        assertFalse("Legacy onNaturalExit Back trigger must remain deleted", "onNaturalExit" in methodNames)
+        assertFalse("Legacy onDetailImageViewed counter must remain deleted", "onDetailImageViewed" in methodNames)
+        val fieldNames = InterstitialAdManager::class.java.declaredFields.map { it.name }.toSet()
+        assertFalse("Legacy detailViewCount counter must remain deleted", "detailViewCount" in fieldNames)
     }
 }

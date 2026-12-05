@@ -698,6 +698,7 @@ class BitmapCropper(
                         source = decodedBitmap,
                         screenWidth = screenWidth,
                         screenHeight = screenHeight,
+                        maxEdgePx = resolveMaxDecodeEdgePx(forOriginalGalleryExport = false),
                     )
                     workingBitmap = fitted
                     bitmapToApply = fitted
@@ -1342,6 +1343,7 @@ class BitmapCropper(
             source: Bitmap,
             screenWidth: Int,
             screenHeight: Int,
+            maxEdgePx: Int = MAX_NATIVE_DECODE_EDGE_PX,
         ): Bitmap {
             val (swSource, allocatedTemp) = ensureSoftwareBitmap(source)
             try {
@@ -1356,7 +1358,8 @@ class BitmapCropper(
                 }
 
                 // Choose canvas dimensions large enough to preserve native artwork pixels (and at least
-                // physical display pixels), capped cleanly at MAX_NATIVE_DECODE_EDGE_PX.
+                // physical display pixels), capped cleanly at maxEdgePx.
+                val effectiveMaxEdge = maxEdgePx.coerceIn(720, MAX_NATIVE_DECODE_EDGE_PX)
                 var outW: Int
                 var outH: Int
                 if (srcAspect > screenAspect) {
@@ -1368,8 +1371,8 @@ class BitmapCropper(
                 }
 
                 val maxEdge = max(outW, outH)
-                if (maxEdge > MAX_NATIVE_DECODE_EDGE_PX) {
-                    val clampScale = MAX_NATIVE_DECODE_EDGE_PX.toFloat() / maxEdge.toFloat()
+                if (maxEdge > effectiveMaxEdge) {
+                    val clampScale = effectiveMaxEdge.toFloat() / maxEdge.toFloat()
                     outW = (outW * clampScale).roundToInt().coerceAtLeast(1)
                     outH = (outH * clampScale).roundToInt().coerceAtLeast(1)
                 }

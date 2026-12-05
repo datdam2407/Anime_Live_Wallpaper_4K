@@ -83,6 +83,7 @@ import com.example.domain.model.MatchingWallpaperItem
 import com.example.domain.model.SeriesCollectionItem
 import com.example.domain.model.StaticCatalogFacets
 import com.example.ui.components.WallpaperStaggeredCard
+import com.example.ui.components.rememberSharedShimmerOffset
 import com.example.ui.state.CollectionChipItem
 import com.example.ui.theme.CrimsonBlade
 import com.example.ui.theme.HairlineBorder
@@ -195,11 +196,11 @@ fun CollectionScreen(
     val safeMatchingWallpapers = remember(matchingWallpapers) { matchingWallpapers.distinctBy { it.id }.take(10) }
     val safeMoreWallpapers = remember(moreWallpapers) { moreWallpapers.distinctBy { it.id } }
     val isAllBlocksEmpty = safeLiveWallpapers.isEmpty() &&
-        resolvedTopFourSeries.isEmpty() &&
-        safeMatchingWallpapers.isEmpty() &&
-        trendingSeriesChips.isEmpty() &&
-        styleTagChips.isEmpty() &&
-        safeMoreWallpapers.isEmpty()
+            resolvedTopFourSeries.isEmpty() &&
+            safeMatchingWallpapers.isEmpty() &&
+            trendingSeriesChips.isEmpty() &&
+            styleTagChips.isEmpty() &&
+            safeMoreWallpapers.isEmpty()
 
     BoxWithConstraints(
         modifier = modifier
@@ -207,6 +208,7 @@ fun CollectionScreen(
             .background(ObsidianVoid),
     ) {
         val columnCount = if (maxWidth >= 600.dp) 5 else 3
+        val sharedShimmerOffset = rememberSharedShimmerOffset()
 
         LazyVerticalGrid(
             state = gridState,
@@ -642,6 +644,7 @@ fun CollectionScreen(
                         staggeredRatio = 9f / 16f,
                         isFavorite = isFav,
                         compactMode = true,
+                        sharedShimmerOffset = sharedShimmerOffset,
                         onClick = { onOpenMoreWallpaper(wallpaper) },
                         onToggleFavorite = { onToggleFavorite(wallpaper) },
                     )
@@ -743,9 +746,9 @@ internal fun resolveCollectionChipRows(
     staticFacets.popularTags.forEach { tag -> addStyleTag(tag.tag) }
 
     val hasAnyCatalogSource = popularChips.isNotEmpty() ||
-        staticFacets.popularSeries.isNotEmpty() ||
-        staticFacets.popularTags.isNotEmpty() ||
-        staticFacets.allSeriesCollections.isNotEmpty()
+            staticFacets.popularSeries.isNotEmpty() ||
+            staticFacets.popularTags.isNotEmpty() ||
+            staticFacets.allSeriesCollections.isNotEmpty()
     if (hasAnyCatalogSource && styleTags.size < 6) {
         CURATED_FALLBACK_STYLE_TAGS.forEach { fallback -> addStyleTag(fallback) }
     }

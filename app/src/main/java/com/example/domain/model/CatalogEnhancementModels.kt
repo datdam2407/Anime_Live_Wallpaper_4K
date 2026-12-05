@@ -20,6 +20,118 @@ fun String.toSearchKey(): String {
     return sb.toString()
 }
 
+private val CATALOG_INDEX_DASH_SUFFIX_REGEX = Regex("""\s*[-–—]\s*#\d+\s*$""")
+private val CATALOG_INDEX_HASH_SUFFIX_REGEX = Regex("""\s+#\d+\s*$""")
+private val TITLE_KEYWORD_SPLIT_REGEX = Regex("[^a-z0-9]+")
+
+/**
+ * Removes trailing catalog index suffixes such as ` – #0067`, ` - #123`, or ` #0067`
+ * while preserving genuine numbers that belong to titles (e.g. `Cyberpunk 2077`,
+ * `Skyline R 34`, `GT 500`, `Unit 02`, `Mob Psycho 100`, `Metro 2033`, `BMW M4`).
+ */
+fun sanitizeWallpaperDisplayTitle(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    var current = trimmed
+    while (true) {
+        val next = CATALOG_INDEX_DASH_SUFFIX_REGEX.replace(current, "")
+            .let { CATALOG_INDEX_HASH_SUFFIX_REGEX.replace(it, "") }
+            .trim()
+        if (next == current) break
+        current = next
+    }
+    return current
+}
+
+/**
+ * Shared anime & franchise synonym groups used by both [com.example.data.repository.StaticCatalogRepository]
+ * and [com.example.data.repository.LiveWallpaperRepository].
+ */
+val ANIME_SYNONYM_GROUPS: List<List<String>> = listOf(
+    listOf("demonslayer", "kimetsunoyaiba", "kimetsu", "tanjiro", "nezuko"),
+    listOf("jujutsukaisen", "jjk", "jujutsu", "gojo", "sukuna"),
+    listOf("attackontitan", "aot", "shingeki", "shingekinokyojin", "eren", "levi"),
+    listOf("sololeveling", "jinwoo", "sungjinwoo", "arise"),
+    listOf("frieren", "sousounofrieren", "beyondjourneysend"),
+    listOf("onepiece", "luffy", "zoro"),
+    listOf("myheroacademia", "mha", "bnha", "bokunohero"),
+    listOf("chainsawman", "csm", "denji", "makima"),
+    listOf("dragonball", "dbz", "dbs", "goku", "vegeta"),
+    listOf("rezero", "zerokara", "rem", "emilia"),
+    listOf("bleach", "ichigo", "renji", "bankai"),
+    listOf("cyberpunk", "edgerunners", "lucy", "david"),
+    listOf("naruto", "shippuden", "sasuke", "itachi", "kakashi"),
+    listOf("totoro", "ghibli", "studioghibli"),
+)
+
+/**
+ * Returns all normalized aliases from [ANIME_SYNONYM_GROUPS] for an exact normalized alias [queryKey].
+ */
+fun findExactAnimeSynonymAliases(queryKey: String): Set<String> {
+    if (queryKey.length < 2) return emptySet()
+    val result = LinkedHashSet<String>()
+    for (group in ANIME_SYNONYM_GROUPS) {
+        if (group.any { it == queryKey }) {
+            result.addAll(group)
+        }
+    }
+    return result
+}
+
+/**
+ * Returns normalized aliases from [ANIME_SYNONYM_GROUPS] when a long [queryKey] (>= 4 chars)
+ * contains or is contained by a known alias (>= 4 chars).
+ */
+fun findLooseAnimeSynonymAliases(queryKey: String): Set<String> {
+    if (queryKey.length < 4) return emptySet()
+    val result = LinkedHashSet<String>()
+    for (group in ANIME_SYNONYM_GROUPS) {
+        if (group.any { alias -> alias.length >= 4 && (queryKey.contains(alias) || alias.contains(queryKey)) }) {
+            result.addAll(group)
+        }
+    }
+    return result
+}
+
+val TITLE_KEYWORD_STOPWORDS: Set<String> = setOf(
+    "the", "and", "for", "with", "of", "in", "on", "at", "to", "by",
+    "from", "into", "over", "under", "all", "her", "his", "its", "our",
+    "your", "this", "that", "wallpaper", "wallpapers", "image", "photo",
+)
+
+/**
+ * Extracts recurring theme keywords from sanitized wallpaper titles (words >= [minLength] chars
+ * appearing in at least [minFrequency] distinct titles, excluding common stopwords).
+ */
+fun extractRecurringTitleKeywords(
+    titles: Iterable<String>,
+    minLength: Int = 3,
+    minFrequency: Int = 2,
+): LinkedHashMap<String, Int> {
+    val counts = LinkedHashMap<String, Int>()
+    for (rawTitle in titles) {
+        val clean = sanitizeWallpaperDisplayTitle(rawTitle).lowercase()
+        if (clean.isEmpty()) continue
+        val distinctWords = clean.split(TITLE_KEYWORD_SPLIT_REGEX)
+            .filter { word ->
+                word.length >= minLength &&
+                        word !in TITLE_KEYWORD_STOPWORDS &&
+                        word.any { ch -> ch in 'a'..'z' }
+            }
+            .toSet()
+        for (word in distinctWords) {
+            counts[word] = (counts[word] ?: 0) + 1
+        }
+    }
+    val filtered = LinkedHashMap<String, Int>()
+    counts.entries
+        .filter { it.value >= minFrequency }
+        .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+        .forEach { (word, count) -> filtered[word] = count }
+    return filtered
+}
+
+
 /**
  * Trả về số ngày kể từ epoch (1970-01-01) an toàn cho cả Android 7.0+ (minSdk = 24).
  */
@@ -258,4 +370,3 @@ fun isIdentityWallpaperColorTransform(
     filter: WallpaperColorFilter,
     brightness: Float,
 ): Boolean = filter == WallpaperColorFilter.ORIGINAL && brightness >= 0.995f
-

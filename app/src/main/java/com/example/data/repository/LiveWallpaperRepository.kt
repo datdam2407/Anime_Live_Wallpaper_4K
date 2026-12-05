@@ -7,6 +7,7 @@ import com.example.data.remote.LiveCatalogApi
 import com.example.data.remote.LiveCatalogResponse
 import com.example.data.remote.LiveWallpaperItem
 import com.example.data.remote.NetworkClient
+import com.example.domain.model.ANIME_SYNONYM_GROUPS as SHARED_ANIME_SYNONYM_GROUPS
 import com.example.domain.model.AppWallpaper
 import com.example.domain.model.FacetType
 import com.example.domain.model.LiveCatalogFacets
@@ -14,6 +15,7 @@ import com.example.domain.model.LiveFilterState
 import com.example.domain.model.LiveSearchSuggestion
 import com.example.domain.model.LiveTagChip
 import com.example.domain.model.SearchSuggestionType
+import com.example.domain.model.sanitizeWallpaperDisplayTitle
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -71,21 +73,7 @@ class LiveWallpaperRepository(
 
         private val DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
         private val TOKEN_SPLIT_REGEX = Regex("[^a-z0-9]+")
-        private val ANIME_SYNONYM_GROUPS: List<List<String>> = listOf(
-            listOf("demonslayer", "kimetsunoyaiba", "kimetsu", "tanjiro", "nezuko"),
-            listOf("jujutsukaisen", "jjk", "jujutsu", "gojo", "sukuna"),
-            listOf("attackontitan", "aot", "shingeki", "shingekinokyojin", "eren", "levi"),
-            listOf("sololeveling", "jinwoo", "sungjinwoo", "arise"),
-            listOf("frieren", "sousounofrieren", "beyondjourneysend"),
-            listOf("onepiece", "luffy", "zoro"),
-            listOf("myheroacademia", "mha", "bnha", "bokunohero"),
-            listOf("chainsawman", "csm", "denji", "makima"),
-            listOf("dragonball", "dbz", "dbs", "goku", "vegeta"),
-            listOf("rezero", "zerokara", "rem", "emilia"),
-            listOf("bleach", "ichigo", "renji", "bankai"),
-            listOf("cyberpunk", "edgerunners", "lucy", "david"),
-            listOf("naruto", "shippuden", "sasuke", "itachi", "kakashi"),
-            listOf("totoro", "ghibli", "studioghibli"),
+        private val LIVE_DOMAIN_SYNONYM_GROUPS: List<List<String>> = listOf(
             // Color palette synonyms for Trending Color search pills
             listOf("black", "dark", "night", "shadow", "obsidian"),
             listOf("blackandwhite", "monochrome", "bw", "grayscale", "manga"),
@@ -110,6 +98,8 @@ class LiveWallpaperRepository(
             listOf("comics", "manga", "superhero", "comic", "sword", "shonen"),
             listOf("lifestyle", "aesthetic", "chill", "cozy", "lofi", "sunset"),
         )
+        private val ANIME_SYNONYM_GROUPS: List<List<String>> =
+            SHARED_ANIME_SYNONYM_GROUPS + LIVE_DOMAIN_SYNONYM_GROUPS
 
         /**
          * Color palette synonym expansion map for Trending Color pills (OR match across JSON tags/titles/slugs).
@@ -129,10 +119,20 @@ class LiveWallpaperRepository(
 
         private val GENERIC_NOISE_TAGS: Set<String> = setOf(
             "4k", "hd", "uhd", "fhd", "2k", "8k",
-            "live", "livewallpaper", "wallpaper", "wallpapers",
+            "live", "slive", "livewallpaper", "wallpaper", "wallpapers",
             "video", "mp4", "loop", "animated", "animation", "moving",
             "phone", "mobile", "vertical", "portrait", "background",
         )
+
+        /**
+         * Filters filename-derived data noise tags in `live_wallpapers_v1.json` such as
+         * `"slive"`, `"chain slive"`, `"demon slive"`, `"flame slive"`.
+         */
+        internal fun isSliveNoiseTag(rawTag: String): Boolean {
+            val lower = rawTag.trim().removePrefix("#").trim().lowercase()
+            if (lower.isEmpty()) return false
+            return lower == "slive" || lower.endsWith("slive") || lower.contains("slive")
+        }
         private const val DISPLAY_TAG_LIMIT = 18
         const val LIVE_CATALOG_REFRESH_COOLDOWN_MS = 60_000L
         const val DEFAULT_DISK_CACHE_FILE_NAME = "live_catalog_cache_v1.json"
@@ -159,7 +159,9 @@ class LiveWallpaperRepository(
     )
 
     private val catalogMutex = Mutex()
-    private val diskHydrationAttempted = AtomicBoolean(false)
+    private val hydrationMutex = Mutex()
+    @Volatile
+    private var diskHydrationAttempted: Boolean = false
     private val backgroundRefreshInFlight = AtomicBoolean(false)
     @Volatile
     private var memoryCatalog: List<LiveWallpaperItem> = emptyList()
@@ -208,39 +210,41 @@ class LiveWallpaperRepository(
     suspend fun hydrateFromDiskIfNeeded(): Boolean = withContext(Dispatchers.IO) {
         if (memoryCatalog.isNotEmpty()) return@withContext true
         val cacheFile = catalogCacheFile ?: return@withContext false
-        if (!diskHydrationAttempted.compareAndSet(false, true)) {
-            return@withContext memoryCatalog.isNotEmpty()
-        }
-        if (!cacheFile.exists() || cacheFile.length() <= 0L) return@withContext false
-        val parsedItems = runCatching {
-            val parsed = cacheFile.source().buffer().use { source ->
-                catalogJsonAdapter.fromJson(source)
+        hydrationMutex.withLock {
+            if (memoryCatalog.isNotEmpty()) return@withLock true
+            if (diskHydrationAttempted) return@withLock memoryCatalog.isNotEmpty()
+            diskHydrationAttempted = true
+            if (!cacheFile.exists() || cacheFile.length() <= 0L) return@withLock false
+            val parsedItems = runCatching {
+                val parsed = cacheFile.source().buffer().use { source ->
+                    catalogJsonAdapter.fromJson(source)
+                }
+                sanitizeCatalogItems(parsed?.wallpapers.orEmpty())
+            }.getOrElse { err ->
+                runCatching { Log.w(DEBUG_TAG, "Failed to hydrate live catalog disk cache: ${err.message}") }
+                emptyList()
             }
-            sanitizeCatalogItems(parsed?.wallpapers.orEmpty())
-        }.getOrElse { err ->
-            runCatching { Log.w(DEBUG_TAG, "Failed to hydrate live catalog disk cache: ${err.message}") }
-            emptyList()
-        }
-        if (parsedItems.isEmpty()) return@withContext false
-        if (memoryCatalog.isEmpty()) {
-            val cachedAtMs = cacheFile.lastModified().takeIf { it > 0L }
-            publishCatalogToMemory(
-                items = parsedItems,
-                fetchedFromNetwork = false,
-                hydratedFromDiskAtMs = cachedAtMs,
-            )
-            runCatching {
-                Log.d(DEBUG_TAG, "Hydrated ${parsedItems.size} live wallpapers from disk cache instantly")
+            if (parsedItems.isEmpty()) return@withLock false
+            if (memoryCatalog.isEmpty()) {
+                val cachedAtMs = cacheFile.lastModified().takeIf { it > 0L }
+                publishCatalogToMemory(
+                    items = parsedItems,
+                    fetchedFromNetwork = false,
+                    hydratedFromDiskAtMs = cachedAtMs,
+                )
+                runCatching {
+                    Log.d(DEBUG_TAG, "Hydrated ${parsedItems.size} live wallpapers from disk cache instantly")
+                }
             }
+            true
         }
-        true
     }
 
     private fun sanitizeCatalogItems(rawList: List<LiveWallpaperItem>): List<LiveWallpaperItem> {
         return rawList.filter { item ->
             !item.id.isNullOrBlank() &&
-                !item.thumbUrl.isNullOrBlank() &&
-                !item.fullUrl.isNullOrBlank()
+                    !item.thumbUrl.isNullOrBlank() &&
+                    !item.fullUrl.isNullOrBlank()
         }
     }
 
@@ -303,7 +307,7 @@ class LiveWallpaperRepository(
             }
             val nowMs = clock()
             val fetchedFromNetworkRecently = lastCatalogFetchedAtMs != Long.MIN_VALUE &&
-                (nowMs - lastCatalogFetchedAtMs) in 0L until LIVE_CATALOG_REFRESH_COOLDOWN_MS
+                    (nowMs - lastCatalogFetchedAtMs) in 0L until LIVE_CATALOG_REFRESH_COOLDOWN_MS
             val shouldReturnMemoryImmediately = memoryCatalog.isNotEmpty() && when {
                 forceRefresh -> fetchedFromNetworkRecently
                 allowNetworkRefreshOverDisk -> fetchedFromNetworkRecently
@@ -318,7 +322,7 @@ class LiveWallpaperRepository(
             catalogMutex.withLock {
                 val lockedNowMs = clock()
                 val lockedWithinCooldown = lastCatalogFetchedAtMs != Long.MIN_VALUE &&
-                    (lockedNowMs - lastCatalogFetchedAtMs) in 0L until LIVE_CATALOG_REFRESH_COOLDOWN_MS
+                        (lockedNowMs - lastCatalogFetchedAtMs) in 0L until LIVE_CATALOG_REFRESH_COOLDOWN_MS
                 val lockedShouldReturnMemory = memoryCatalog.isNotEmpty() && when {
                     forceRefresh -> lockedWithinCooldown
                     allowNetworkRefreshOverDisk -> lockedWithinCooldown
@@ -337,10 +341,10 @@ class LiveWallpaperRepository(
                     runCatching {
                         Log.d(
                             DEBUG_TAG,
-                            "Fetched R2 live catalog: raw=${rawList.size}, valid=${items.size}, " +
-                                "firstThumb=${items.firstOrNull()?.thumbUrl}, " +
-                                "firstPreview=${items.firstOrNull()?.previewUrl}, " +
-                                "firstFull=${items.firstOrNull()?.fullUrl}",
+                            "Fetched R2 live catalog: raw=rawList.size,valid={items.size}, " +
+                                    "firstThumb=${items.firstOrNull()?.thumbUrl}, " +
+                                    "firstPreview=${items.firstOrNull()?.previewUrl}, " +
+                                    "firstFull=${items.firstOrNull()?.fullUrl}",
                         )
                     }
                     if (items.isNotEmpty()) {
@@ -481,7 +485,7 @@ class LiveWallpaperRepository(
                 items = filtered,
                 seedKey = query.trim().lowercase(),
                 preserveRelevanceTiers = query.isNotBlank() &&
-                    !query.equals(WallpaperRepository.HOME_TRENDING_KEY, ignoreCase = true),
+                        !query.equals(WallpaperRepository.HOME_TRENDING_KEY, ignoreCase = true),
             )
             Result.success(paginateItems(ordered, page, pageSize))
         }
@@ -521,7 +525,7 @@ class LiveWallpaperRepository(
             items = filtered,
             seedKey = query.trim().lowercase(),
             preserveRelevanceTiers = query.isNotBlank() &&
-                !query.equals(WallpaperRepository.HOME_TRENDING_KEY, ignoreCase = true),
+                    !query.equals(WallpaperRepository.HOME_TRENDING_KEY, ignoreCase = true),
         )
         return paginateItems(ordered, page, pageSize)
     }
@@ -589,7 +593,7 @@ class LiveWallpaperRepository(
     fun getMatchingLiveCoverUrls(query: String, limit: Int = 10): List<String> {
         val items = memoryCatalog
         if (items.isEmpty()) return emptyList()
-        val cacheKey = "${query.trim().lowercase()}|$limit"
+        val cacheKey = "query.trim().lowercase()|limit"
         liveCoverUrlCache[cacheKey]?.let { return it }
         val resolved = filterAndRankItems(items, query)
             .mapNotNull { it.toAppWallpaper().thumbnailUrl.takeIf { url -> url.isNotBlank() } }
@@ -604,7 +608,7 @@ class LiveWallpaperRepository(
      * across categories, #tags, and wallpaper titles.
      */
     fun getSearchSuggestions(rawInput: String, limit: Int = 8): List<LiveSearchSuggestion> {
-        val trimmed = rawInput.trim().removePrefix("#").trim()
+        val trimmed = sanitizeWallpaperDisplayTitle(rawInput.trim().removePrefix("#").trim())
         if (trimmed.isEmpty()) return emptyList()
         val items = memoryCatalog
         if (items.isEmpty()) return emptyList()
@@ -656,9 +660,9 @@ class LiveWallpaperRepository(
                 }
             }
 
-        // 3. Matching #tags third
+        // 3. Matching #tags third (excluding "slive" filename noise tags)
         facets.tags
-            .filter { matchesFacet(it.query) }
+            .filter { chip -> !isSliveNoiseTag(chip.query) && matchesFacet(chip.query) }
             .forEach { chip ->
                 val key = "tag:${normalize(chip.query)}"
                 if (suggestions.size < limit) {
@@ -671,10 +675,10 @@ class LiveWallpaperRepository(
                 }
             }
 
-        // 4. Matching wallpaper titles fourth
+        // 4. Matching sanitized wallpaper titles fourth
         items.forEach { item ->
             if (suggestions.size >= limit) return@forEach
-            val title = item.title?.trim().orEmpty()
+            val title = sanitizeWallpaperDisplayTitle(item.title.orEmpty())
             if (title.isNotEmpty() && matchesFacet(title)) {
                 val key = "title:${normalize(title)}"
                 if (key !in suggestions) {
@@ -774,6 +778,7 @@ class LiveWallpaperRepository(
             }
             item.tags.orEmpty().forEach { rawTag ->
                 val cleanedTag = rawTag.trim().removePrefix("#").trim()
+                if (isSliveNoiseTag(cleanedTag)) return@forEach
                 val tagKey = normalize(cleanedTag)
                 if (cleanedTag.isNotEmpty() && tagKey.length >= 2 && seenTagsInItem.add(tagKey)) {
                     val existing = tagCounts[tagKey]
@@ -903,13 +908,18 @@ class LiveWallpaperRepository(
     ): List<LiveTagChip> {
         if (sourceCounts.isEmpty()) return emptyList()
 
+        val cleanSourceEntries = sourceCounts.entries.filterNot { (_, pair) ->
+            isSliveNoiseTag(pair.first)
+        }
+        if (cleanSourceEntries.isEmpty()) return emptyList()
+
         // Filter out category-duplicate tags (e.g. #anime when Category "Anime" is already above)
         // and generic boilerplate tags (#4k, #wallpaper, #live) unless nothing else exists.
-        val filteredEntries = sourceCounts.entries.filter { (key, pair) ->
+        val filteredEntries = cleanSourceEntries.filter { (key, pair) ->
             val count = pair.second
             val isBroadNoise = totalItemsInScope >= 10 && count >= (totalItemsInScope * 0.85).toInt()
             key !in GENERIC_NOISE_TAGS && key !in categoryKeys && !isBroadNoise
-        }.ifEmpty { sourceCounts.entries.toList() }
+        }.ifEmpty { cleanSourceEntries }
 
         val popularitySorted = filteredEntries.sortedWith(
             compareByDescending<Map.Entry<String, Pair<String, Int>>> { it.value.second }
@@ -1017,10 +1027,10 @@ class LiveWallpaperRepository(
     private fun buildIndexedItem(item: LiveWallpaperItem): IndexedLiveItem {
         val rawCategory = item.category.orEmpty()
         val rawSeries = item.series.orEmpty()
-        val rawTitle = item.title.orEmpty()
+        val rawTitle = sanitizeWallpaperDisplayTitle(item.title.orEmpty())
         val rawSlug = item.slug.orEmpty()
         val rawId = item.id.orEmpty()
-        val rawTags = item.tags.orEmpty()
+        val rawTags = item.tags.orEmpty().filterNot { isSliveNoiseTag(it) }
 
         val catCollapsed = normalize(rawCategory)
         val seriesCollapsed = normalize(rawSeries)
@@ -1097,7 +1107,7 @@ class LiveWallpaperRepository(
             val seriesNorm = normalize(rawSeries)
             val exactSeries = working.filter { indexed ->
                 indexed.seriesCollapsed == seriesNorm ||
-                    (indexed.seriesCollapsed.isEmpty() && indexed.catCollapsed == seriesNorm)
+                        (indexed.seriesCollapsed.isEmpty() && indexed.catCollapsed == seriesNorm)
             }
             working = if (exactSeries.isNotEmpty()) {
                 exactSeries
@@ -1124,11 +1134,11 @@ class LiveWallpaperRepository(
         }
 
         // 4. Free-text query or Color palette synonym OR filter
-        val cleanedQuery = filterState.query.trim().removePrefix("#").trim()
+        val cleanedQuery = sanitizeWallpaperDisplayTitle(filterState.query.trim().removePrefix("#").trim())
         val collapsedQuery = normalize(cleanedQuery)
         val isAllText = collapsedQuery.isEmpty() ||
-            collapsedQuery == "hometrending" ||
-            collapsedQuery == "all"
+                collapsedQuery == "hometrending" ||
+                collapsedQuery == "all"
         if (isAllText) return working.map { it.item }
 
         if (filterState.isColorSearch) {
@@ -1210,8 +1220,8 @@ class LiveWallpaperRepository(
         val cleaned = rawQuery.trim().removePrefix("#").trim()
         val collapsedQuery = normalize(cleaned)
         val isAllQuery = collapsedQuery.isEmpty() ||
-            collapsedQuery == "hometrending" ||
-            collapsedQuery == "all"
+                collapsedQuery == "hometrending" ||
+                collapsedQuery == "all"
 
         if (isAllQuery) return items
         return filterAndRankIndexed(resolveIndexedPool(items), rawQuery).map { it.item }
@@ -1221,11 +1231,11 @@ class LiveWallpaperRepository(
         pool: List<IndexedLiveItem>,
         rawQuery: String,
     ): List<IndexedLiveItem> {
-        val cleaned = rawQuery.trim().removePrefix("#").trim()
+        val cleaned = sanitizeWallpaperDisplayTitle(rawQuery.trim().removePrefix("#").trim())
         val collapsedQuery = normalize(cleaned)
         val isAllQuery = collapsedQuery.isEmpty() ||
-            collapsedQuery == "hometrending" ||
-            collapsedQuery == "all"
+                collapsedQuery == "hometrending" ||
+                collapsedQuery == "all"
 
         if (isAllQuery) return pool
 
@@ -1294,14 +1304,14 @@ class LiveWallpaperRepository(
         if (queryTokens.isNotEmpty()) {
             val allTokensMatched = queryTokens.all { qTok ->
                 indexed.fieldTokens.any { fTok -> fTok.contains(qTok) } ||
-                    indexed.combinedCollapsed.contains(qTok) ||
-                    matchesExactSynonym(
-                        qTok,
-                        indexed.catCollapsed,
-                        indexed.seriesCollapsed,
-                        indexed.titleCollapsed,
-                        indexed.tagCollapsedList,
-                    )
+                        indexed.combinedCollapsed.contains(qTok) ||
+                        matchesExactSynonym(
+                            qTok,
+                            indexed.catCollapsed,
+                            indexed.seriesCollapsed,
+                            indexed.titleCollapsed,
+                            indexed.tagCollapsedList,
+                        )
             }
             if (allTokensMatched) {
                 return 65
@@ -1359,9 +1369,9 @@ class LiveWallpaperRepository(
             if (!queryInGroup) return@any false
             group.any { alias ->
                 catCollapsed.contains(alias) ||
-                    seriesCollapsed.contains(alias) ||
-                    titleCollapsed.contains(alias) ||
-                    tagCollapsedList.any { it.contains(alias) }
+                        seriesCollapsed.contains(alias) ||
+                        titleCollapsed.contains(alias) ||
+                        tagCollapsedList.any { it.contains(alias) }
             }
         }
     }
@@ -1381,9 +1391,9 @@ class LiveWallpaperRepository(
             if (!queryInGroup) return@any false
             group.any { alias ->
                 catCollapsed.contains(alias) ||
-                    seriesCollapsed.contains(alias) ||
-                    titleCollapsed.contains(alias) ||
-                    tagCollapsedList.any { it.contains(alias) }
+                        seriesCollapsed.contains(alias) ||
+                        titleCollapsed.contains(alias) ||
+                        tagCollapsedList.any { it.contains(alias) }
             }
         }
     }

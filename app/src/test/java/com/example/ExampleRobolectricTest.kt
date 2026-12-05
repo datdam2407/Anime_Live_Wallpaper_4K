@@ -155,8 +155,8 @@ class ExampleRobolectricTest {
                     pickerLaunchTimeMs = launchTimeMs,
                 ),
             )
-            // Also confirms spatial alias switching when alternate spatial service was requested
-            assertTrue(
+            // Strict per-service receipt isolation: spatialAlt MUST NOT be falsely confirmed by spatialPrimary receipt
+            assertFalse(
                 LiveWallpaperHelper.wasLiveWallpaperApplied(
                     context = context,
                     resultCode = android.app.Activity.RESULT_CANCELED,

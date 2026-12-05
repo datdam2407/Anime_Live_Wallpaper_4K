@@ -83,8 +83,8 @@ open class AnimeLiveWallpaperService : WallpaperService() {
         private const val TAG = "AnimeLiveWallpaper"
         private const val WATCHDOG_TIMEOUT_MS = 2_200L
         private const val TRANSIENT_RECOVERY_RESET_MS = 30_000L
-        private const val SURFACE_DETACH_TIMEOUT_MS = 250L
-        private const val PLAYER_RELEASE_TIMEOUT_MS = 250L
+        private const val SURFACE_DETACH_TIMEOUT_MS = 600L
+        private const val PLAYER_RELEASE_TIMEOUT_MS = 1_500L
         private const val DECODER_HANDOFF_TIMEOUT_MS = 300L
         private const val INVISIBLE_RELEASE_DELAY_MS = 200L
 
@@ -122,9 +122,9 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             val competing = synchronized(activeEngines) {
                 activeEngines.filter { other ->
                     other !== current && (
-                        !other.isEngineCurrentlyVisible ||
-                            (other.isEnginePreviewSafe() && (!current.isEnginePreviewSafe() || other.engineSeq < current.engineSeq))
-                    )
+                            !other.isEngineCurrentlyVisible ||
+                                    (other.isEnginePreviewSafe() && (!current.isEnginePreviewSafe() || other.engineSeq < current.engineSeq))
+                            )
                 }
             }
             if (competing.isEmpty()) return
@@ -195,7 +195,7 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                 val recovered = liveDir.listFiles()
                     ?.filter {
                         it.name.endsWith(".mp4", ignoreCase = true) &&
-                            VideoCompatibilityInspector.isReliableLocalVideoFile(it, cacheDir, externalCacheDir)
+                                VideoCompatibilityInspector.isReliableLocalVideoFile(it, cacheDir, externalCacheDir)
                     }
                     ?.maxByOrNull { it.lastModified() }
                 if (recovered != null) return recovered
@@ -796,7 +796,6 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                         player.playWhenReady = false
                         player.pause()
                         player.stop()
-                        player.setVideoSurface(null)
                         player.clearVideoSurface()
                     }
                 }
@@ -815,7 +814,6 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             exoPlayer?.let { player ->
                 runCatching { player.playWhenReady = false }
                 runCatching { player.pause() }
-                runCatching { player.setVideoSurface(null) }
                 runCatching { player.clearVideoSurface() }
             }
             fallbackMediaPlayer?.let { mp ->
@@ -1051,7 +1049,7 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                 val (effectiveFile, inspected, posterBitmap) = withContext(Dispatchers.IO) {
                     val compatible = selectCompatibleFileForStage(file)
                     val poster = if ((shouldPaintPreFrame ||
-                            (cachedPosterBitmap?.isRecycled == false && cachedPosterKey == compatible.absolutePath)) &&
+                                (cachedPosterBitmap?.isRecycled == false && cachedPosterKey == compatible.absolutePath)) &&
                         surface.isValid &&
                         !surfaceCpuLocked
                     ) {
@@ -1065,7 +1063,7 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                     return@launch
                 }
                 val useSoftwareSelector = recoveryStage >= STAGE_EXO_SOFTWARE ||
-                    (inspected?.shouldPreferSoftwareDecoderFirst(deviceProfile) == true)
+                        (inspected?.shouldPreferSoftwareDecoderFirst(deviceProfile) == true)
                 val (maxW, maxH) = getPhysicalOrSurfaceResolution()
                 val posted = postToPlayerThread { playerLooper ->
                     if (surfaceToken.get() != expectedToken || isEngineDestroyed) return@postToPlayerThread
@@ -1200,7 +1198,7 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                                 lastDecoderErrorAtMs = SystemClock.elapsedRealtime()
                                 Log.e(
                                     TAG,
-                                    "ExoPlayer error (stage=$recoveryStage, sw=$useSoftwareSelector, code=${error.errorCodeName})",
+                                    "ExoPlayer error (stage=recoveryStage,sw=useSoftwareSelector, code=${error.errorCodeName})",
                                     error,
                                 )
                                 engineScope.launch { handlePlayerFailure(error) }
@@ -1299,7 +1297,7 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                     }
                     mp.setOnErrorListener { _, what, extra ->
                         lastDecoderErrorAtMs = SystemClock.elapsedRealtime()
-                        Log.e(TAG, "Platform MediaPlayer error what=$what extra=$extra")
+                        Log.e(TAG, "Platform MediaPlayer error what=whatextra=extra")
                         engineScope.launch { handlePlayerFailure(null) }
                         true
                     }
@@ -1491,10 +1489,10 @@ open class AnimeLiveWallpaperService : WallpaperService() {
 
                 val nowFrames = active.videoDecoderCounters?.renderedOutputBufferCount ?: 0
                 val stalled = active.playWhenReady &&
-                    active.playbackState != Player.STATE_ENDED &&
-                    !hasRenderedFirstFrame &&
-                    !hadFirstFrameBeforeWait &&
-                    nowFrames <= baselineFrames
+                        active.playbackState != Player.STATE_ENDED &&
+                        !hasRenderedFirstFrame &&
+                        !hadFirstFrameBeforeWait &&
+                        nowFrames <= baselineFrames
 
                 if (stalled) {
                     lastDecoderErrorAtMs = SystemClock.elapsedRealtime()
@@ -1502,7 +1500,7 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                     Log.w(
                         TAG,
                         "Watchdog detected 0 rendered frames after ${WATCHDOG_TIMEOUT_MS}ms " +
-                            "(stage=$recoveryStage, state=$stalledState); escalating decoder fallback.",
+                                "(stage=recoveryStage,state=stalledState); escalating decoder fallback.",
                     )
                     engineScope.launch {
                         val holder = surfaceHolder ?: return@launch
@@ -1557,6 +1555,7 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                 if (surfaceToken.get() != expectedToken || !inStaticCanvasFallbackMode || !surface.isValid) {
                     return@launch
                 }
+                val allowCpuCanvasLock = recoveryStage >= STAGE_STATIC_CANVAS_FALLBACK
                 if (!surfaceCpuLocked && bitmap != null && !bitmap.isRecycled) {
                     val posted = postToPlayerThread {
                         if (surfaceToken.get() != expectedToken || isEngineDestroyed || !inStaticCanvasFallbackMode || !surface.isValid) {
@@ -1566,12 +1565,12 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                         if (!surfaceCpuLocked && attachedSurface == null && !hasActivePlayer && !bitmap.isRecycled) {
                             glesOk = renderGlesPrePlaybackFrameOnPlayerThread(surface, bitmap)
                         }
-                        if (!glesOk && surfaceToken.get() == expectedToken && inStaticCanvasFallbackMode && surface.isValid) {
+                        if (!glesOk && allowCpuCanvasLock && surfaceToken.get() == expectedToken && inStaticCanvasFallbackMode && surface.isValid) {
                             surfaceCpuLocked = true
                             LiveWallpaperStaticFallback.drawFallbackToCanvas(holder, bitmap)
                         }
                     }
-                    if (!posted) {
+                    if (!posted && allowCpuCanvasLock) {
                         withContext(Dispatchers.IO) {
                             if (surfaceToken.get() == expectedToken && inStaticCanvasFallbackMode && surface.isValid) {
                                 surfaceCpuLocked = true
@@ -1579,7 +1578,7 @@ open class AnimeLiveWallpaperService : WallpaperService() {
                             }
                         }
                     }
-                } else {
+                } else if (allowCpuCanvasLock || surfaceCpuLocked) {
                     withContext(Dispatchers.IO) {
                         if (surfaceToken.get() == expectedToken && inStaticCanvasFallbackMode && surface.isValid) {
                             surfaceCpuLocked = true
@@ -1661,9 +1660,22 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             configuredPath: String? = latestDataStorePath,
             configuredUpdatedAt: Long = latestDataStoreUpdatedAt,
         ): File? {
-            val hasBoundSlot = MediaDownloadManager.hasBoundServiceSlot(applicationContext, serviceClassName)
-            val activeFile = MediaDownloadManager.getActiveLiveVideoFile(applicationContext, serviceClassName)
-            val prefsUpdatedAt = MediaDownloadManager.getActiveLiveUpdatedAt(applicationContext, serviceClassName)
+            val isPreviewMode = isEnginePreviewSafe()
+            val hasBoundSlot = MediaDownloadManager.hasBoundServiceSlot(
+                context = applicationContext,
+                serviceClassName = serviceClassName,
+                isPreview = isPreviewMode,
+            )
+            val activeFile = MediaDownloadManager.getActiveLiveVideoFile(
+                context = applicationContext,
+                serviceClassName = serviceClassName,
+                isPreview = isPreviewMode,
+            )
+            val prefsUpdatedAt = MediaDownloadManager.getActiveLiveUpdatedAt(
+                context = applicationContext,
+                serviceClassName = serviceClassName,
+                isPreview = isPreviewMode,
+            )
             return resolvePreferredLiveFile(
                 configuredPath = if (hasBoundSlot) null else configuredPath,
                 configuredUpdatedAt = if (hasBoundSlot) 0L else configuredUpdatedAt,
@@ -1702,7 +1714,6 @@ open class AnimeLiveWallpaperService : WallpaperService() {
             exoPlayer?.apply {
                 runCatching { playWhenReady = false }
                 runCatching { stop() }
-                runCatching { setVideoSurface(null) }
                 runCatching { clearVideoSurface() }
             }
             fallbackMediaPlayer?.apply {

@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import com.example.domain.model.AppWallpaper
+import com.example.domain.model.sanitizeWallpaperDisplayTitle
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 
@@ -38,7 +39,7 @@ data class LiveWallpaperItem(
         val safePreview = normalizeMediaUrl(previewUrl) ?: safeFull
         val safeCategory = category?.trim().orEmpty().ifEmpty { "Anime Live" }
         val safeSeries = series?.trim()?.takeIf { it.isNotEmpty() } ?: safeCategory
-        val safeTitle = title?.trim().orEmpty().ifEmpty { safeSeries }
+        val safeTitle = title?.let { sanitizeWallpaperDisplayTitle(it) }?.takeIf { it.isNotEmpty() } ?: safeSeries
 
         return AppWallpaper(
             id = safeId,

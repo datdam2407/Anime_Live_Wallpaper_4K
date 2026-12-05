@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "290892398047",
+    "project_id": "kuro-anime-wallpaper",
+    "storage_bucket": "kuro-anime-wallpaper.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:290892398047:android:1d940b9a73e90d34aad86a",
+        "android_client_info": {
+          "package_name": "com.kuroanimelivewallpapers.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB45v_vnYEzbK4asJgJ3Dm6rimoTDA9gCg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

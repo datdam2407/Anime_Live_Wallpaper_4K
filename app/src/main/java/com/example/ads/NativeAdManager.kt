@@ -1,5 +1,6 @@
 package com.example.ads
 
+import android.app.ActivityManager
 import android.content.Context
 import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdLoader
@@ -253,7 +254,7 @@ class NativeAdBuffer<T>(
  * - Lock-free `onDestroy` invocation outside synchronized sections
  */
 class NativeAdSlotCache<T : Any>(
-    private val maxEntries: Int = 12,
+    private val maxEntries: Int = NativeAdManager.MAX_CACHED_SLOTS,
     private val maxAgeMs: Long = AdMobConstants.NATIVE_AD_MAX_AGE_MS,
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
     private val onDestroy: (T) -> Unit,
@@ -379,21 +380,36 @@ class NativeAdManager(
     val adUnitId: String = BuildConfig.ADMOB_NATIVE_AD_UNIT_ID,
     val bufferSize: Int = AdMobConstants.NATIVE_AD_BUFFER_SIZE,
     private val canRequestAds: () -> Boolean = { true },
+    private val adConfigProvider: () -> RemoteAdConfig = { RemoteAdConfig.DEFAULT },
 ) {
     companion object {
-        private const val MAX_CACHED_SLOTS = 12
+        internal const val MAX_CACHED_SLOTS = 5
+        internal const val MAX_CACHED_SLOTS_LOW_RAM = 3
+
+        internal fun resolveMaxCachedSlots(isLowRamDevice: Boolean): Int {
+            return if (isLowRamDevice) MAX_CACHED_SLOTS_LOW_RAM else MAX_CACHED_SLOTS
+        }
     }
 
     private val context = appContext.applicationContext
+    private val isNativeAllowed: () -> Boolean = {
+        canRequestAds() && adConfigProvider().isNativeActive
+    }
+    internal val maxCachedSlots: Int = resolveMaxCachedSlots(
+        isLowRamDevice = runCatching {
+            (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
+        }.getOrDefault(false),
+    )
+
     private val slotCache = NativeAdSlotCache<NativeAd>(
-        maxEntries = MAX_CACHED_SLOTS,
+        maxEntries = maxCachedSlots,
         maxAgeMs = AdMobConstants.NATIVE_AD_MAX_AGE_MS,
         onDestroy = { ad -> ad.destroy() },
     )
 
     private val buffer = NativeAdBuffer<NativeAd>(
         bufferSize = bufferSize.coerceIn(1, 2),
-        canRequestAds = canRequestAds,
+        canRequestAds = isNativeAllowed,
         onDestroy = { ad -> ad.destroy() },
         startLoad = { onLoaded, onFailed -> loadNativeAd(onLoaded, onFailed) },
     )
@@ -402,22 +418,26 @@ class NativeAdManager(
         get() = buffer.bufferedCount
 
     fun preloadBuffer() {
+        if (!adConfigProvider().isNativeActive) {
+            clearCachedAds()
+            return
+        }
         if (!canRequestAds()) return
         buffer.preloadBuffer()
     }
 
     fun popAd(): NativeAd? {
-        if (!canRequestAds()) return null
+        if (!isNativeAllowed()) return null
         return buffer.popAd()
     }
 
     fun getCachedSlotAd(slotKey: String, ownerToken: Any? = null): NativeAd? {
-        if (!canRequestAds()) return null
+        if (!isNativeAllowed()) return null
         return slotCache.get(slotKey = slotKey, ownerToken = ownerToken)
     }
 
     fun putCachedSlotAd(slotKey: String, ad: NativeAd, ownerToken: Any? = null) {
-        if (!canRequestAds()) {
+        if (!isNativeAllowed()) {
             ad.destroy()
             return
         }
@@ -432,6 +452,11 @@ class NativeAdManager(
         onLoaded: (NativeAd) -> Unit,
         onFailed: () -> Unit,
     ): () -> Unit {
+        if (!adConfigProvider().isNativeActive) {
+            clearCachedAds()
+            onFailed()
+            return {}
+        }
         if (!canRequestAds()) {
             onFailed()
             return {}
@@ -455,7 +480,7 @@ class NativeAdManager(
         onLoaded: (NativeAd) -> Unit,
         onFailed: () -> Unit,
     ) {
-        if (!canRequestAds()) {
+        if (!isNativeAllowed()) {
             onFailed()
             return
         }
@@ -470,7 +495,7 @@ class NativeAdManager(
         runCatching {
             val loader = AdLoader.Builder(context, adUnitId)
                 .forNativeAd { nativeAd ->
-                    if (!canRequestAds()) {
+                    if (!isNativeAllowed()) {
                         nativeAd.destroy()
                         onFailed()
                     } else {

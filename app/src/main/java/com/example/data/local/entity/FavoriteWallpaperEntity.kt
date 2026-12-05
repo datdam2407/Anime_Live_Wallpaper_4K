@@ -21,4 +21,3 @@ data class FavoriteWallpaperEntity(
     val previewVideoUrl: String? = null,
     val extraUrlsCsv: String = "",
 )
-

@@ -69,7 +69,7 @@ object UserFacingErrorMapper {
         if (throwable != null && BuildConfig.DEBUG) {
             runCatching {
                 val contextPrefix = debugContext?.takeIf { it.isNotBlank() }?.let { "$it: " }.orEmpty()
-                Log.e(tag, "$contextPrefix${throwable.javaClass.simpleName}: ${throwable.message}", throwable)
+                Log.e(tag, "contextPrefix{throwable.javaClass.simpleName}: ${throwable.message}", throwable)
             }
         }
 
@@ -82,7 +82,7 @@ object UserFacingErrorMapper {
                 is UnknownHostException,
                 is ConnectException,
                 is NoRouteToHostException,
-                -> return NO_INTERNET_MESSAGE
+                    -> return NO_INTERNET_MESSAGE
 
                 is SocketTimeoutException -> return TIMEOUT_MESSAGE
             }

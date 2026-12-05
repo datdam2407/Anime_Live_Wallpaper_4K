@@ -570,8 +570,8 @@ class WallpaperRepository(
         val rawQuery = staticFilter?.searchQuery?.trim()?.takeIf { it.isNotEmpty() }
             ?: normalizedQuery.takeIf {
                 !it.equals(HOME_TRENDING_KEY, ignoreCase = true) &&
-                    (category == null || !it.equals(category, ignoreCase = true)) &&
-                    (tag == null || !it.removePrefix("#").equals(tag, ignoreCase = true))
+                        (category == null || !it.equals(category, ignoreCase = true)) &&
+                        (tag == null || !it.removePrefix("#").equals(tag, ignoreCase = true))
             }
             ?: ""
         return Triple(rawQuery, category, tag)
@@ -661,7 +661,7 @@ class WallpaperRepository(
                 }
                 if (isEffectiveHome) {
                     if (BuildConfig.DEBUG) {
-                        runCatching { Log.w("LIVE_DEBUG", "R2 Live catalog returned 0 items for $query (page=$page)") }
+                        runCatching { Log.w("LIVE_DEBUG", "R2 Live catalog returned 0 items for query(page=page)") }
                     }
                     return@coroutineScope WallpaperFetchResult(
                         wallpapers = staleCache.map { it.toDomain() },
@@ -685,7 +685,7 @@ class WallpaperRepository(
             }.onFailure { err ->
                 if (BuildConfig.DEBUG) {
                     runCatching {
-                        Log.e("LIVE_DEBUG", "R2 Live catalog fetch failed (query=$query, page=$page): ${err.message}", err)
+                        Log.e("LIVE_DEBUG", "R2 Live catalog fetch failed (query=query,page=page): ${err.message}", err)
                     }
                 }
                 if (staleCache.isNotEmpty()) {
@@ -914,7 +914,7 @@ class WallpaperRepository(
         page: Int,
     ): String {
         val type = if (isLive) "live" else "static_v3"
-        return "$type:${query.lowercase()}:${filter.resolution.name}:${filter.sort.name}:${filter.ratio.name}:p$page"
+        return "type:{query.lowercase()}:filter.resolution.name:{filter.sort.name}:filter.ratio.name:ppage"
     }
 
     private fun CachedWallpaperEntity.toDomain(): AppWallpaper = AppWallpaper(

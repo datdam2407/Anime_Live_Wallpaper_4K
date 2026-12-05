@@ -622,7 +622,7 @@ fun SetupWallpaperScreen(
                         icon = KuroIcons.StayCurrentPortrait,
                         iconTint = CyberCyan,
                         title = stringResource(id = R.string.setup_wallpaper_portrait),
-                        subtitle = "$portraitQualityLabel, ${portraitWidth}x${portraitHeight}px",
+                        subtitle = "$portraitQualityLabel, portraitWidthx{portraitHeight}px",
                         showAdBadge = true,
                         onClick = {
                             showDownloadSheet = false
@@ -727,7 +727,11 @@ private fun PhonePreviewFrame(
             .size(540, 1080)
             .precision(Precision.INEXACT)
             .scale(Scale.FILL)
-            .allowHardware(false)
+            .apply {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                    allowHardware(false)
+                }
+            }
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .crossfade(false)
@@ -1034,7 +1038,11 @@ private fun FilterThumbnailTile(
             .size(180, 180)
             .precision(Precision.INEXACT)
             .scale(Scale.FILL)
-            .allowHardware(false)
+            .apply {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                    allowHardware(false)
+                }
+            }
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .crossfade(false)
@@ -1244,7 +1252,7 @@ private fun resolveDevicePortraitResolution(context: Context): Pair<Int, Int> {
 private fun buildOriginalResolutionSubtitle(wallpaper: AppWallpaper): String {
     val w = wallpaper.width.coerceAtLeast(1)
     val h = wallpaper.height.coerceAtLeast(1)
-    val base = "Original, ${w}x${h}px"
+    val base = "Original, wx{h}px"
     val sizeMb = wallpaper.sizeMb
     return if (sizeMb != null && sizeMb > 0.0) {
         "$base · ${String.format(Locale.US, "%.1f MB", sizeMb)}"

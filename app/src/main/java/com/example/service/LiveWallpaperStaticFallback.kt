@@ -56,7 +56,7 @@ object LiveWallpaperStaticFallback {
         val parent = videoFile.parentFile ?: File(".")
         if (!parent.exists()) parent.mkdirs()
         val base = videoFile.nameWithoutExtension.removeSuffix("_compat")
-        return File(parent, "$base$POSTER_SUFFIX")
+        return File(parent, "basePOSTER_SUFFIX")
     }
 
     /**
@@ -379,7 +379,6 @@ object LiveWallpaperStaticFallback {
             GLES20.glUniform1i(uTex, 0)
 
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-            GLES20.glFinish()
             EGL14.eglSwapBuffers(display, eglSurface)
         } catch (_: Throwable) {
             false

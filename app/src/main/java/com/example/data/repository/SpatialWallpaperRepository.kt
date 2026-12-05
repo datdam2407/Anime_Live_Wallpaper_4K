@@ -12,6 +12,8 @@ import com.example.domain.model.SearchSuggestionType
 import com.example.domain.model.SpatialCatalogResponse
 import com.example.domain.model.SpatialWallpaperDto
 import com.example.domain.model.SpatialWallpaperItem
+import com.example.domain.model.extractRecurringTitleKeywords
+import com.example.domain.model.sanitizeWallpaperDisplayTitle
 import com.example.domain.model.toSearchKey
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.CancellationException
@@ -63,7 +65,7 @@ class SpatialWallpaperRepository(
             "https://raw.githubusercontent.com/datdam2407/kuro-wallpaper-data/main/3d_spatial_wallpapers_v1.json"
         const val DEFAULT_DISK_CACHE_FILE_NAME = "spatial_3d_catalog_cache_v1.json"
         const val CATALOG_FRESH_TTL_MS = 6L * 60L * 60L * 1000L // 6 hours
-        private val TOKEN_SPLIT_REGEX = Regex("\\s+")
+        private val TOKEN_SPLIT_REGEX = Regex("[^a-z0-9]+")
 
         private val moshi: Moshi by lazy { Moshi.Builder().build() }
         private val responseAdapter by lazy { moshi.adapter(SpatialCatalogResponse::class.java) }
@@ -112,13 +114,14 @@ class SpatialWallpaperRepository(
 
     /**
      * Autocomplete suggestions strictly over the in-memory `SpatialWallpaperRepository` catalog,
-     * scanning `title` and `tags` (`startsWith` ranked ahead of `contains`).
+     * scanning sanitized titles, explicit tags, recurring title keywords (>= 3 chars, frequency >= 2),
+     * and tones (`startsWith` ranked ahead of `contains`).
      */
     fun getSearchSuggestions(
         rawInput: String,
         limit: Int = 8,
     ): List<LiveSearchSuggestion> {
-        val cleaned = rawInput.trim().removePrefix("#").trim()
+        val cleaned = sanitizeWallpaperDisplayTitle(rawInput.trim().removePrefix("#").trim())
         if (cleaned.isEmpty() || limit <= 0) return emptyList()
         val source = rawItems
         if (source.isEmpty()) return emptyList()
@@ -128,27 +131,49 @@ class SpatialWallpaperRepository(
         val seenKeys = HashSet<String>()
         val tagStartsWith = ArrayList<LiveSearchSuggestion>()
         val tagContains = ArrayList<LiveSearchSuggestion>()
+        val toneStartsWith = ArrayList<LiveSearchSuggestion>()
+        val toneContains = ArrayList<LiveSearchSuggestion>()
         val titleStartsWith = ArrayList<LiveSearchSuggestion>()
         val titleContains = ArrayList<LiveSearchSuggestion>()
 
-        // 1. Tag suggestions
+        // 1. Explicit tag suggestions + tone counts
         val tagCounts = LinkedHashMap<String, Int>()
+        val toneCounts = LinkedHashMap<String, Int>()
         for (item in source) {
+            val tone = item.tone?.trim()?.lowercase().orEmpty()
+            if (tone.isNotEmpty()) {
+                toneCounts[tone] = (toneCounts[tone] ?: 0) + 1
+            }
             for (tag in item.tags) {
-                val cleanTag = tag.trim().lowercase()
+                val cleanTag = tag.trim().removePrefix("#").trim().lowercase()
                 if (cleanTag.isNotEmpty()) {
                     tagCounts[cleanTag] = (tagCounts[cleanTag] ?: 0) + 1
                 }
             }
         }
-        for ((tag, count) in tagCounts) {
+        // Supplement with recurring theme keywords extracted from sanitized titles (for JSON items without tags)
+        val recurringKeywords = extractRecurringTitleKeywords(
+            titles = source.map { it.title },
+            minLength = 3,
+            minFrequency = 2,
+        )
+        for ((keyword, count) in recurringKeywords) {
+            if (keyword !in tagCounts) {
+                tagCounts[keyword] = count
+            }
+        }
+
+        val sortedTags = tagCounts.entries.sortedWith(
+            compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key },
+        )
+        for ((tag, count) in sortedTags) {
             val tagKey = tag.toSearchKey()
             val isStartsWith = tag.startsWith(queryLower) ||
-                (queryKey.isNotEmpty() && tagKey.startsWith(queryKey))
+                    (queryKey.isNotEmpty() && tagKey.startsWith(queryKey))
             val isContains = !isStartsWith && (
-                tag.contains(queryLower) ||
-                    (queryKey.isNotEmpty() && tagKey.contains(queryKey))
-                )
+                    tag.contains(queryLower) ||
+                            (queryKey.isNotEmpty() && tagKey.contains(queryKey))
+                    )
             if (!isStartsWith && !isContains) continue
             if (!seenKeys.add("tag:$tag")) continue
             val suggestion = LiveSearchSuggestion(
@@ -160,19 +185,40 @@ class SpatialWallpaperRepository(
             if (isStartsWith) tagStartsWith.add(suggestion) else tagContains.add(suggestion)
         }
 
-        // 2. Title suggestions
+        // 2. Tone suggestions ("dark" / "light")
+        for ((tone, count) in toneCounts) {
+            val toneKey = tone.toSearchKey()
+            val isStartsWith = tone.startsWith(queryLower) ||
+                    (queryKey.isNotEmpty() && toneKey.startsWith(queryKey))
+            val isContains = !isStartsWith && (
+                    tone.contains(queryLower) ||
+                            (queryKey.isNotEmpty() && toneKey.contains(queryKey))
+                    )
+            if (!isStartsWith && !isContains) continue
+            if (!seenKeys.add("tag:$tone")) continue
+            val displayTone = tone.replaceFirstChar { it.uppercaseChar() }
+            val suggestion = LiveSearchSuggestion(
+                label = displayTone,
+                query = tone,
+                type = SearchSuggestionType.TAG,
+                count = count,
+            )
+            if (isStartsWith) toneStartsWith.add(suggestion) else toneContains.add(suggestion)
+        }
+
+        // 3. Sanitized title suggestions
         for (item in source) {
-            val title = item.title.trim()
+            val title = sanitizeWallpaperDisplayTitle(item.title)
             if (title.isEmpty()) continue
             val titleLower = title.lowercase()
             if ("title:$titleLower" in seenKeys) continue
             val titleKey = title.toSearchKey()
             val isStartsWith = titleLower.startsWith(queryLower) ||
-                (queryKey.isNotEmpty() && titleKey.startsWith(queryKey))
+                    (queryKey.isNotEmpty() && titleKey.startsWith(queryKey))
             val isContains = !isStartsWith && (
-                titleLower.contains(queryLower) ||
-                    (queryKey.isNotEmpty() && titleKey.contains(queryKey))
-                )
+                    titleLower.contains(queryLower) ||
+                            (queryKey.isNotEmpty() && titleKey.contains(queryKey))
+                    )
             if (!isStartsWith && !isContains) continue
             seenKeys.add("title:$titleLower")
             val suggestion = LiveSearchSuggestion(
@@ -193,40 +239,62 @@ class SpatialWallpaperRepository(
         }
         appendAll(titleStartsWith)
         appendAll(tagStartsWith)
+        appendAll(toneStartsWith)
         appendAll(titleContains)
         appendAll(tagContains)
+        appendAll(toneContains)
         return combined
     }
 
     /**
-     * Filters 3D Spatial wallpapers directly in RAM by `title` and `tags`
-     * (multi-token AND + [toSearchKey]).
+     * Filters 3D Spatial wallpapers directly in RAM by sanitized `title`, `tone`, `category`
+     * (`3d`, `spatial`, `3d spatial`), explicit `tags`, and [ColorBucketMask] derived from
+     * `dominantColor` + `tone` (multi-token AND + [toSearchKey]).
      */
     fun searchSpatialWallpapers(rawQuery: String): List<SpatialWallpaperItem> {
-        val cleaned = rawQuery.trim().removePrefix("#").trim()
+        val cleaned = sanitizeWallpaperDisplayTitle(rawQuery.trim().removePrefix("#").trim())
         val source = rawItems
         if (cleaned.isEmpty() || source.isEmpty()) return source
 
-        val tokens = cleaned.split(TOKEN_SPLIT_REGEX)
-            .map { it.trim() }
+        val fullLower = cleaned.lowercase()
+        val fullColorMask = ColorBucketMask.maskForColorQuery(fullLower)
+        val tokens = fullLower.split(TOKEN_SPLIT_REGEX)
             .filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return source
 
         return source.filter { item ->
-            val titleLower = item.title.lowercase()
-            val titleKey = item.title.toSearchKey()
+            val cleanTitle = sanitizeWallpaperDisplayTitle(item.title)
+            val titleLower = cleanTitle.lowercase()
+            val titleKey = cleanTitle.toSearchKey()
+            val categoryLower = item.category.trim().lowercase().ifEmpty { "3d spatial" }
+            val categoryKey = categoryLower.toSearchKey()
+            val toneLower = item.tone?.trim()?.lowercase().orEmpty()
+            val toneKey = item.tone?.toSearchKey().orEmpty()
             val tagsLower = item.tags.map { it.lowercase() }
             val tagKeys = item.tags.map { it.toSearchKey() }
+            val itemColorMask = ColorBucketMask.fromHexAndTone(item.dominantColor, item.tone)
 
-            tokens.all { token ->
-                val tokenLower = token.lowercase()
-                val tokenKey = token.toSearchKey()
+            if (fullColorMask != 0 && (itemColorMask and fullColorMask) != 0) {
+                return@filter true
+            }
+
+            tokens.all { tokenLower ->
+                val tokenKey = tokenLower.toSearchKey()
+                val tokenColorMask = ColorBucketMask.maskForColorQuery(tokenLower)
                 titleLower.contains(tokenLower) ||
-                    tagsLower.any { it.contains(tokenLower) } ||
-                    (tokenKey.isNotEmpty() && (
-                        titleKey.contains(tokenKey) ||
-                            tagKeys.any { it.contains(tokenKey) }
-                        ))
+                        toneLower.contains(tokenLower) ||
+                        categoryLower.contains(tokenLower) ||
+                        tokenLower == "3d" ||
+                        tokenLower == "spatial" ||
+                        tagsLower.any { it.contains(tokenLower) } ||
+                        (tokenColorMask != 0 && (itemColorMask and tokenColorMask) != 0) ||
+                        (tokenKey.isNotEmpty() && (
+                                titleKey.contains(tokenKey) ||
+                                        toneKey.contains(tokenKey) ||
+                                        categoryKey.contains(tokenKey) ||
+                                        tokenKey == "3dspatial" ||
+                                        tagKeys.any { it.contains(tokenKey) }
+                                ))
             }
         }
     }
@@ -343,7 +411,7 @@ class SpatialWallpaperRepository(
         }.getOrNull()
         if (!primary.isNullOrEmpty()) return primary to null
 
-        val fallbackUrl = if (forceRefresh) "$FALLBACK_URL?t=${clock()}" else FALLBACK_URL
+        val fallbackUrl = if (forceRefresh) "FALLBACKURL?t={clock()}" else FALLBACK_URL
         val fallback = runCatching {
             executeStreamedCatalogRequest(url = fallbackUrl, forceNetwork = forceRefresh)
         }.onFailure { err ->

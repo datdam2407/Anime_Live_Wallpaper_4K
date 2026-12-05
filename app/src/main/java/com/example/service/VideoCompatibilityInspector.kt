@@ -110,15 +110,15 @@ data class DeviceHardwareProfile(
             }.lowercase()
 
             return combinedHw.contains("mediatek") ||
-                combinedHw.contains("unisoc") ||
-                combinedHw.contains("spreadtrum") ||
-                combinedHw.contains("allwinner") ||
-                combinedHw.contains("rockchip") ||
-                combinedHw.contains("powervr") ||
-                MTK_MODEL_TOKEN_REGEX.containsMatchIn(combinedHw) ||
-                ALLWINNER_SUNXI_REGEX.containsMatchIn(combinedHw) ||
-                UNISOC_CHIP_REGEX.containsMatchIn(combinedHw) ||
-                ROCKCHIP_CHIP_REGEX.containsMatchIn(combinedHw)
+                    combinedHw.contains("unisoc") ||
+                    combinedHw.contains("spreadtrum") ||
+                    combinedHw.contains("allwinner") ||
+                    combinedHw.contains("rockchip") ||
+                    combinedHw.contains("powervr") ||
+                    MTK_MODEL_TOKEN_REGEX.containsMatchIn(combinedHw) ||
+                    ALLWINNER_SUNXI_REGEX.containsMatchIn(combinedHw) ||
+                    UNISOC_CHIP_REGEX.containsMatchIn(combinedHw) ||
+                    ROCKCHIP_CHIP_REGEX.containsMatchIn(combinedHw)
         }
     }
 }
@@ -223,7 +223,7 @@ object VideoCompatibilityInspector {
         val filePath = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
         val dirPath = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
             .trimEnd(File.separatorChar)
-        return filePath == dirPath || filePath.startsWith("$dirPath${File.separatorChar}")
+        return filePath == dirPath || filePath.startsWith("dirPath{File.separatorChar}")
     }
 
     /**
@@ -239,10 +239,10 @@ object VideoCompatibilityInspector {
                 if (read <= 0) return@runCatching true
                 val ascii = String(header, 0, read, Charsets.ISO_8859_1).trimStart().lowercase()
                 ascii.startsWith("<!doctype") ||
-                    ascii.startsWith("<html") ||
-                    ascii.startsWith("<?xml") ||
-                    ascii.startsWith("{\"error") ||
-                    ascii.startsWith("access denied")
+                        ascii.startsWith("<html") ||
+                        ascii.startsWith("<?xml") ||
+                        ascii.startsWith("{\"error") ||
+                        ascii.startsWith("access denied")
             }
         }.getOrDefault(false)
     }
@@ -266,7 +266,7 @@ object VideoCompatibilityInspector {
      */
     fun inspectVideoFile(file: File): VideoCompatibilityReport? {
         if (!file.exists() || file.length() <= 0L) return null
-        val cacheKey = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+        val cacheKey = "file.absolutePath:{file.lastModified()}:${file.length()}"
         synchronized(reportCache) {
             reportCache.get(cacheKey)?.let { return it }
         }
@@ -291,13 +291,13 @@ object VideoCompatibilityInspector {
             val colorTransfer = format.getIntegerSafe(MediaFormat.KEY_COLOR_TRANSFER, -1)
 
             val isHdrTransfer = colorTransfer == MediaFormat.COLOR_TRANSFER_ST2084 ||
-                colorTransfer == MediaFormat.COLOR_TRANSFER_HLG
+                    colorTransfer == MediaFormat.COLOR_TRANSFER_HLG
             val isTenBitProfile = (mime == MediaFormat.MIMETYPE_VIDEO_AVC &&
-                profile == MediaCodecInfo.CodecProfileLevel.AVCProfileHigh10) ||
-                (mime == MediaFormat.MIMETYPE_VIDEO_HEVC &&
-                    (profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
-                        profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 ||
-                        profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus))
+                    profile == MediaCodecInfo.CodecProfileLevel.AVCProfileHigh10) ||
+                    (mime == MediaFormat.MIMETYPE_VIDEO_HEVC &&
+                            (profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
+                                    profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 ||
+                                    profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus))
 
             val (hwSupported, anySupported) = queryDecoderSupport(mime, width, height, fps)
             VideoCompatibilityReport(
@@ -340,10 +340,10 @@ object VideoCompatibilityInspector {
                 val videoCaps = caps.videoCapabilities ?: continue
                 val sizeOk = if (fps > 0) {
                     videoCaps.areSizeAndRateSupported(width, height, fps.toDouble()) ||
-                        videoCaps.areSizeAndRateSupported(height, width, fps.toDouble())
+                            videoCaps.areSizeAndRateSupported(height, width, fps.toDouble())
                 } else {
                     videoCaps.isSizeSupported(width, height) ||
-                        videoCaps.isSizeSupported(height, width)
+                            videoCaps.isSizeSupported(height, width)
                 }
                 if (sizeOk) {
                     anySupported = true
@@ -362,9 +362,9 @@ object VideoCompatibilityInspector {
         }
         val lower = name.lowercase()
         return lower.startsWith("omx.google.") ||
-            lower.startsWith("c2.android.") ||
-            lower.contains(".sw.") ||
-            lower.endsWith(".sw")
+                lower.startsWith("c2.android.") ||
+                lower.contains(".sw.") ||
+                lower.endsWith(".sw")
     }
 
     private fun MediaFormat.getIntegerSafe(key: String, defaultValue: Int): Int {

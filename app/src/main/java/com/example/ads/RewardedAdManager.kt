@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.example.analytics.KuroAnalytics
+import com.example.analytics.NoOpKuroAnalytics
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.FullScreenContentCallback
@@ -16,7 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Manages AdMob Rewarded Ads for unlocking full Original-resolution wallpaper downloads.
  *
- * Completely independent from [InterstitialAdManager]'s cooldown policy.
+ * Completely independent from [InterstitialAdManager]'s cooldown policy (still records full-screen
+ * impressions into [FullScreenAdGate] to enforce >= 120s gap before any subsequent Interstitial).
  * Always provides a graceful fallback: if no ad is loaded, consent is denied, or if the ad fails
  * to show, [onFallback] is triggered immediately so the user is never blocked from downloading.
  */
@@ -28,14 +31,25 @@ class RewardedAdManager(
     private val adMaxAgeMillis: Long = AdMobConstants.REWARDED_AD_MAX_AGE_MS,
     private val clockMillis: () -> Long = { SystemClock.elapsedRealtime() },
     private val customAdLoader: ((String, (RewardedAd) -> Unit, (LoadAdError?) -> Unit) -> Unit)? = null,
+    private val adConfigProvider: () -> RemoteAdConfig = { RemoteAdConfig.DEFAULT },
+    private val analytics: KuroAnalytics = NoOpKuroAnalytics,
 ) {
+    private val stateLock = Any()
+
+    @Volatile
     private var rewardedAd: RewardedAd? = null
+
+    @Volatile
     private var rewardedLoadedAtMs: Long = 0L
+
+    @Volatile
     private var isLoading: Boolean = false
+
+    private fun isRewardedActiveByRemote(): Boolean = adConfigProvider().isRewardedActive
 
     val isAdReady: Boolean
         get() {
-            if (!canRequestAds()) return false
+            if (!isRewardedActiveByRemote() || !canRequestAds()) return false
             discardExpiredAdIfNeeded()
             return rewardedAd != null
         }
@@ -43,22 +57,29 @@ class RewardedAdManager(
     internal fun isCachedAdExpired(
         nowMs: Long = if (rewardedLoadedAtMs > 0L) clockMillis() else 0L,
     ): Boolean {
-        if (rewardedLoadedAtMs <= 0L) return false
-        return (nowMs - rewardedLoadedAtMs) >= adMaxAgeMillis
+        val loadedAt = rewardedLoadedAtMs
+        if (loadedAt <= 0L) return false
+        return (nowMs - loadedAt) >= adMaxAgeMillis
     }
 
     private fun discardExpiredAdIfNeeded() {
-        if (rewardedLoadedAtMs <= 0L) return
-        val nowMs = clockMillis()
-        if (isCachedAdExpired(nowMs)) {
-            if (rewardedAd != null) {
-                runCatching {
-                    Log.d(TAG, "Discarding expired RewardedAd cached >= ${adMaxAgeMillis / 60_000L}m ago")
-                }
-                rewardedAd?.fullScreenContentCallback = null
+        val expiredAd: RewardedAd? = synchronized(stateLock) {
+            if (rewardedLoadedAtMs <= 0L) return@synchronized null
+            val nowMs = clockMillis()
+            if (isCachedAdExpired(nowMs)) {
+                val stale = rewardedAd
                 rewardedAd = null
+                rewardedLoadedAtMs = 0L
+                stale
+            } else {
+                null
             }
-            rewardedLoadedAtMs = 0L
+        }
+        if (expiredAd != null) {
+            runCatching {
+                Log.d(TAG, "Discarding expired RewardedAd cached >= ${adMaxAgeMillis / 60_000L}m ago")
+            }
+            expiredAd.fullScreenContentCallback = null
         }
     }
 
@@ -66,44 +87,67 @@ class RewardedAdManager(
      * Clears any cached RewardedAd and resets load state (e.g., on UMP consent revocation).
      */
     fun clearCachedAds() {
-        rewardedAd?.fullScreenContentCallback = null
-        rewardedAd = null
-        rewardedLoadedAtMs = 0L
-        isLoading = false
+        val clearedAd: RewardedAd? = synchronized(stateLock) {
+            val existing = rewardedAd
+            rewardedAd = null
+            rewardedLoadedAtMs = 0L
+            isLoading = false
+            existing
+        }
+        clearedAd?.fullScreenContentCallback = null
     }
 
     fun preload(context: Context? = appContext) {
+        if (!isRewardedActiveByRemote()) {
+            clearCachedAds()
+            return
+        }
         if (!canRequestAds()) return
-        discardExpiredAdIfNeeded()
-        if (rewardedAd != null || isLoading) return
         if (adUnitId.isBlank()) return
+        discardExpiredAdIfNeeded()
+
+        val shouldStartLoad = synchronized(stateLock) {
+            if (rewardedAd != null || isLoading) {
+                false
+            } else {
+                isLoading = true
+                true
+            }
+        }
+        if (!shouldStartLoad) return
 
         val loader = customAdLoader
         if (loader != null) {
-            isLoading = true
             loader(
                 adUnitId,
                 { ad ->
-                    isLoading = false
-                    if (!canRequestAds()) {
-                        rewardedAd = null
-                        rewardedLoadedAtMs = 0L
-                    } else {
-                        rewardedAd = ad
-                        rewardedLoadedAtMs = clockMillis()
+                    synchronized(stateLock) {
+                        isLoading = false
+                        if (!canRequestAds() || !isRewardedActiveByRemote()) {
+                            rewardedAd = null
+                            rewardedLoadedAtMs = 0L
+                        } else {
+                            rewardedAd = ad
+                            rewardedLoadedAtMs = clockMillis()
+                        }
                     }
                 },
                 { _ ->
-                    isLoading = false
-                    rewardedAd = null
-                    rewardedLoadedAtMs = 0L
+                    synchronized(stateLock) {
+                        isLoading = false
+                        rewardedAd = null
+                        rewardedLoadedAtMs = 0L
+                    }
                 },
             )
             return
         }
 
-        val ctx = context?.applicationContext ?: appContext ?: return
-        isLoading = true
+        val ctx = context?.applicationContext ?: appContext
+        if (ctx == null) {
+            synchronized(stateLock) { isLoading = false }
+            return
+        }
         try {
             val request = AdRequest.Builder().build()
             RewardedAd.load(
@@ -112,20 +156,24 @@ class RewardedAdManager(
                 request,
                 object : RewardedAdLoadCallback() {
                     override fun onAdLoaded(ad: RewardedAd) {
-                        isLoading = false
-                        if (!canRequestAds()) {
-                            rewardedAd = null
-                            rewardedLoadedAtMs = 0L
-                            return
+                        synchronized(stateLock) {
+                            isLoading = false
+                            if (!canRequestAds() || !isRewardedActiveByRemote()) {
+                                rewardedAd = null
+                                rewardedLoadedAtMs = 0L
+                                return
+                            }
+                            rewardedAd = ad
+                            rewardedLoadedAtMs = clockMillis()
                         }
-                        rewardedAd = ad
-                        rewardedLoadedAtMs = clockMillis()
                     }
 
                     override fun onAdFailedToLoad(loadError: LoadAdError) {
-                        isLoading = false
-                        rewardedAd = null
-                        rewardedLoadedAtMs = 0L
+                        synchronized(stateLock) {
+                            isLoading = false
+                            rewardedAd = null
+                            rewardedLoadedAtMs = 0L
+                        }
                         runCatching {
                             Log.w(
                                 TAG,
@@ -136,9 +184,11 @@ class RewardedAdManager(
                 },
             )
         } catch (err: Exception) {
-            isLoading = false
-            rewardedAd = null
-            rewardedLoadedAtMs = 0L
+            synchronized(stateLock) {
+                isLoading = false
+                rewardedAd = null
+                rewardedLoadedAtMs = 0L
+            }
             runCatching { Log.w(TAG, "Rewarded ad preload exception: ${err.message}") }
         }
     }
@@ -157,26 +207,40 @@ class RewardedAdManager(
         onRewardEarned: () -> Unit,
         onFallback: () -> Unit,
         onDismissedWithoutReward: () -> Unit = {},
+        featureName: String = "original_download",
     ) {
+        if (!isRewardedActiveByRemote()) {
+            clearCachedAds()
+            onFallback()
+            return
+        }
         if (!canRequestAds()) {
             onFallback()
             return
         }
         discardExpiredAdIfNeeded()
-        val ad = rewardedAd
+        val ad: RewardedAd? = synchronized(stateLock) {
+            val cached = rewardedAd
+            if (cached == null || activity == null || activity.isFinishing || activity.isDestroyed) {
+                null
+            } else {
+                rewardedAd = null
+                rewardedLoadedAtMs = 0L
+                cached
+            }
+        }
         if (ad == null || activity == null || activity.isFinishing || activity.isDestroyed) {
             preload(appContext)
             onFallback()
             return
         }
 
-        rewardedAd = null
-        rewardedLoadedAtMs = 0L
         val rewardEarned = AtomicBoolean(false)
         val callbackDispatched = AtomicBoolean(false)
 
         fun dispatchRewardOnce() {
             if (callbackDispatched.compareAndSet(false, true)) {
+                analytics.logRewardedCompleted(featureName)
                 onRewardEarned()
             }
         }
@@ -232,22 +296,28 @@ class RewardedAdManager(
         activity: Activity?,
         onGrantDownload: () -> Unit,
         onDismissedWithoutReward: () -> Unit = {},
+        featureName: String = "original_download",
     ) {
         show(
             activity = activity,
             onRewardEarned = onGrantDownload,
             onFallback = onGrantDownload,
             onDismissedWithoutReward = onDismissedWithoutReward,
+            featureName = featureName,
         )
     }
 
     internal fun setLoadedTimestampForTest(loadedAtMs: Long) {
-        rewardedLoadedAtMs = loadedAtMs
+        synchronized(stateLock) {
+            rewardedLoadedAtMs = loadedAtMs
+        }
     }
 
     internal fun setCachedAdForTest(ad: RewardedAd?, loadedAtMs: Long = clockMillis()) {
-        rewardedAd = ad
-        rewardedLoadedAtMs = if (ad != null) loadedAtMs else 0L
+        synchronized(stateLock) {
+            rewardedAd = ad
+            rewardedLoadedAtMs = if (ad != null) loadedAtMs else 0L
+        }
     }
 
     internal val loadedTimestampForTest: Long

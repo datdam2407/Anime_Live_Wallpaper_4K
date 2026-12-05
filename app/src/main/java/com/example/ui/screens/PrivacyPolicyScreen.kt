@@ -83,18 +83,18 @@ internal fun buildOfficialPrivacyPolicySections(contactEmail: String): List<Priv
             ),
             PrivacyPolicySubsection(
                 title = "2.2 App usage data",
-                body = "Your bookmarked favorites, recent search terms, and preferences (such as Wi-Fi-only downloads) are stored locally on your device using Android Room and DataStore storage. We do not operate a separate first-party analytics server to track your browsing history.",
+                body = "Your bookmarked favorites, recent search terms, and preferences (such as Wi-Fi-only downloads) are stored locally on your device using Android Room and DataStore storage. To understand overall app traffic and improve wallpaper curation and ad pacing, we also use Google Analytics for Firebase to collect aggregated, pseudonymous usage events such as screen views, tab selections, wallpaper views/applies, ad decision outcomes, and anonymized search result counts. We NEVER send your raw search queries, email address, or personal identity to analytics.",
             ),
             PrivacyPolicySubsection(
                 title = "2.3 Device and technical data",
-                body = "When you browse wallpapers or view advertisements, Google AdMob, Google’s User Messaging Platform (UMP), and our HTTPS content delivery networks (CDNs) may receive limited technical details including device model, Android OS version, language, screen resolution, app version, IP address, and resettable advertising identifiers in accordance with your consent choices.",
+                body = "When you browse wallpapers, receive remote configuration updates, or view advertisements, Google AdMob, Google’s User Messaging Platform (UMP), Google Analytics for Firebase, Firebase Remote Config, and our HTTPS content delivery networks (CDNs) may receive limited technical details including device model, Android OS version, language, screen resolution, app version, app-instance / Firebase Installation identifiers, IP-derived approximate country/region, and resettable advertising identifiers in accordance with your consent choices.",
             ),
             PrivacyPolicySubsection(
                 title = "2.4 Device permissions and wallpaper features",
                 body = "Kuro Anime Live Wallpapers 4K requests only the minimum permissions necessary to deliver core wallpaper functionality:\n" +
-                    "• SET_WALLPAPER & Live Wallpaper Service: Used solely to apply static, 3D spatial, double, or animated live wallpapers to your Home Screen and/or Lock Screen.\n" +
-                    "• Network access (INTERNET / ACCESS_NETWORK_STATE): Required to fetch wallpaper catalogs and media from our content delivery servers and to respect your Wi-Fi-only download preference.\n" +
-                    "• Device storage (MediaStore / legacy write access on Android 7–9): Used exclusively to save wallpapers you explicitly choose to download into your device gallery (Pictures/KuroWall). We NEVER access, read, scan, or upload your personal photos, media library, contacts, or private files.",
+                        "• SET_WALLPAPER & Live Wallpaper Service: Used solely to apply static, 3D spatial, double, or animated live wallpapers to your Home Screen and/or Lock Screen.\n" +
+                        "• Network access (INTERNET / ACCESS_NETWORK_STATE): Required to fetch wallpaper catalogs, remote configuration, and media from our servers and to respect your Wi-Fi-only download preference.\n" +
+                        "• Device storage (MediaStore / legacy write access on Android 7–9): Used exclusively to save wallpapers you explicitly choose to download into your device gallery (Pictures/KuroWall). We NEVER access, read, scan, or upload your personal photos, media library, contacts, or private files.",
             ),
         ),
     ),
@@ -104,20 +104,23 @@ internal fun buildOfficialPrivacyPolicySections(contactEmail: String): List<Priv
         paragraphs = listOf(
             "We use the limited data described above to:",
             "• Deliver, cache, and render high-resolution 4K, Live, 3D Spatial, Double, and Matching wallpapers tailored to your device screen.\n" +
-                "• Maintain app reliability, diagnose crashes, and optimize loading speed and memory efficiency.\n" +
-                "• Remember your local favorites, search history, and download/installer settings on your device.\n" +
-                "• Review and respond to support emails, wallpaper requests, and copyright/attribution inquiries.\n" +
-                "• Display relevant or non-personalized advertisements in accordance with your regional consent preferences to keep the app free to use.",
+                    "• Measure aggregated app traffic, screen engagement, and feature performance via Google Analytics for Firebase so we can improve stability, loading speed, and content curation.\n" +
+                    "• Remotely manage non-personal feature flags and ad frequency limits via Firebase Remote Config to keep the app policy-safe and responsive without requiring an app update.\n" +
+                    "• Remember your local favorites, search history, and download/installer settings on your device.\n" +
+                    "• Review and respond to support emails, wallpaper requests, and copyright/attribution inquiries.\n" +
+                    "• Display relevant or non-personalized advertisements in accordance with your regional consent preferences to keep the app free to use.",
         ),
     ),
     PrivacyPolicySection(
         number = 4,
         title = "4. Advertising and third-party services",
         paragraphs = listOf(
-            "To support ongoing development and server bandwidth, Kuro Anime Live Wallpapers 4K integrates Google Mobile Ads (AdMob) and Google’s User Messaging Platform (UMP):",
+            "To support ongoing development, server bandwidth, and app quality monitoring, Kuro Anime Live Wallpapers 4K integrates the following Google services:",
             "• Google AdMob: Serves banner, native, interstitial, and rewarded advertisements. AdMob may use resettable advertising identifiers, IP-derived approximate location, and ad interaction signals to deliver personalized or non-personalized ads in accordance with your consent choices.\n" +
-                "• Google User Messaging Platform (UMP): Manages GDPR/EEA/UK and applicable regional privacy consent prompts and records your ad consent preferences.",
-            "These Google services process data under Google’s Privacy Policy (https://policies.google.com/privacy).",
+                    "• Google User Messaging Platform (UMP): Manages GDPR/EEA/UK and applicable regional privacy consent prompts and records your ad consent preferences (Google Consent Mode v2).\n" +
+                    "• Google Analytics for Firebase: Collects aggregated, pseudonymous usage metrics (such as screen views, tab selections, wallpaper views/applies, and ad pacing diagnostics; never raw search queries or personally identifiable information) to measure traffic and improve app performance.\n" +
+                    "• Firebase Remote Config: Delivers non-personal remote configuration parameters (such as feature toggles and ad cooldown/frequency caps) to adjust app behavior safely over the air.",
+            "These Google and Firebase services process data under Google’s Privacy Policy (https://policies.google.com/privacy) and Firebase Privacy and Security documentation (https://firebase.google.com/support/privacy).",
         ),
     ),
     PrivacyPolicySection(
@@ -133,7 +136,7 @@ internal fun buildOfficialPrivacyPolicySections(contactEmail: String): List<Priv
         title = "6. Data storage and retention",
         paragraphs = listOf(
             "Favorites, local settings, search history, and temporary image/video caches are stored locally on your device using Android Room and DataStore storage. You can remove cached thumbnails and temporary live video files at any time via Settings → Clear Cache, or erase all local app data by clearing app storage or uninstalling the application.",
-            "Support emails sent to us are retained only as long as needed to address your request or comply with legal obligations. Advertising and consent data processed by Google AdMob and Google’s User Messaging Platform (UMP) follows Google’s standard retention schedules.",
+            "Support emails sent to us are retained only as long as needed to address your request or comply with legal obligations. Advertising, consent, analytics, and remote configuration data processed by Google AdMob, Google’s User Messaging Platform (UMP), Google Analytics for Firebase, and Firebase Remote Config follows Google’s standard retention schedules.",
         ),
     ),
     PrivacyPolicySection(
@@ -147,8 +150,8 @@ internal fun buildOfficialPrivacyPolicySections(contactEmail: String): List<Priv
         number = 8,
         title = "8. Data sharing and transfers",
         paragraphs = listOf(
-            "We do not sell, rent, or trade your personal information to third parties. Limited technical and advertising data is shared only with Google AdMob and Google’s User Messaging Platform (UMP) strictly to manage ad consent and serve advertisements, and standard HTTPS requests are sent to external content delivery networks (CDNs) to fetch wallpaper catalogs and media, or when required by applicable law.",
-            "Because our advertising and CDN infrastructure providers operate globally, technical data may be processed on servers located outside your country of residence under appropriate data protection safeguards.",
+            "We do not sell, rent, or trade your personal information to third parties. Limited technical, aggregated analytics, configuration, and advertising data is shared only with Google AdMob, Google’s User Messaging Platform (UMP), Google Analytics for Firebase, and Firebase Remote Config strictly to manage ad consent, serve advertisements, measure aggregated app usage, and deliver remote configuration, while standard HTTPS requests are sent to external content delivery networks (CDNs) to fetch wallpaper catalogs and media, or when required by applicable law.",
+            "Because our advertising, Firebase, and CDN infrastructure providers operate globally, technical data may be processed on servers located outside your country of residence under appropriate data protection safeguards.",
         ),
     ),
     PrivacyPolicySection(
@@ -157,9 +160,9 @@ internal fun buildOfficialPrivacyPolicySections(contactEmail: String): List<Priv
         paragraphs = listOf(
             "Depending on your region (including the EEA, UK, and California), you have rights regarding your data and advertising preferences:",
             "• Ad Consent Preferences: Where required by law, you can update or withdraw your personalized ad consent at any time via Settings → Ad Privacy Options.\n" +
-                "• Advertising ID Controls: You may reset or delete your Android Advertising ID in your device’s Settings → Google → Ads.\n" +
-                "• Local Data & Permissions: You can clear cached files in Settings, delete saved favorites inside the app, or revoke optional permissions in Android Settings.\n" +
-                "• Access & Deletion Requests: You may contact us at $contactEmail to request access to or deletion of any email correspondence you have sent us.",
+                    "• Advertising ID Controls: You may reset or delete your Android Advertising ID in your device’s Settings → Google → Ads.\n" +
+                    "• Local Data & Permissions: You can clear cached files in Settings, delete saved favorites inside the app, or revoke optional permissions in Android Settings.\n" +
+                    "• Access & Deletion Requests: You may contact us at $contactEmail to request access to or deletion of any email correspondence you have sent us.",
         ),
     ),
     PrivacyPolicySection(

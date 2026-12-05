@@ -24,6 +24,7 @@ import com.example.domain.model.isIdentityWallpaperColorTransform
 import com.example.spatial.SpatialWallpaperStorage
 import com.example.ui.screens.DetailVideoPreviewCache
 import com.example.util.BitmapCropper
+import com.example.util.LiveWallpaperHelper
 import com.example.util.MediaDownloadManager
 import com.kuroanimelivewallpapers.app.R
 import kotlinx.coroutines.CancellationException
@@ -455,7 +456,7 @@ internal class WallpaperActionController(
         scope.launch {
             val result = mediaDownloadManager.downloadImageToShareCache(
                 imageUrl = imageUrl,
-                filePrefix = "${item.id}_p${safeIndex + 1}",
+                filePrefix = "item.idp{safeIndex + 1}",
             )
             result.fold(
                 onSuccess = { file ->
@@ -563,8 +564,10 @@ internal class WallpaperActionController(
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val stagedImageTarget = SpatialWallpaperStorage.getStagedImageFile(app)
-                    val stagedDepthTarget = SpatialWallpaperStorage.getStagedDepthFile(app)
+                    val targetComponent = LiveWallpaperHelper.getNextSpatialLiveWallpaperComponent(app)
+                    val targetServiceClass = targetComponent.className
+                    val stagedImageTarget = SpatialWallpaperStorage.getStagedImageFile(app, targetServiceClass)
+                    val stagedDepthTarget = SpatialWallpaperStorage.getStagedDepthFile(app, targetServiceClass)
                     val tempImageFile = File(stagedImageTarget.parentFile, "${stagedImageTarget.name}.stage.tmp")
                     val tempDepthFile = File(stagedDepthTarget.parentFile, "${stagedDepthTarget.name}.stage.tmp")
 
@@ -590,8 +593,9 @@ internal class WallpaperActionController(
                                 tempDepthFile.delete()
                             }
                         } else {
-                            SpatialWallpaperStorage.clearStagedDepthFile(app)
+                            SpatialWallpaperStorage.clearStagedDepthFile(app, targetServiceClass)
                         }
+                        targetServiceClass
                     } finally {
                         if (tempImageFile.exists()) runCatching { tempImageFile.delete() }
                         if (tempDepthFile.exists()) runCatching { tempDepthFile.delete() }
@@ -599,7 +603,7 @@ internal class WallpaperActionController(
                 }
             }
             result.fold(
-                onSuccess = {
+                onSuccess = { targetServiceClass ->
                     _detailActionState.update {
                         it.copy(
                             isProcessingAction = false,
@@ -607,7 +611,7 @@ internal class WallpaperActionController(
                             processingLabel = null,
                         )
                     }
-                    emitEvent(UiEvent.LaunchSpatialLiveWallpaperChooser)
+                    emitEvent(UiEvent.LaunchSpatialLiveWallpaperChooser(targetServiceClass))
                 },
                 onFailure = { err ->
                     _detailActionState.update {
@@ -688,8 +692,8 @@ internal class WallpaperActionController(
                 val contentType = response.header("Content-Type").orEmpty().lowercase()
                 if (contentType.isNotEmpty() &&
                     (contentType.startsWith("text/") ||
-                        contentType.startsWith("application/json") ||
-                        contentType.startsWith("application/xml"))
+                            contentType.startsWith("application/json") ||
+                            contentType.startsWith("application/xml"))
                 ) {
                     throw IOException("Unexpected non-image response ($contentType)")
                 }
@@ -829,14 +833,14 @@ internal class WallpaperActionController(
                 val activePath = settings.value.activeLiveWallpaperPath
                     ?: MediaDownloadManager.getActiveLiveVideoFile(app).absolutePath
                 val keepPaths = MediaDownloadManager.getAllActiveLiveVideoPaths(app) +
-                    setOfNotNull(settings.value.activeLiveWallpaperPath)
+                        setOfNotNull(settings.value.activeLiveWallpaperPath)
                 liveWallpaperRepository.clearDownloadedVideos(
                     keepFilePath = activePath,
                     keepFilePaths = keepPaths,
                 )
             }
             val message = if (deletedCount > 0) {
-                "Cleared $deletedCount downloaded live video${if (deletedCount == 1) "" else "s"} (active wallpaper kept)."
+                "Cleared deletedCountdownloadedlivevideo (active wallpaper kept)."
             } else {
                 "No unused downloaded live videos to clear."
             }
@@ -850,7 +854,7 @@ internal class WallpaperActionController(
                 val activePath = settings.value.activeLiveWallpaperPath
                     ?: MediaDownloadManager.getActiveLiveVideoFile(app).absolutePath
                 val keepPaths = MediaDownloadManager.getAllActiveLiveVideoPaths(app) +
-                    setOfNotNull(settings.value.activeLiveWallpaperPath)
+                        setOfNotNull(settings.value.activeLiveWallpaperPath)
                 runCatching { app.imageLoader.memoryCache?.clear() }
                 runCatching { app.imageLoader.diskCache?.clear() }
                 runCatching { repository.clearCache() }

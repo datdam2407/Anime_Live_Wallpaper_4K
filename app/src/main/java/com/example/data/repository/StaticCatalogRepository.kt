@@ -24,6 +24,9 @@ import com.example.domain.model.SeriesDetailState
 import com.example.domain.model.StaticCatalogFacets
 import com.example.domain.model.WallpaperFilter
 import com.example.domain.model.currentLocalEpochDay
+import com.example.domain.model.findExactAnimeSynonymAliases
+import com.example.domain.model.findLooseAnimeSynonymAliases
+import com.example.domain.model.sanitizeWallpaperDisplayTitle
 import com.example.domain.model.toSearchKey
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.CancellationException
@@ -210,7 +213,7 @@ class StaticCatalogRepository(
         const val MIN_SERIES_COUNT_FOR_DIRECTORY = 6
         const val OTHER_SERIES_KEY = "__other_series__"
 
-        private val SEARCH_SPLIT_REGEX = Regex("\\s+")
+        private val SEARCH_SPLIT_REGEX = Regex("[^a-z0-9]+")
         internal val TAG_STOPWORDS = setOf(
             "from", "the", "of", "and", "in", "her", "all", "to", "for", "with",
         )
@@ -335,7 +338,7 @@ class StaticCatalogRepository(
                 runCatching {
                     Log.w(TAG, "jsDelivr CDN fetch failed (${cdnErr.message}), failing over to GitHub Raw")
                 }
-                val fallback = if (forceRefresh) "$FALLBACK_URL?t=${clock()}" else FALLBACK_URL
+                val fallback = if (forceRefresh) "FALLBACKURL?t={clock()}" else FALLBACK_URL
                 executeRequest(url = fallback, forceNetwork = forceRefresh)
             }
         }
@@ -787,18 +790,17 @@ class StaticCatalogRepository(
             items = aiArtItems.ifEmpty { memoryItems.filter { isAiArtWallpaper(it) } },
             filter = filter,
         )
-        val cleaned = rawQuery.trim().removePrefix("#").trim()
+        val cleaned = sanitizeWallpaperDisplayTitle(rawQuery.trim().removePrefix("#").trim())
         if (cleaned.isEmpty() || basePool.isEmpty()) return basePool
 
-        val tokens = cleaned.split(SEARCH_SPLIT_REGEX)
-            .map { it.trim() }
+        val fullLower = cleaned.lowercase()
+        val tokens = fullLower.split(SEARCH_SPLIT_REGEX)
             .filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return basePool
 
-        val fullLower = cleaned.lowercase()
         val fullKey = cleaned.toSearchKey()
         val tokenCriteria = tokens.map { token ->
-            token.lowercase() to token.toSearchKey()
+            token to token.toSearchKey()
         }
 
         val scored = ArrayList<Pair<AppWallpaper, Int>>()
@@ -810,30 +812,30 @@ class StaticCatalogRepository(
 
             val matchesAll = tokenCriteria.all { (tokenLower, tokenKey) ->
                 precomputed.contains(tokenLower) ||
-                    titleLower.contains(tokenLower) ||
-                    seriesLower.contains(tokenLower) ||
-                    (tokenKey.isNotEmpty() && (
-                        seriesKey.contains(tokenKey) ||
-                            precomputed.contains(tokenKey) ||
-                            containsAlnumNormalized(titleLower, tokenKey)
-                        )) ||
-                    wp.tags.any { tag ->
-                        val cleanTag = tag.trim().removePrefix("#")
-                        cleanTag.contains(tokenLower, ignoreCase = true) ||
-                            (tokenKey.isNotEmpty() && containsAlnumNormalized(cleanTag, tokenKey))
-                    }
+                        titleLower.contains(tokenLower) ||
+                        seriesLower.contains(tokenLower) ||
+                        (tokenKey.isNotEmpty() && (
+                                seriesKey.contains(tokenKey) ||
+                                        precomputed.contains(tokenKey) ||
+                                        containsAlnumNormalized(titleLower, tokenKey)
+                                )) ||
+                        wp.tags.any { tag ->
+                            val cleanTag = tag.trim().removePrefix("#")
+                            cleanTag.contains(tokenLower, ignoreCase = true) ||
+                                    (tokenKey.isNotEmpty() && containsAlnumNormalized(cleanTag, tokenKey))
+                        }
             }
             if (!matchesAll) continue
 
             val score = when {
                 seriesLower == fullLower || (fullKey.isNotEmpty() && seriesKey == fullKey) -> 100
                 titleLower.startsWith(fullLower) ||
-                    (fullKey.isNotEmpty() && startsWithAlnumNormalized(titleLower, fullKey)) -> 90
+                        (fullKey.isNotEmpty() && startsWithAlnumNormalized(titleLower, fullKey)) -> 90
                 seriesLower.startsWith(fullLower) || (fullKey.isNotEmpty() && seriesKey.startsWith(fullKey)) -> 85
                 wp.tags.any { tag ->
                     val cleanTag = tag.trim().removePrefix("#")
                     cleanTag.equals(fullLower, ignoreCase = true) ||
-                        (fullKey.isNotEmpty() && equalsAlnumNormalized(cleanTag, fullKey))
+                            (fullKey.isNotEmpty() && equalsAlnumNormalized(cleanTag, fullKey))
                 } -> 75
                 titleLower.contains(fullLower) || precomputed.contains(fullLower) -> 60
                 else -> 40
@@ -850,23 +852,24 @@ class StaticCatalogRepository(
         rawInput: String,
         limit: Int,
     ): List<LiveSearchSuggestion> {
-        val cleaned = rawInput.trim().removePrefix("#").trim()
+        val cleaned = sanitizeWallpaperDisplayTitle(rawInput.trim().removePrefix("#").trim())
         if (cleaned.isEmpty() || limit <= 0 || pool.isEmpty()) return emptyList()
 
         val queryLower = cleaned.lowercase()
         val queryKey = cleaned.toSearchKey()
+        val exactSynonymAliases = findExactAnimeSynonymAliases(queryKey)
 
         // 1. Series counts & display names
         val seriesCounts = LinkedHashMap<String, Pair<String, Int>>()
         // 2. Tag counts & display names
         val tagCounts = LinkedHashMap<String, Pair<String, Int>>()
-        // 3. Distinct titles
+        // 3. Distinct clean titles that differ from their series
         val seenTitles = HashSet<String>()
         val titleStartsWith = ArrayList<LiveSearchSuggestion>()
         val titleContains = ArrayList<LiveSearchSuggestion>()
 
         for (wp in pool) {
-            val seriesDisplay = wp.animeSeries.trim()
+            val seriesDisplay = sanitizeWallpaperDisplayTitle(wp.animeSeries).ifEmpty { wp.animeSeries.trim() }
             val seriesKey = wp.normalizedSeries.ifEmpty { seriesDisplay.toSearchKey() }
             if (seriesDisplay.isNotEmpty() && seriesKey.isNotEmpty()) {
                 val existing = seriesCounts[seriesKey]
@@ -890,36 +893,32 @@ class StaticCatalogRepository(
                 }
             }
 
-            val title = wp.title.trim()
-            if (title.isNotEmpty()) {
-                val precomputed = wp.precomputedSearchKey
-                val canSkipTitleCheck = precomputed.isNotEmpty() &&
-                    !precomputed.contains(queryLower) &&
-                    (queryKey.isEmpty() || !precomputed.contains(queryKey)) &&
-                    !title.contains(queryLower, ignoreCase = true) &&
-                    (queryKey.isEmpty() || !containsAlnumNormalized(title, queryKey))
-                if (!canSkipTitleCheck) {
-                    val titleLower = title.lowercase()
-                    if (titleLower !in seenTitles) {
-                        val isStartsWith = titleLower.startsWith(queryLower) ||
+            val cleanTitle = sanitizeWallpaperDisplayTitle(wp.title)
+            val titleKey = cleanTitle.toSearchKey()
+            // Do not emit a redundant TITLE suggestion when the cleaned title equals the series name
+            val duplicatesSeries = cleanTitle.equals(seriesDisplay, ignoreCase = true) ||
+                    (seriesKey.isNotEmpty() && titleKey == seriesKey)
+            if (cleanTitle.isNotEmpty() && !duplicatesSeries) {
+                val titleLower = cleanTitle.lowercase()
+                if (titleLower !in seenTitles) {
+                    val isStartsWith = titleLower.startsWith(queryLower) ||
                             (queryKey.isNotEmpty() && startsWithAlnumNormalized(titleLower, queryKey))
-                        val isContains = !isStartsWith && (
+                    val isContains = !isStartsWith && (
                             titleLower.contains(queryLower) ||
-                                (queryKey.isNotEmpty() && containsAlnumNormalized(titleLower, queryKey))
+                                    (queryKey.isNotEmpty() && containsAlnumNormalized(titleLower, queryKey))
                             )
-                        if (isStartsWith || isContains) {
-                            seenTitles.add(titleLower)
-                            val suggestion = LiveSearchSuggestion(
-                                label = title,
-                                query = title,
-                                type = SearchSuggestionType.TITLE,
-                                count = 1,
-                            )
-                            if (isStartsWith) {
-                                titleStartsWith.add(suggestion)
-                            } else {
-                                titleContains.add(suggestion)
-                            }
+                    if (isStartsWith || isContains) {
+                        seenTitles.add(titleLower)
+                        val suggestion = LiveSearchSuggestion(
+                            label = cleanTitle,
+                            query = cleanTitle,
+                            type = SearchSuggestionType.TITLE,
+                            count = 1,
+                        )
+                        if (isStartsWith) {
+                            titleStartsWith.add(suggestion)
+                        } else {
+                            titleContains.add(suggestion)
                         }
                     }
                 }
@@ -929,22 +928,29 @@ class StaticCatalogRepository(
         val merged = LinkedHashMap<String, LiveSearchSuggestion>(limit)
         fun addIfRoom(suggestion: LiveSearchSuggestion): Boolean {
             if (merged.size >= limit) return false
-            val dedupKey = "${suggestion.type.name}:${suggestion.query.lowercase()}"
+            val dedupKey = "suggestion.type.name:{suggestion.query.lowercase()}"
             merged.putIfAbsent(dedupKey, suggestion)
             return merged.size < limit
         }
 
-        // Priority 1: Series (startsWith -> contains, then descending count)
+        // Priority 1: Series (startsWith -> contains -> synonym alias, then descending count)
         val matchedSeries = seriesCounts.entries.mapNotNull { (normKey, pair) ->
             val (displayName, count) = pair
             val displayLower = displayName.lowercase()
             val isStartsWith = displayLower.startsWith(queryLower) ||
-                (queryKey.isNotEmpty() && normKey.startsWith(queryKey))
+                    (queryKey.isNotEmpty() && normKey.startsWith(queryKey))
             val isContains = !isStartsWith && (
-                displayLower.contains(queryLower) ||
-                    (queryKey.isNotEmpty() && normKey.contains(queryKey))
-                )
-            if (!isStartsWith && !isContains) return@mapNotNull null
+                    displayLower.contains(queryLower) ||
+                            (queryKey.isNotEmpty() && normKey.contains(queryKey))
+                    )
+            val isSynonym = !isStartsWith && !isContains && exactSynonymAliases.isNotEmpty() &&
+                    exactSynonymAliases.any { alias -> normKey == alias || normKey.contains(alias) }
+            if (!isStartsWith && !isContains && !isSynonym) return@mapNotNull null
+            val matchTier = when {
+                isStartsWith -> 2
+                isContains -> 1
+                else -> 0
+            }
             Triple(
                 LiveSearchSuggestion(
                     label = displayName,
@@ -952,11 +958,11 @@ class StaticCatalogRepository(
                     type = SearchSuggestionType.SERIES,
                     count = count,
                 ),
-                isStartsWith,
+                matchTier,
                 count,
             )
         }.sortedWith(
-            compareByDescending<Triple<LiveSearchSuggestion, Boolean, Int>> { it.second }
+            compareByDescending<Triple<LiveSearchSuggestion, Int, Int>> { it.second }
                 .thenByDescending { it.third }
                 .thenBy { it.first.label.lowercase() },
         )
@@ -968,11 +974,11 @@ class StaticCatalogRepository(
         val matchedTags = tagCounts.entries.mapNotNull { (tagLower, pair) ->
             val (displayTag, count) = pair
             val isStartsWith = tagLower.startsWith(queryLower) ||
-                (queryKey.isNotEmpty() && startsWithAlnumNormalized(tagLower, queryKey))
+                    (queryKey.isNotEmpty() && startsWithAlnumNormalized(tagLower, queryKey))
             val isContains = !isStartsWith && (
-                tagLower.contains(queryLower) ||
-                    (queryKey.isNotEmpty() && containsAlnumNormalized(tagLower, queryKey))
-                )
+                    tagLower.contains(queryLower) ||
+                            (queryKey.isNotEmpty() && containsAlnumNormalized(tagLower, queryKey))
+                    )
             if (!isStartsWith && !isContains) return@mapNotNull null
             Triple(
                 LiveSearchSuggestion(
@@ -993,11 +999,16 @@ class StaticCatalogRepository(
             if (!addIfRoom(suggestion)) return merged.values.toList()
         }
 
-        // Priority 3: Title (startsWith -> contains)
+        // Priority 3: Title (startsWith -> contains), skipping any title matching a known series
+        val seriesLowerNames = seriesCounts.values.mapTo(HashSet(seriesCounts.size)) { it.first.lowercase() }
         for (suggestion in titleStartsWith) {
+            val titleKey = suggestion.query.toSearchKey()
+            if (suggestion.query.lowercase() in seriesLowerNames || titleKey in seriesCounts) continue
             if (!addIfRoom(suggestion)) return merged.values.toList()
         }
         for (suggestion in titleContains) {
+            val titleKey = suggestion.query.toSearchKey()
+            if (suggestion.query.lowercase() in seriesLowerNames || titleKey in seriesCounts) continue
             if (!addIfRoom(suggestion)) return merged.values.toList()
         }
 
@@ -1069,8 +1080,8 @@ class StaticCatalogRepository(
         }
         return wp.tags.any { tag ->
             tag.contains("ai art", ignoreCase = true) ||
-                tag.contains("aiart", ignoreCase = true) ||
-                containsAlnumNormalized(tag, "aiart")
+                    tag.contains("aiart", ignoreCase = true) ||
+                    containsAlnumNormalized(tag, "aiart")
         }
     }
 
@@ -1199,7 +1210,7 @@ class StaticCatalogRepository(
                 val sample = memoryItems.firstOrNull()
                 Log.d(
                     TAG,
-                    "Loaded ${memoryItems.size} R2 static wallpapers via CDN/Raw (sample thumb=${sample?.thumbnailUrl}, image=${sample?.imageUrl})",
+                    "Loaded memoryItems.sizeR2staticwallpapersviaCDN/Raw(samplethumb={sample?.thumbnailUrl}, image=${sample?.imageUrl})",
                 )
             }
         }
@@ -1216,7 +1227,7 @@ class StaticCatalogRepository(
             runCatching {
                 Log.w(TAG, "jsDelivr CDN stream failed (${cdnErr.message}), failing over to GitHub Raw")
             }
-            val fallback = if (forceNetwork) "$FALLBACK_URL?t=${clock()}" else FALLBACK_URL
+            val fallback = if (forceNetwork) "FALLBACKURL?t={clock()}" else FALLBACK_URL
             executeStreamToCache(url = fallback, forceNetwork = forceNetwork, fileCache = fileCache)
         }
 
@@ -1337,7 +1348,8 @@ class StaticCatalogRepository(
             val derivedSeries = dto.series?.trim()?.takeIf { it.isNotEmpty() }
                 ?: inferSeriesFromR2Url(resolvedImage)
                 ?: derivedCategory
-            val derivedTitle = dto.title?.trim()?.takeIf { it.isNotEmpty() } ?: derivedSeries
+            val derivedTitle = dto.title?.let { sanitizeWallpaperDisplayTitle(it) }?.takeIf { it.isNotEmpty() }
+                ?: derivedSeries
 
             val rawTags = dto.tags
             val derivedTags = if (rawTags.isNullOrEmpty()) {
@@ -1443,9 +1455,17 @@ class StaticCatalogRepository(
             if (memoryItems === parsed) {
                 memoryItems = withColorMasks
                 if (dailyInterleavedItems === interleaved) {
-                    dailyInterleavedItems = interleaved.map { wp ->
+                    val updatedInterleaved = interleaved.map { wp ->
                         updatedById[wp.id] ?: wp
                     }
+                    dailyInterleavedItems = updatedInterleaved
+                    if (aiArtItems.isNotEmpty()) {
+                        aiArtItems = aiArtItems.map { wp -> updatedById[wp.id] ?: wp }
+                    }
+                    if (ratingItems.isNotEmpty()) {
+                        ratingItems = ratingItems.map { wp -> updatedById[wp.id] ?: wp }
+                    }
+                    _catalogUpdates.value = updatedInterleaved
                 }
             }
         }
@@ -1725,6 +1745,25 @@ class StaticCatalogRepository(
         if (memoryItems.isEmpty()) {
             hydrateFromDiskIfNeeded()
         }
+        searchRankedInMemory(
+            rawQuery = rawQuery,
+            categoryFilter = categoryFilter,
+            isColorSearch = isColorSearch,
+            filter = filter,
+        )
+    }
+
+    /**
+     * Synchronous in-memory search core shared by [searchRanked] and suggestion pre-verification
+     * so every autocomplete chip is guaranteed to match the exact active query/filter behavior.
+     */
+    internal fun searchRankedInMemory(
+        rawQuery: String,
+        categoryFilter: String? = null,
+        isColorSearch: Boolean = false,
+        filter: WallpaperFilter = WallpaperFilter(),
+        allowSoftFallback: Boolean = true,
+    ): List<AppWallpaper> {
         val source = filterByResolution(dailyInterleavedItems.ifEmpty { memoryItems }, filter)
         val catTrimmed = categoryFilter?.trim()?.takeIf {
             it.isNotEmpty() && !it.equals("All", ignoreCase = true)
@@ -1734,15 +1773,15 @@ class StaticCatalogRepository(
         val scoped = if (catTrimmed != null) {
             source.filter { wp ->
                 wp.category.equals(catTrimmed, ignoreCase = true) ||
-                    (catKey != null && catKey.isNotEmpty() && equalsAlnumNormalized(wp.category, catKey))
+                        (catKey != null && catKey.isNotEmpty() && equalsAlnumNormalized(wp.category, catKey))
             }
         } else {
             source
         }
 
-        val queryTrimmed = rawQuery.trim().removePrefix("#").trim()
+        val queryTrimmed = sanitizeWallpaperDisplayTitle(rawQuery.trim().removePrefix("#").trim())
         if (queryTrimmed.isEmpty()) {
-            return@withContext if (catTrimmed != null) {
+            return if (catTrimmed != null) {
                 val activeSeed = lastInterleaveSeed.takeIf { it != Long.MIN_VALUE } ?: currentLocalEpochDay()
                 interleaveBySeriesRoundRobin(scoped, activeSeed)
             } else {
@@ -1753,7 +1792,7 @@ class StaticCatalogRepository(
         if (isColorSearch) {
             val targetMask = ColorBucketMask.maskForColorQuery(queryTrimmed)
             if (targetMask != 0) {
-                return@withContext scoped.filter { wp ->
+                return scoped.filter { wp ->
                     val effectiveMask = if (wp.colorMask != 0) {
                         wp.colorMask
                     } else {
@@ -1766,32 +1805,126 @@ class StaticCatalogRepository(
 
         val queryLower = queryTrimmed.lowercase()
         val queryKey = queryTrimmed.toSearchKey()
-        if (queryKey.isEmpty() && queryLower.isEmpty()) return@withContext scoped
+        if (queryKey.isEmpty() && queryLower.isEmpty()) return scoped
 
-        val tokens = queryLower.split(SEARCH_SPLIT_REGEX).filter { it.length >= 2 }
+        val tokens = queryLower.split(SEARCH_SPLIT_REGEX).filter {
+            it.isNotEmpty() && (it.length >= 2 || it.all(Char::isDigit))
+        }
+        val exactAliases = findExactAnimeSynonymAliases(queryKey)
 
-        scoped.mapNotNull { wp ->
+        fun matchesToken(
+            token: String,
+            sKey: String,
+            titleLower: String,
+            titleKey: String,
+            rawSearch: String,
+            wp: AppWallpaper,
+        ): Boolean {
+            return rawSearch.contains(token) ||
+                    titleLower.contains(token) ||
+                    sKey.contains(token) ||
+                    titleKey.contains(token) ||
+                    wp.tags.any { it.contains(token, ignoreCase = true) }
+        }
+
+        val strictMatches = scoped.mapNotNull { wp ->
             val sKey = wp.normalizedSeries.ifEmpty { wp.animeSeries.toSearchKey() }
+            val cleanTitle = sanitizeWallpaperDisplayTitle(wp.title)
+            val titleLower = cleanTitle.lowercase()
+            val titleKey = cleanTitle.toSearchKey()
             val rawSearch = wp.precomputedSearchKey.ifEmpty {
-                "${wp.animeSeries.lowercase()} ${wp.title.lowercase()} ${wp.category.lowercase()} ${wp.tags.joinToString(" ") { it.lowercase() }}"
+                "${wp.animeSeries.lowercase()} $titleLower ${wp.category.lowercase()} ${wp.tags.joinToString(" ") { it.lowercase() }}"
             }
             val score = when {
                 // 1. Khớp Series (ưu tiên cao nhất)
                 queryKey.isNotEmpty() && sKey == queryKey -> 100
                 queryKey.isNotEmpty() && sKey.startsWith(queryKey) -> 95
                 queryKey.isNotEmpty() && sKey.contains(queryKey) -> 90
-                // 2. Khớp Tags
+                // 2. Khớp trực tiếp clean title
+                titleLower == queryLower || (queryKey.isNotEmpty() && titleKey == queryKey) -> 88
+                titleLower.startsWith(queryLower) || (queryKey.isNotEmpty() && titleKey.startsWith(queryKey)) -> 84
+                // 3. Khớp Tags
                 wp.tags.any { it.equals(queryLower, ignoreCase = true) } -> 80
+                titleLower.contains(queryLower) || (queryKey.isNotEmpty() && titleKey.contains(queryKey)) -> 76
                 wp.tags.any { it.contains(queryLower, ignoreCase = true) } -> 70
-                // 3. Multi-token AND (ví dụ: "solo dark", "one piece dark")
-                tokens.size > 1 && tokens.all { rawSearch.contains(it) } -> 65
-                // 4. Khớp chuỗi trong searchKey (bao gồm series + category + tone + tags)
-                rawSearch.contains(queryLower) -> 60
-                // 5. Khớp Category
+                // 4. Multi-token AND (ví dụ: "solo dark", "one piece dark")
+                tokens.size > 1 && tokens.all { tok -> matchesToken(tok, sKey, titleLower, titleKey, rawSearch, wp) } -> 65
+                // 5. Khớp Synonym Anime chuẩn (jjk -> Jujutsu Kaisen, aot -> Attack on Titan, kimetsu -> Demon Slayer, dbz -> Dragon Ball...)
+                exactAliases.isNotEmpty() && exactAliases.any { alias ->
+                    sKey == alias || sKey.contains(alias) || titleKey.contains(alias) || rawSearch.contains(alias)
+                } -> 62
+                // 6. Khớp chuỗi trong searchKey (bao gồm series + category + tone + tags)
+                rawSearch.contains(queryLower) || (queryKey.isNotEmpty() && rawSearch.contains(queryKey)) -> 60
+                // 7. Khớp Category
                 wp.category.equals(queryLower, ignoreCase = true) -> 55
                 else -> 0
             }
             if (score > 0) wp to score else null
+        }
+            .sortedByDescending { it.second }
+            .map { it.first }
+
+        if (strictMatches.isNotEmpty()) {
+            return strictMatches
+        }
+
+        // Pass 2a: Loose Anime synonym aliases (chỉ chạy khi Pass 1 trả 0 kết quả)
+        val looseAliases = LinkedHashSet<String>()
+        looseAliases.addAll(findLooseAnimeSynonymAliases(queryKey))
+        for (tok in tokens) {
+            if (tok.length >= 2) {
+                looseAliases.addAll(findExactAnimeSynonymAliases(tok))
+            }
+        }
+        if (looseAliases.isNotEmpty()) {
+            val synonymMatches = scoped.mapNotNull { wp ->
+                val sKey = wp.normalizedSeries.ifEmpty { wp.animeSeries.toSearchKey() }
+                val cleanTitle = sanitizeWallpaperDisplayTitle(wp.title)
+                val titleKey = cleanTitle.toSearchKey()
+                val rawSearch = wp.precomputedSearchKey
+                val score = when {
+                    looseAliases.any { alias -> sKey == alias } -> 75
+                    looseAliases.any { alias -> sKey.contains(alias) } -> 68
+                    looseAliases.any { alias -> titleKey.contains(alias) || rawSearch.contains(alias) } -> 58
+                    else -> 0
+                }
+                if (score > 0) wp to score else null
+            }
+                .sortedByDescending { it.second }
+                .map { it.first }
+            if (synonymMatches.isNotEmpty()) {
+                return synonymMatches
+            }
+        }
+
+        // Pass 2b: Soft OR-scored fallback CHỈ khi multi-token AND trả 0 ảnh VÀ có >= 2 token dài (>= 3 ký tự, không phải stopword)
+        if (!allowSoftFallback) {
+            return emptyList()
+        }
+        val longTokens = tokens.filter { it.length >= 3 && it !in TAG_STOPWORDS }.distinct()
+        if (longTokens.size < 2) {
+            return emptyList()
+        }
+
+        return scoped.mapNotNull { wp ->
+            val sKey = wp.normalizedSeries.ifEmpty { wp.animeSeries.toSearchKey() }
+            val cleanTitle = sanitizeWallpaperDisplayTitle(wp.title)
+            val titleLower = cleanTitle.lowercase()
+            val titleKey = cleanTitle.toSearchKey()
+            val rawSearch = wp.precomputedSearchKey.ifEmpty {
+                "${wp.animeSeries.lowercase()} $titleLower ${wp.category.lowercase()} ${wp.tags.joinToString(" ") { it.lowercase() }}"
+            }
+            var softScore = 0
+            for (tok in longTokens) {
+                softScore += when {
+                    sKey.contains(tok) -> 30
+                    titleLower.contains(tok) || titleKey.contains(tok) -> 25
+                    wp.tags.any { it.contains(tok, ignoreCase = true) } -> 20
+                    rawSearch.contains(tok) -> 15
+                    else -> 0
+                }
+            }
+            if (softScore > 0) wp to softScore else null
         }
             .sortedByDescending { it.second }
             .map { it.first }
@@ -2017,7 +2150,7 @@ class StaticCatalogRepository(
         return when (filter.resolution) {
             ResolutionTier.ALL,
             ResolutionTier.FHD_1080P,
-            -> items
+                -> items
 
             ResolutionTier.QHD_2K -> items.filter { wp ->
                 maxOf(wp.width, wp.height) >= 2560 || minOf(wp.width, wp.height) >= 1440

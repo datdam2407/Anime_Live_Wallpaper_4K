@@ -355,7 +355,7 @@ class OfflineFirstHardeningTest {
     }
 
     @Test
-    fun `transientGetRetryInterceptor applies bounded exponential backoff with jitter and caps Retry-After at 5s`() {
+    fun `transientGetRetryInterceptor applies bounded backoff with jitter, max 1 retry, and caps Retry-After at 1_5s`() {
         val recordedDelays = mutableListOf<Long>()
         val attempts = AtomicInteger(0)
 
@@ -368,11 +368,7 @@ class OfflineFirstHardeningTest {
             .addInterceptor(retryInterceptor)
             .addInterceptor { chain ->
                 val attempt = attempts.incrementAndGet()
-                val code = when (attempt) {
-                    1 -> 503
-                    2 -> 502
-                    else -> 200
-                }
+                val code = if (attempt == 1) 503 else 200
                 Response.Builder()
                     .request(chain.request())
                     .protocol(Protocol.HTTP_1_1)
@@ -386,10 +382,10 @@ class OfflineFirstHardeningTest {
         client.newCall(Request.Builder().url("https://cdn.example.r2.dev/img.webp").get().build()).execute().use { resp ->
             assertEquals(200, resp.code)
         }
-        assertEquals(3, attempts.get())
-        assertEquals(listOf(350L, 900L), recordedDelays)
+        assertEquals(2, attempts.get())
+        assertEquals(listOf(350L), recordedDelays)
 
-        // Verify Retry-After header parsing & 5-second cap on HTTP 429
+        // Verify Retry-After header parsing & 1.5-second cap on HTTP 429 (max 1 retry -> 2 total attempts)
         val retryAfterDelays = mutableListOf<Long>()
         val attempts429 = AtomicInteger(0)
         val client429 = OkHttpClient.Builder()
@@ -405,10 +401,10 @@ class OfflineFirstHardeningTest {
                     .request(chain.request())
                     .protocol(Protocol.HTTP_1_1)
                     .body("".toResponseBody("text/plain".toMediaType()))
-                when (attempt) {
-                    1 -> builder.code(429).message("Too Many Requests").header("Retry-After", "2").build()
-                    2 -> builder.code(429).message("Too Many Requests").header("Retry-After", "120").build()
-                    else -> builder.code(200).message("OK").build()
+                if (attempt == 1) {
+                    builder.code(429).message("Too Many Requests").header("Retry-After", "120").build()
+                } else {
+                    builder.code(200).message("OK").build()
                 }
             }
             .build()
@@ -416,7 +412,8 @@ class OfflineFirstHardeningTest {
         client429.newCall(Request.Builder().url("https://cdn.example.r2.dev/img2.webp").get().build()).execute().use { resp ->
             assertEquals(200, resp.code)
         }
-        assertEquals(listOf(2_000L, NetworkModule.MAX_RETRY_AFTER_MS), retryAfterDelays)
+        assertEquals(1_500L, NetworkModule.MAX_RETRY_AFTER_MS)
+        assertEquals(listOf(NetworkModule.MAX_RETRY_AFTER_MS), retryAfterDelays)
 
         // Verify non-GET requests are never retried
         val postAttempts = AtomicInteger(0)

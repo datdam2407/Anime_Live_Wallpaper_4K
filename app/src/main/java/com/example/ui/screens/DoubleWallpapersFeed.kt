@@ -268,8 +268,8 @@ fun DoubleWallpapersFeed(
 
                     // Prefetch Lockscreen & Homescreen thumbnails for the next 3 DoubleFeedEntry.Wallpaper cards
                     // ahead of the settled page (skipping NativeAd entries safely via getOrNull).
-                    LaunchedEffect(pagerState.settledPage, feedEntries) {
-                        if (feedEntries.isEmpty()) return@LaunchedEffect
+                    LaunchedEffect(isActivePage, pagerState.settledPage, feedEntries) {
+                        if (!isActivePage || feedEntries.isEmpty()) return@LaunchedEffect
                         val imageLoader = context.imageLoader
                         val startIdx = (pagerState.settledPage + 1).coerceAtLeast(0)
                         var prefetchedWallpapers = 0
@@ -1257,3 +1257,6 @@ fun CompactDoubleGridCard(
         }
     }
 }
+
+
+

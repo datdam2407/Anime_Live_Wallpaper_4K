@@ -111,25 +111,25 @@ enum class FavoriteSortOrder {
 
 internal fun isDoubleFavorite(wallpaper: AppWallpaper): Boolean {
     return wallpaper.id.startsWith("double_") ||
-        wallpaper.id.startsWith("dbl_") ||
-        wallpaper.category.equals("Double", ignoreCase = true) ||
-        wallpaper.tags.any { it.equals("double", ignoreCase = true) }
+            wallpaper.id.startsWith("dbl_") ||
+            wallpaper.category.equals("Double", ignoreCase = true) ||
+            wallpaper.tags.any { it.equals("double", ignoreCase = true) }
 }
 
 internal fun isMatchingFavorite(wallpaper: AppWallpaper): Boolean {
     return wallpaper.id.startsWith("matching_") ||
-        wallpaper.category.equals("Matching", ignoreCase = true) ||
-        wallpaper.tags.any { it.equals("matching", ignoreCase = true) }
+            wallpaper.category.equals("Matching", ignoreCase = true) ||
+            wallpaper.tags.any { it.equals("matching", ignoreCase = true) }
 }
 
 internal fun isSpatialFavorite(wallpaper: AppWallpaper): Boolean {
     return wallpaper.id.startsWith("spatial_") ||
-        wallpaper.category.equals("3D Spatial", ignoreCase = true) ||
-        wallpaper.tags.any {
-            it.equals("3d spatial", ignoreCase = true) ||
-                it.equals("spatial", ignoreCase = true) ||
-                it.equals("3d", ignoreCase = true)
-        }
+            wallpaper.category.equals("3D Spatial", ignoreCase = true) ||
+            wallpaper.tags.any {
+                it.equals("3d spatial", ignoreCase = true) ||
+                        it.equals("spatial", ignoreCase = true) ||
+                        it.equals("3d", ignoreCase = true)
+            }
 }
 
 internal fun isAiArtFavorite(wallpaper: AppWallpaper): Boolean {
@@ -137,17 +137,17 @@ internal fun isAiArtFavorite(wallpaper: AppWallpaper): Boolean {
         return false
     }
     return wallpaper.id.startsWith("ai_") ||
-        wallpaper.category.equals("AI Art", ignoreCase = true) ||
-        wallpaper.category.equals("AI", ignoreCase = true) ||
-        wallpaper.tags.any { it.equals("ai art", ignoreCase = true) || it.equals("ai_art", ignoreCase = true) }
+            wallpaper.category.equals("AI Art", ignoreCase = true) ||
+            wallpaper.category.equals("AI", ignoreCase = true) ||
+            wallpaper.tags.any { it.equals("ai art", ignoreCase = true) || it.equals("ai_art", ignoreCase = true) }
 }
 
 internal fun isStaticArtworkFavorite(wallpaper: AppWallpaper): Boolean {
     return !wallpaper.isLive &&
-        !isDoubleFavorite(wallpaper) &&
-        !isMatchingFavorite(wallpaper) &&
-        !isSpatialFavorite(wallpaper) &&
-        !isAiArtFavorite(wallpaper)
+            !isDoubleFavorite(wallpaper) &&
+            !isMatchingFavorite(wallpaper) &&
+            !isSpatialFavorite(wallpaper) &&
+            !isAiArtFavorite(wallpaper)
 }
 
 @Composable
@@ -605,8 +605,8 @@ fun FavoritesScreen(
                                 val isRowFlipEligible by remember(rowKey, rowHasDouble, listState) {
                                     derivedStateOf {
                                         rowHasDouble &&
-                                            !listState.isScrollInProgress &&
-                                            listState.layoutInfo.visibleItemsInfo.any { it.key == rowKey }
+                                                !listState.isScrollInProgress &&
+                                                listState.layoutInfo.visibleItemsInfo.any { it.key == rowKey }
                                     }
                                 }
                                 Row(
@@ -939,7 +939,7 @@ private fun FavoritesSelectionBottomBar(
                 ) {
                     Text(
                         text = if (selectedCount > 0) {
-                            "${stringResource(id = R.string.favorites_remove_selected)} ($selectedCount)"
+                            "stringResource(id=R.string.favoritesremoveselected)(selectedCount)"
                         } else {
                             stringResource(id = R.string.favorites_remove_selected)
                         },

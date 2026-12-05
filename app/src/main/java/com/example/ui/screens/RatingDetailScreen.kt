@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.app.ActivityManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -207,7 +209,10 @@ fun RatingDetailScreen(
 
     val (displayWidthPx, displayHeightPx) = remember(context) {
         val dm = context.resources.displayMetrics
-        dm.widthPixels.coerceIn(720, 2160) to dm.heightPixels.coerceIn(720, 3840)
+        val isLowRam = (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
+        val maxW = if (isLowRam) 1080 else 1440
+        val maxH = if (isLowRam) 1920 else 2560
+        dm.widthPixels.coerceIn(720, maxW) to dm.heightPixels.coerceIn(720, maxH)
     }
 
     val fullImageRequest = remember(fullUrl, context, displayWidthPx, displayHeightPx) {

@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.app.ActivityManager
+import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -128,6 +130,7 @@ import com.example.ads.NativeAdCard
 import com.example.ads.NativeAdStyle
 import com.example.ads.WallpaperGridEntry
 import com.example.ads.buildFeedWithNativeAds
+import com.example.ads.rememberRemoteAdConfig
 import com.example.core.util.UserFacingErrorMapper
 import com.example.domain.model.AppWallpaper
 import com.example.domain.model.DoubleFilterMode
@@ -444,9 +447,13 @@ fun HomeScreen(
                     .fillMaxWidth()
                     .nestedScroll(nestedScrollConnection),
             ) {
+                val homeContext = LocalContext.current
+                val isLowRamDevice = remember(homeContext) {
+                    (homeContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
+                }
                 HorizontalPager(
                     state = tabPagerState,
-                    beyondViewportPageCount = 1,
+                    beyondViewportPageCount = if (isLowRamDevice) 0 else 1,
                     key = { pageIndex -> allTabs.getOrNull(pageIndex)?.name ?: "tab_fallback_$pageIndex" },
                     modifier = Modifier
                         .fillMaxSize()
@@ -698,12 +705,13 @@ private fun HomeGridTabPage(
     val gridSpacing = if (isThreeColumnTab) 6.dp else 10.dp
     val horizontalPadding = if (isThreeColumnTab) 10.dp else 16.dp
 
+    val remoteAdConfig = rememberRemoteAdConfig()
     val pageItems = remember(tabSlice.items) {
         tabSlice.items.distinctBy { it.id }
     }
-    val adInterval = 9
-    val pageGridEntries = remember(pageItems, adInterval) {
-        if (pageItems.size < adInterval) {
+    val adInterval = remoteAdConfig.nativeGridInterval
+    val pageGridEntries = remember(pageItems, remoteAdConfig.isNativeActive, adInterval) {
+        if (!remoteAdConfig.isNativeActive || pageItems.size < adInterval) {
             pageItems.mapIndexed { index, wallpaper ->
                 WallpaperGridEntry.WallpaperItem(wallpaper = wallpaper, originalIndex = index)
             }
@@ -786,7 +794,7 @@ private fun HomeGridTabPage(
     }
     val pullToRefreshState = rememberPullToRefreshState()
 
-    val sharedShimmerOffset = if (tabSlice.isInitialLoading && tabSlice.errorMessage == null) {
+    val sharedShimmerOffset = if (isActivePage || (tabSlice.isInitialLoading && tabSlice.errorMessage == null)) {
         rememberSharedShimmerOffset()
     } else {
         null
@@ -1047,6 +1055,7 @@ private fun HomeGridTabPage(
                                             staggeredRatio = 9f / 16f,
                                             isFavorite = isFavorite,
                                             compactMode = isThreeColumnTab,
+                                            sharedShimmerOffset = sharedShimmerOffset,
                                             onClick = {
                                                 if (isActivePage) {
                                                     onOpenDetail(index)

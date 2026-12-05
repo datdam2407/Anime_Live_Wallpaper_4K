@@ -14,6 +14,7 @@ import com.example.domain.model.DoubleWallpaperItem
 import com.example.domain.model.LiveSearchSuggestion
 import com.example.domain.model.SearchSuggestionType
 import com.example.domain.model.currentLocalEpochDay
+import com.example.domain.model.sanitizeWallpaperDisplayTitle
 import com.example.domain.model.toSearchKey
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.CancellationException
@@ -155,7 +156,7 @@ class DoubleWallpaperRepository(
         rawInput: String,
         limit: Int = 8,
     ): List<LiveSearchSuggestion> {
-        val cleaned = rawInput.trim().removePrefix("#").trim()
+        val cleaned = sanitizeWallpaperDisplayTitle(rawInput.trim().removePrefix("#").trim())
         if (cleaned.isEmpty() || limit <= 0) return emptyList()
         val source = rawItems
         if (source.isEmpty()) return emptyList()
@@ -167,18 +168,18 @@ class DoubleWallpaperRepository(
         val containsMatches = ArrayList<LiveSearchSuggestion>()
 
         for (item in source) {
-            val title = item.title.trim()
+            val title = sanitizeWallpaperDisplayTitle(item.title)
             if (title.isEmpty()) continue
             val titleLower = title.lowercase()
             if (titleLower in seenTitles) continue
             val titleKey = title.toSearchKey()
 
             val isStartsWith = titleLower.startsWith(queryLower) ||
-                (queryKey.isNotEmpty() && titleKey.startsWith(queryKey))
+                    (queryKey.isNotEmpty() && titleKey.startsWith(queryKey))
             val isContains = !isStartsWith && (
-                titleLower.contains(queryLower) ||
-                    (queryKey.isNotEmpty() && titleKey.contains(queryKey))
-                )
+                    titleLower.contains(queryLower) ||
+                            (queryKey.isNotEmpty() && titleKey.contains(queryKey))
+                    )
             if (!isStartsWith && !isContains) continue
 
             seenTitles.add(titleLower)
@@ -218,7 +219,7 @@ class DoubleWallpaperRepository(
         titleOnly: Boolean = false,
     ): List<DoubleWallpaperItem> {
         val source = getItemsForMode(mode)
-        val cleaned = rawQuery.trim().removePrefix("#").trim()
+        val cleaned = sanitizeWallpaperDisplayTitle(rawQuery.trim().removePrefix("#").trim())
         if (cleaned.isEmpty() || source.isEmpty()) return source
 
         val tokens = cleaned.split(TOKEN_SPLIT_REGEX)
@@ -227,15 +228,16 @@ class DoubleWallpaperRepository(
         if (tokens.isEmpty()) return source
 
         return source.filter { item ->
-            val titleLower = item.title.lowercase()
-            val titleKey = item.title.toSearchKey()
+            val cleanTitle = sanitizeWallpaperDisplayTitle(item.title)
+            val titleLower = cleanTitle.lowercase()
+            val titleKey = cleanTitle.toSearchKey()
             val toneLower = if (titleOnly) "" else item.tone?.trim()?.lowercase().orEmpty()
             tokens.all { token ->
                 val tokenLower = token.lowercase()
                 val tokenKey = token.toSearchKey()
                 titleLower.contains(tokenLower) ||
-                    (tokenKey.isNotEmpty() && titleKey.contains(tokenKey)) ||
-                    (!titleOnly && toneLower.isNotEmpty() && (toneLower == tokenLower || toneLower.contains(tokenLower)))
+                        (tokenKey.isNotEmpty() && titleKey.contains(tokenKey)) ||
+                        (!titleOnly && toneLower.isNotEmpty() && (toneLower == tokenLower || toneLower.contains(tokenLower)))
             }
         }
     }
@@ -373,7 +375,7 @@ class DoubleWallpaperRepository(
         }.getOrNull()
         if (!primary.isNullOrEmpty()) return primary to null
 
-        val fallbackUrl = if (forceRefresh) "$FALLBACK_URL?t=${clock()}" else FALLBACK_URL
+        val fallbackUrl = if (forceRefresh) "FALLBACKURL?t={clock()}" else FALLBACK_URL
         val fallback = runCatching {
             executeStreamedCatalogRequest(url = fallbackUrl, forceNetwork = forceRefresh)
         }.onFailure { err ->

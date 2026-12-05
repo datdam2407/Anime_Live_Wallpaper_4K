@@ -13,6 +13,7 @@ import com.example.domain.model.MatchingFilterTab
 import com.example.domain.model.MatchingWallpaperDto
 import com.example.domain.model.MatchingWallpaperItem
 import com.example.domain.model.SearchSuggestionType
+import com.example.domain.model.sanitizeWallpaperDisplayTitle
 import com.example.domain.model.toSearchKey
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.CancellationException
@@ -101,10 +102,10 @@ class MatchingWallpaperRepository(
             }
             val effectiveCount = maxOf(item.phoneCount, item.parts.size)
             val isExplicitlyOtherGroup = item.hasTag("couple") ||
-                item.hasTag("3_friends") ||
-                item.hasTag("3-friends") ||
-                item.hasTag("3friends") ||
-                item.hasTag("three_friends")
+                    item.hasTag("3_friends") ||
+                    item.hasTag("3-friends") ||
+                    item.hasTag("3friends") ||
+                    item.hasTag("three_friends")
             return !isExplicitlyOtherGroup && effectiveCount == 2
         }
 
@@ -167,7 +168,7 @@ class MatchingWallpaperRepository(
         rawInput: String,
         limit: Int = 8,
     ): List<LiveSearchSuggestion> {
-        val cleaned = rawInput.trim().removePrefix("#").trim()
+        val cleaned = sanitizeWallpaperDisplayTitle(rawInput.trim().removePrefix("#").trim())
         if (cleaned.isEmpty() || limit <= 0) return emptyList()
         val source = rawItems
         if (source.isEmpty()) return emptyList()
@@ -197,13 +198,13 @@ class MatchingWallpaperRepository(
             val labelKey = label.toSearchKey()
             val rawGroupKey = groupKey.toSearchKey()
             val isStartsWith = labelLower.startsWith(queryLower) ||
-                groupKey.startsWith(queryLower) ||
-                (queryKey.isNotEmpty() && (labelKey.startsWith(queryKey) || rawGroupKey.startsWith(queryKey)))
+                    groupKey.startsWith(queryLower) ||
+                    (queryKey.isNotEmpty() && (labelKey.startsWith(queryKey) || rawGroupKey.startsWith(queryKey)))
             val isContains = !isStartsWith && (
-                labelLower.contains(queryLower) ||
-                    groupKey.contains(queryLower) ||
-                    (queryKey.isNotEmpty() && (labelKey.contains(queryKey) || rawGroupKey.contains(queryKey)))
-                )
+                    labelLower.contains(queryLower) ||
+                            groupKey.contains(queryLower) ||
+                            (queryKey.isNotEmpty() && (labelKey.contains(queryKey) || rawGroupKey.contains(queryKey)))
+                    )
             if (!isStartsWith && !isContains) continue
 
             val dedupeKey = "group:$labelLower"
@@ -232,11 +233,11 @@ class MatchingWallpaperRepository(
             val tagKey = tag.toSearchKey()
             if (tagKey in groupNormalizedKeys) continue
             val isStartsWith = tag.startsWith(queryLower) ||
-                (queryKey.isNotEmpty() && tagKey.startsWith(queryKey))
+                    (queryKey.isNotEmpty() && tagKey.startsWith(queryKey))
             val isContains = !isStartsWith && (
-                tag.contains(queryLower) ||
-                    (queryKey.isNotEmpty() && tagKey.contains(queryKey))
-                )
+                    tag.contains(queryLower) ||
+                            (queryKey.isNotEmpty() && tagKey.contains(queryKey))
+                    )
             if (!isStartsWith && !isContains) continue
             if (!seenKeys.add("tag:$tag")) continue
             val suggestion = LiveSearchSuggestion(
@@ -250,18 +251,18 @@ class MatchingWallpaperRepository(
 
         // 3. Title suggestions from matching_wallpapers_v1.json
         for (item in source) {
-            val title = item.title.trim()
+            val title = sanitizeWallpaperDisplayTitle(item.title)
             if (title.isEmpty()) continue
             val titleLower = title.lowercase()
             if ("title:$titleLower" in seenKeys) continue
             val titleKey = title.toSearchKey()
 
             val isStartsWith = titleLower.startsWith(queryLower) ||
-                (queryKey.isNotEmpty() && titleKey.startsWith(queryKey))
+                    (queryKey.isNotEmpty() && titleKey.startsWith(queryKey))
             val isContains = !isStartsWith && (
-                titleLower.contains(queryLower) ||
-                    (queryKey.isNotEmpty() && titleKey.contains(queryKey))
-                )
+                    titleLower.contains(queryLower) ||
+                            (queryKey.isNotEmpty() && titleKey.contains(queryKey))
+                    )
             if (!isStartsWith && !isContains) continue
 
             seenKeys.add("title:$titleLower")
@@ -323,16 +324,16 @@ class MatchingWallpaperRepository(
                 val tokenLower = token.lowercase()
                 val tokenKey = token.toSearchKey()
                 titleLower.contains(tokenLower) ||
-                    groupLower.contains(tokenLower) ||
-                    groupLabelLower.contains(tokenLower) ||
-                    (toneLower.isNotEmpty() && toneLower.contains(tokenLower)) ||
-                    tagsLower.any { it.contains(tokenLower) } ||
-                    (tokenKey.isNotEmpty() && (
-                        titleKey.contains(tokenKey) ||
-                            groupKey.contains(tokenKey) ||
-                            groupLabelKey.contains(tokenKey) ||
-                            tagKeys.any { it.contains(tokenKey) }
-                        ))
+                        groupLower.contains(tokenLower) ||
+                        groupLabelLower.contains(tokenLower) ||
+                        (toneLower.isNotEmpty() && toneLower.contains(tokenLower)) ||
+                        tagsLower.any { it.contains(tokenLower) } ||
+                        (tokenKey.isNotEmpty() && (
+                                titleKey.contains(tokenKey) ||
+                                        groupKey.contains(tokenKey) ||
+                                        groupLabelKey.contains(tokenKey) ||
+                                        tagKeys.any { it.contains(tokenKey) }
+                                ))
             }
         }
 
@@ -506,7 +507,7 @@ class MatchingWallpaperRepository(
         }.getOrNull()
         if (!primary.isNullOrEmpty()) return primary to null
 
-        val fallbackUrl = if (forceRefresh) "$FALLBACK_URL?t=${clock()}" else FALLBACK_URL
+        val fallbackUrl = if (forceRefresh) "FALLBACKURL?t={clock()}" else FALLBACK_URL
         val fallback = runCatching {
             executeStreamedCatalogRequest(url = fallbackUrl, forceNetwork = forceRefresh)
         }.onFailure { err ->

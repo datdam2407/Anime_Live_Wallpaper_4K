@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.app.ActivityManager
+import android.content.Context
+import android.os.PowerManager
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -166,17 +169,38 @@ fun SpatialWallpapersFeed(
             }
 
             else -> {
+                val context = LocalContext.current
+                val isLowRamOrPowerSave = remember(context, isActivePage) {
+                    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    am?.isLowRamDevice == true || pm?.isPowerSaveMode == true
+                }
                 val isGridScrolling by remember(gridState) {
                     derivedStateOf { gridState.isScrollInProgress }
                 }
+                // Limit continuous 3D orbit to the center-most visible row (3 cards instead of 15)
+                // to dramatically reduce 60-120Hz GPU compositing and battery drain.
+                val focusedRowRange by remember(gridState, columnCount) {
+                    derivedStateOf {
+                        val visible = gridState.layoutInfo.visibleItemsInfo
+                        if (visible.isEmpty()) {
+                            0 until columnCount
+                        } else {
+                            val midIndex = visible[visible.size / 2].index
+                            val rowStart = (midIndex / columnCount) * columnCount
+                            rowStart until (rowStart + columnCount)
+                        }
+                    }
+                }
                 val pausedPhaseState = remember { mutableFloatStateOf(0f) }
-                val sharedPhaseState: State<Float> = if (isActivePage && !isGridScrolling) {
+                val shouldAnimateOrbit = isActivePage && !isGridScrolling && !isLowRamOrPowerSave
+                val sharedPhaseState: State<Float> = if (shouldAnimateOrbit) {
                     val transition = rememberInfiniteTransition(label = "spatial_feed_shared_orbit")
                     transition.animateFloat(
                         initialValue = 0f,
                         targetValue = TWO_PI_F,
                         animationSpec = infiniteRepeatable(
-                            animation = tween(durationMillis = 4500, easing = LinearEasing),
+                            animation = tween(durationMillis = 5200, easing = LinearEasing),
                             repeatMode = RepeatMode.Restart,
                         ),
                         label = "spatial_shared_phase",
@@ -200,10 +224,12 @@ fun SpatialWallpapersFeed(
                         key = { _, item -> item.id },
                         contentType = { _, _ -> "spatial_wallpaper_card" },
                     ) { index, item ->
+                        val animateCard3D = shouldAnimateOrbit && index in focusedRowRange
                         SpatialWallpaperCard(
                             item = item,
                             index = index,
-                            sharedPhaseState = sharedPhaseState,
+                            sharedPhaseState = if (animateCard3D) sharedPhaseState else pausedPhaseState,
+                            animate3D = animateCard3D,
                             onClick = { onItemClick(item) },
                         )
                     }
@@ -218,6 +244,7 @@ private fun SpatialWallpaperCard(
     item: SpatialWallpaperItem,
     index: Int,
     sharedPhaseState: State<Float>,
+    animate3D: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -256,7 +283,7 @@ private fun SpatialWallpaperCard(
             .clickable(onClick = onClick)
             .testTag("spatial_card_${item.id}"),
     ) {
-        // Layer 1: Background wallpaper scaled to 1.12f with smooth GPU 3D parallax motion
+        // Layer 1: Background wallpaper; only center-focused row runs continuous 3D orbit
         AsyncImage(
             model = imageRequest,
             contentDescription = item.title,
@@ -264,18 +291,24 @@ private fun SpatialWallpaperCard(
             filterQuality = FilterQuality.Medium,
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    val phase = phaseState.value + phaseOffset
-                    val orbitX = sin(phase)
-                    val orbitY = cos(phase) * 0.65f
-                    scaleX = 1.12f
-                    scaleY = 1.12f
-                    translationX = orbitX * maxBgShiftPx
-                    translationY = orbitY * (maxBgShiftPx * 0.72f)
-                    rotationY = orbitX * 4.2f
-                    rotationX = -orbitY * 3.0f
-                    cameraDistance = cameraDistPx
-                },
+                .then(
+                    if (animate3D) {
+                        Modifier.graphicsLayer {
+                            val phase = phaseState.value + phaseOffset
+                            val orbitX = sin(phase)
+                            val orbitY = cos(phase) * 0.65f
+                            scaleX = 1.12f
+                            scaleY = 1.12f
+                            translationX = orbitX * maxBgShiftPx
+                            translationY = orbitY * (maxBgShiftPx * 0.72f)
+                            rotationY = orbitX * 4.2f
+                            rotationX = -orbitY * 3.0f
+                            cameraDistance = cameraDistPx
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
         )
 
         // Subtle top & bottom gradient scrims for crisp lockscreen readability
@@ -330,16 +363,22 @@ private fun SpatialWallpaperCard(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 24.dp, start = 4.dp, end = 4.dp)
-                .graphicsLayer {
-                    val phase = phaseState.value + phaseOffset
-                    val orbitX = sin(phase)
-                    val orbitY = cos(phase) * 0.65f
-                    translationX = -orbitX * maxClockShiftPx
-                    translationY = -orbitY * (maxClockShiftPx * 0.7f)
-                    rotationY = orbitX * 1.8f
-                    rotationX = -orbitY * 1.2f
-                    cameraDistance = cameraDistPx
-                },
+                .then(
+                    if (animate3D) {
+                        Modifier.graphicsLayer {
+                            val phase = phaseState.value + phaseOffset
+                            val orbitX = sin(phase)
+                            val orbitY = cos(phase) * 0.65f
+                            translationX = -orbitX * maxClockShiftPx
+                            translationY = -orbitY * (maxClockShiftPx * 0.7f)
+                            rotationY = orbitX * 1.8f
+                            rotationX = -orbitY * 1.2f
+                            cameraDistance = cameraDistPx
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             Text(
                 text = "Thu, Nov 28",

@@ -54,6 +54,8 @@ class MediaDownloadManager(
         private const val KEY_ACTIVE_UPDATED_AT = "active_video_updated_at"
         private const val PREFIX_SERVICE_PATH = "service_video_path_"
         private const val PREFIX_SERVICE_UPDATED_AT = "service_video_updated_at_"
+        private const val PREFIX_STAGED_PREVIEW_PATH = "staged_preview_path_"
+        private const val PREFIX_STAGED_PREVIEW_UPDATED_AT = "staged_preview_updated_at_"
         const val FILE_SLOT_A = "wallpaper_a.mp4"
         const val FILE_SLOT_B = "wallpaper_b.mp4"
         const val ACTION_RELOAD_WALLPAPER = "com.example.ACTION_RELOAD_WALLPAPER"
@@ -67,6 +69,7 @@ class MediaDownloadManager(
         private var cachedActiveUpdatedAt: Long = -1L
 
         private val cachedServiceSlots = ConcurrentHashMap<String, Pair<String, Long>>()
+        private val cachedStagedPreviewSlots = ConcurrentHashMap<String, Pair<String, Long>>()
 
         @Volatile
         private var pendingPickerVideoPath: String? = null
@@ -125,6 +128,16 @@ class MediaDownloadManager(
                             cachedServiceSlots[suffix] = resolved.absolutePath to ts
                         }
                     }
+                } else if (key.startsWith(PREFIX_STAGED_PREVIEW_PATH) && value is String) {
+                    val suffix = key.removePrefix(PREFIX_STAGED_PREVIEW_PATH)
+                    val trimmed = value.trim()
+                    if (suffix.isNotEmpty() && trimmed.isNotEmpty() && !cachedStagedPreviewSlots.containsKey(suffix)) {
+                        val ts = prefs.getLong("$PREFIX_STAGED_PREVIEW_UPDATED_AT$suffix", 0L)
+                        val resolved = resolveValidInternalFile(trimmed, filesRoot, cacheDir, externalCacheDir)
+                        if (resolved != null) {
+                            cachedStagedPreviewSlots[suffix] = resolved.absolutePath to ts
+                        }
+                    }
                 }
             }
             if (cachedActiveFilePath == null) {
@@ -149,10 +162,10 @@ class MediaDownloadManager(
         }
 
         /**
-         * Synchronously stages [serviceClassName]'s slot in memory (plus async `apply()`, zero fsync,
-         * zero broadcast) BEFORE `liveWallpaperLauncher.launch(changeIntent)` so the Picker's preview
-         * engine reads the exact candidate video on first `prepare()` without disturbing active Home/Lock
-         * wallpaper engines. Can be rolled back cleanly via [rollbackStagedServiceSlot] if cancelled.
+         * Synchronously stages [serviceClassName]'s preview candidate under dedicated
+         * `staged_preview_path_<suffix>` keys (NEVER overwriting active `service_video_path_<suffix>`
+         * before user confirmation). Even if the OEM kills MainActivity while the Picker is open,
+         * the active Home/Lock slot remains 100% intact.
          */
         fun stageServiceSlotForPicker(
             context: Context,
@@ -175,31 +188,41 @@ class MediaDownloadManager(
             val absPath = candidateFile.absolutePath
             val existingInMem = cachedServiceSlots[suffix]
 
-            stagedSlotBackups.putIfAbsent(
-                suffix,
-                StagedSlotBackup(
-                    previousInMemory = existingInMem,
-                    previousPersistedPath = existingInMem?.first
-                        ?: if (isWarmedUp) null else prefs.getString("$PREFIX_SERVICE_PATH$suffix", null),
-                    previousPersistedUpdatedAt = existingInMem?.second
-                        ?: if (isWarmedUp) 0L else prefs.getLong("$PREFIX_SERVICE_UPDATED_AT$suffix", 0L),
-                    candidatePath = absPath,
-                    candidateTitle = pendingPickerTitle,
-                    candidateUpdatedAt = now,
-                ),
-            )
-            cachedServiceSlots[suffix] = absPath to now
+            // Preserve original previousPersistedPath/previousInMemory if re-staging the same slot,
+            // while always updating candidatePath/candidateTitle/candidateUpdatedAt to the latest choice.
+            stagedSlotBackups.compute(suffix) { _, existingBackup ->
+                if (existingBackup != null) {
+                    existingBackup.copy(
+                        candidatePath = absPath,
+                        candidateTitle = pendingPickerTitle,
+                        candidateUpdatedAt = now,
+                    )
+                } else {
+                    StagedSlotBackup(
+                        previousInMemory = existingInMem,
+                        previousPersistedPath = existingInMem?.first
+                            ?: if (isWarmedUp) null else prefs.getString("$PREFIX_SERVICE_PATH$suffix", null),
+                        previousPersistedUpdatedAt = existingInMem?.second
+                            ?: if (isWarmedUp) 0L else prefs.getLong("$PREFIX_SERVICE_UPDATED_AT$suffix", 0L),
+                        candidatePath = absPath,
+                        candidateTitle = pendingPickerTitle,
+                        candidateUpdatedAt = now,
+                    )
+                }
+            }
+            cachedStagedPreviewSlots[suffix] = absPath to now
             prefs.edit()
-                .putString("$PREFIX_SERVICE_PATH$suffix", absPath)
-                .putLong("$PREFIX_SERVICE_UPDATED_AT$suffix", now)
+                .putString("$PREFIX_STAGED_PREVIEW_PATH$suffix", absPath)
+                .putLong("$PREFIX_STAGED_PREVIEW_UPDATED_AT$suffix", now)
                 .apply()
             return candidateFile
         }
 
         /**
-         * Commits a staged Live Wallpaper slot after the user confirms "Set wallpaper" in the system
-         * Picker and broadcasts [ACTION_RELOAD_WALLPAPER] only for [serviceClassName].
-         * Returns `(committedFilePath, committedTitle)` if available.
+         * Promotes the staged preview candidate into active `service_video_path_<suffix>` ONLY after
+         * the user confirms "Set wallpaper" in the system Picker, clears staged preview keys, and
+         * broadcasts [ACTION_RELOAD_WALLPAPER] scoped to [serviceClassName].
+         * Survives process death by falling back to persisted `staged_preview_path_<suffix>`.
          */
         fun confirmStagedServiceSlot(
             context: Context,
@@ -211,7 +234,15 @@ class MediaDownloadManager(
 
             val suffix = serviceClassName?.takeIf { it.isNotBlank() }?.let(::serviceKeySuffix)
             val backup = if (suffix != null) stagedSlotBackups.remove(suffix) else null
+            val stagedInMem = if (suffix != null) cachedStagedPreviewSlots.remove(suffix) else null
+            val stagedOnDisk = if (suffix != null) {
+                prefs.getString("$PREFIX_STAGED_PREVIEW_PATH$suffix", null)?.trim()?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
             val committedPath = backup?.candidatePath
+                ?: stagedInMem?.first
+                ?: stagedOnDisk
                 ?: pendingPickerVideoPath
                 ?: (if (suffix != null) cachedServiceSlots[suffix]?.first else null)
                 ?: cachedActiveFilePath
@@ -219,7 +250,15 @@ class MediaDownloadManager(
             pendingPickerVideoPath = null
             pendingPickerTitle = null
 
-            if (committedPath.isNullOrBlank()) return null
+            if (committedPath.isNullOrBlank()) {
+                if (suffix != null) {
+                    prefs.edit()
+                        .remove("$PREFIX_STAGED_PREVIEW_PATH$suffix")
+                        .remove("$PREFIX_STAGED_PREVIEW_UPDATED_AT$suffix")
+                        .apply()
+                }
+                return null
+            }
 
             cachedActiveFilePath = committedPath
             cachedActiveUpdatedAt = now
@@ -230,6 +269,8 @@ class MediaDownloadManager(
                 cachedServiceSlots[suffix] = committedPath to now
                 editor.putString("$PREFIX_SERVICE_PATH$suffix", committedPath)
                 editor.putLong("$PREFIX_SERVICE_UPDATED_AT$suffix", now)
+                editor.remove("$PREFIX_STAGED_PREVIEW_PATH$suffix")
+                editor.remove("$PREFIX_STAGED_PREVIEW_UPDATED_AT$suffix")
             }
             editor.apply()
 
@@ -243,8 +284,9 @@ class MediaDownloadManager(
         }
 
         /**
-         * Rolls back a staged Live Wallpaper slot when the user cancels out of the system Picker
-         * so previously running Home/Lock live wallpapers remain completely intact.
+         * Clears staged preview keys when the user cancels out of the system Picker. Because active
+         * `service_video_path_<suffix>` was never overwritten during staging, active Home/Lock
+         * wallpapers remain 100% intact even across process death.
          */
         fun rollbackStagedServiceSlot(
             context: Context,
@@ -254,26 +296,15 @@ class MediaDownloadManager(
             pendingPickerTitle = null
             if (serviceClassName.isNullOrBlank()) return
             val suffix = serviceKeySuffix(serviceClassName)
-            val backup = stagedSlotBackups.remove(suffix) ?: return
-            if (backup.previousInMemory != null) {
-                cachedServiceSlots[suffix] = backup.previousInMemory
-            } else if (!backup.previousPersistedPath.isNullOrBlank()) {
-                cachedServiceSlots[suffix] = backup.previousPersistedPath to backup.previousPersistedUpdatedAt
-            } else {
-                cachedServiceSlots.remove(suffix)
-            }
+            stagedSlotBackups.remove(suffix)
+            cachedStagedPreviewSlots.remove(suffix)
 
             val appCtx = context.applicationContext ?: context
             val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            val editor = prefs.edit()
-            if (backup.previousPersistedPath.isNullOrBlank()) {
-                editor.remove("$PREFIX_SERVICE_PATH$suffix")
-                editor.remove("$PREFIX_SERVICE_UPDATED_AT$suffix")
-            } else {
-                editor.putString("$PREFIX_SERVICE_PATH$suffix", backup.previousPersistedPath)
-                editor.putLong("$PREFIX_SERVICE_UPDATED_AT$suffix", backup.previousPersistedUpdatedAt)
-            }
-            editor.apply()
+            prefs.edit()
+                .remove("$PREFIX_STAGED_PREVIEW_PATH$suffix")
+                .remove("$PREFIX_STAGED_PREVIEW_UPDATED_AT$suffix")
+                .apply()
         }
 
         /**
@@ -298,8 +329,11 @@ class MediaDownloadManager(
             if (!serviceClassName.isNullOrBlank()) {
                 val suffix = serviceKeySuffix(serviceClassName)
                 cachedServiceSlots[suffix] = absPath to now
+                cachedStagedPreviewSlots.remove(suffix)
                 editor.putString("$PREFIX_SERVICE_PATH$suffix", absPath)
                 editor.putLong("$PREFIX_SERVICE_UPDATED_AT$suffix", now)
+                editor.remove("$PREFIX_STAGED_PREVIEW_PATH$suffix")
+                editor.remove("$PREFIX_STAGED_PREVIEW_UPDATED_AT$suffix")
             }
             editor.apply()
 
@@ -324,6 +358,7 @@ class MediaDownloadManager(
             cachedActiveFilePath = null
             cachedActiveUpdatedAt = -1L
             cachedServiceSlots.clear()
+            cachedStagedPreviewSlots.clear()
             stagedSlotBackups.clear()
             pendingPickerVideoPath = null
             pendingPickerTitle = null
@@ -333,9 +368,21 @@ class MediaDownloadManager(
         fun hasBoundServiceSlot(
             context: Context,
             serviceClassName: String,
+            isPreview: Boolean = false,
         ): Boolean {
             if (serviceClassName.isBlank()) return false
             val suffix = serviceKeySuffix(serviceClassName)
+            if (isPreview) {
+                if (cachedStagedPreviewSlots.containsKey(suffix)) return true
+                val appCtx = context.applicationContext ?: context
+                val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                val stagedPath = prefs.getString("$PREFIX_STAGED_PREVIEW_PATH$suffix", null)?.trim()
+                if (!stagedPath.isNullOrEmpty()) {
+                    val ts = prefs.getLong("$PREFIX_STAGED_PREVIEW_UPDATED_AT$suffix", 0L)
+                    cachedStagedPreviewSlots[suffix] = stagedPath to ts
+                    return true
+                }
+            }
             if (cachedServiceSlots.containsKey(suffix)) return true
             if (isWarmedUp) return false
             val appCtx = context.applicationContext ?: context
@@ -352,10 +399,16 @@ class MediaDownloadManager(
         fun getActiveLiveUpdatedAt(
             context: Context,
             serviceClassName: String? = null,
+            isPreview: Boolean = false,
         ): Long {
             val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             if (!serviceClassName.isNullOrBlank()) {
                 val suffix = serviceKeySuffix(serviceClassName)
+                if (isPreview) {
+                    cachedStagedPreviewSlots[suffix]?.second?.takeIf { it > 0L }?.let { return it }
+                    val stagedTs = prefs.getLong("$PREFIX_STAGED_PREVIEW_UPDATED_AT$suffix", 0L)
+                    if (stagedTs > 0L) return stagedTs
+                }
                 cachedServiceSlots[suffix]?.second?.takeIf { it > 0L }?.let { return it }
                 val perServiceTs = prefs.getLong("$PREFIX_SERVICE_UPDATED_AT$suffix", 0L)
                 if (perServiceTs > 0L) return perServiceTs
@@ -368,6 +421,7 @@ class MediaDownloadManager(
         fun getActiveLiveVideoFile(
             context: Context,
             serviceClassName: String? = null,
+            isPreview: Boolean = false,
         ): File {
             val appCtx = context.applicationContext ?: context
             val filesRoot = appCtx.filesDir
@@ -377,6 +431,15 @@ class MediaDownloadManager(
 
             if (!serviceClassName.isNullOrBlank()) {
                 val suffix = serviceKeySuffix(serviceClassName)
+                if (isPreview) {
+                    val stagedPath = cachedStagedPreviewSlots[suffix]?.first
+                        ?: prefs.getString("$PREFIX_STAGED_PREVIEW_PATH$suffix", null)?.trim()
+                    if (!stagedPath.isNullOrEmpty()) {
+                        resolveValidInternalFile(stagedPath, filesRoot, cacheDir, externalCacheDir)?.let {
+                            return it
+                        }
+                    }
+                }
                 val servicePath = cachedServiceSlots[suffix]?.first
                     ?: prefs.getString("$PREFIX_SERVICE_PATH$suffix", null)?.trim()
                 if (!servicePath.isNullOrEmpty()) {
@@ -455,13 +518,14 @@ class MediaDownloadManager(
                 addIfNonBlank(pendingPickerVideoPath)
                 addIfNonBlank(prefs.getString(KEY_ACTIVE_FILE_PATH, null))
                 cachedServiceSlots.values.forEach { (path, _) -> addIfNonBlank(path) }
+                cachedStagedPreviewSlots.values.forEach { (path, _) -> addIfNonBlank(path) }
                 stagedSlotBackups.values.forEach { backup ->
                     addIfNonBlank(backup.previousInMemory?.first)
                     addIfNonBlank(backup.previousPersistedPath)
                     addIfNonBlank(backup.candidatePath)
                 }
                 prefs.all.forEach { (key, value) ->
-                    if (key.startsWith(PREFIX_SERVICE_PATH) && value is String) {
+                    if ((key.startsWith(PREFIX_SERVICE_PATH) || key.startsWith(PREFIX_STAGED_PREVIEW_PATH)) && value is String) {
                         addIfNonBlank(value)
                     }
                 }

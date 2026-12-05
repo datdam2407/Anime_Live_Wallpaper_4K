@@ -170,23 +170,27 @@ fun PremiumGoldBadge(
  * - Live Wallpapers (`isLive`): uses R2 static thumbnail images (`thumbnailUrl` / non-MP4 `imageUrl`)
  *   exclusively so grid scrolling never downloads full MP4s or invokes `MediaMetadataRetriever`.
  */
-internal fun resolveCardImageCandidates(wallpaper: AppWallpaper): List<Pair<String, Boolean>> = buildList {
+internal fun resolveCardImageCandidates(
+    wallpaper: AppWallpaper,
+    compactMode: Boolean = false,
+): List<Pair<String, Boolean>> = buildList {
     val thumbUrl = wallpaper.thumbnailUrl.trim()
     val fullUrl = wallpaper.imageUrl.trim()
     val isFullStaticImage = fullUrl.isNotBlank() &&
-        !fullUrl.substringBefore('?').lowercase().endsWith(".mp4")
+            !fullUrl.substringBefore('?').lowercase().endsWith(".mp4")
+    val allowFullFallback = !compactMode || thumbUrl.isBlank()
 
     if (!wallpaper.isLive) {
         if (thumbUrl.isNotBlank()) {
             add(thumbUrl to false)
         }
-        if (isFullStaticImage && fullUrl != thumbUrl) {
+        if (allowFullFallback && isFullStaticImage && fullUrl != thumbUrl) {
             add(fullUrl to false)
         }
         if (thumbUrl.isNotBlank()) {
             add(thumbUrl to true)
         }
-        if (isFullStaticImage && fullUrl != thumbUrl) {
+        if (allowFullFallback && isFullStaticImage && fullUrl != thumbUrl) {
             add(fullUrl to true)
         }
     } else {
@@ -194,7 +198,7 @@ internal fun resolveCardImageCandidates(wallpaper: AppWallpaper): List<Pair<Stri
             add(thumbUrl to false)
             add(thumbUrl to true)
         }
-        if (isFullStaticImage && fullUrl != thumbUrl) {
+        if (allowFullFallback && isFullStaticImage && fullUrl != thumbUrl) {
             add(fullUrl to false)
             add(fullUrl to true)
         }
@@ -212,6 +216,7 @@ fun WallpaperStaggeredCard(
     staggeredRatio: Float = 9f / 16f,
     isFavorite: Boolean = wallpaper.isFavorite,
     compactMode: Boolean = false,
+    sharedShimmerOffset: State<Float>? = null,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     modifier: Modifier = Modifier,
@@ -227,8 +232,9 @@ fun WallpaperStaggeredCard(
         wallpaper.imageUrl,
         wallpaper.thumbnailUrl,
         wallpaper.isLive,
+        compactMode,
     ) {
-        resolveCardImageCandidates(wallpaper)
+        resolveCardImageCandidates(wallpaper, compactMode = compactMode)
     }
     val currentCandidate = loadCandidates.getOrNull(fallbackStage)
     val activeUrl = currentCandidate?.first.orEmpty()
@@ -271,7 +277,10 @@ fun WallpaperStaggeredCard(
         }
 
         if (isLoading && !fallbackFailed && activeUrl.isNotBlank()) {
-            ShimmerBox(modifier = Modifier.fillMaxSize())
+            ShimmerBox(
+                sharedOffsetState = sharedShimmerOffset,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
         if (fallbackFailed || activeUrl.isBlank()) {
@@ -314,7 +323,7 @@ fun WallpaperStaggeredCard(
                         runCatching {
                             Log.e(
                                 "COIL_IMAGE_ERROR",
-                                "Grid image load failed stage=$fallbackStage id=${wallpaper.id} live=${wallpaper.isLive} bypassCache=$bypassDiskCache",
+                                "Grid image load failed stage=fallbackStageid={wallpaper.id} live=wallpaper.isLivebypassCache=bypassDiskCache",
                                 errorState.result.throwable,
                             )
                         }
@@ -375,12 +384,12 @@ fun WallpaperStaggeredCard(
                 wallpaper.id.startsWith("spatial_") -> 1
                 !wallpaper.isLive && wallpaper.id.startsWith("matching_") -> 3
                 !wallpaper.isLive && (
-                    wallpaper.id.startsWith("double_") ||
-                        wallpaper.id.startsWith("dbl_") ||
-                        (wallpaper.tags.any { it.equals("lockscreen", ignoreCase = true) } &&
-                            wallpaper.tags.any { it.equals("homescreen", ignoreCase = true) }) ||
-                        wallpaper.category.equals("Double", ignoreCase = true)
-                    ) -> 2
+                        wallpaper.id.startsWith("double_") ||
+                                wallpaper.id.startsWith("dbl_") ||
+                                (wallpaper.tags.any { it.equals("lockscreen", ignoreCase = true) } &&
+                                        wallpaper.tags.any { it.equals("homescreen", ignoreCase = true) }) ||
+                                wallpaper.category.equals("Double", ignoreCase = true)
+                        ) -> 2
                 else -> 0
             }
         }

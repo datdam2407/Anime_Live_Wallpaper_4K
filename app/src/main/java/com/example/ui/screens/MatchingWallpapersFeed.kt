@@ -194,8 +194,8 @@ fun MatchingWallpapersFeed(
                     }
 
                     // Prefetch Coil thumbnails for the next 3 matching sets ahead of the settled page
-                    LaunchedEffect(pagerState.settledPage, safeItems) {
-                        if (safeItems.isEmpty()) return@LaunchedEffect
+                    LaunchedEffect(isActivePage, pagerState.settledPage, safeItems) {
+                        if (!isActivePage || safeItems.isEmpty()) return@LaunchedEffect
                         val imageLoader = context.imageLoader
                         val startIdx = (pagerState.settledPage + 1).coerceAtLeast(0)
                         val endIdx = minOf(pagerState.settledPage + 3, safeItems.lastIndex)

@@ -116,10 +116,10 @@ data class SearchFilterState(
 ) {
     val hasAnyActiveFilter: Boolean
         get() = submittedQuery.isNotBlank() ||
-            selectedColor != null ||
-            !selectedSeries.isNullOrBlank() ||
-            !selectedTag.isNullOrBlank() ||
-            !selectedCategory.isNullOrBlank()
+                selectedColor != null ||
+                !selectedSeries.isNullOrBlank() ||
+                !selectedTag.isNullOrBlank() ||
+                !selectedCategory.isNullOrBlank()
 }
 
 @Immutable
@@ -351,31 +351,31 @@ internal fun buildSearchTrendingCategories(
     return AnimeCatalog.exploreCategories
         .filterNot { isExcludedSearchKeyword(it.title) || isExcludedSearchKeyword(it.query) }
         .map { topic ->
-        val key = topic.title.toSearchKey()
-        val visual = SEARCH_CATEGORY_VISUALS[topic.title] ?: SearchCategoryVisualStyle(
-            iconRes = R.drawable.ic_auto_awesome,
-            gradientStart = Color(0xFF4A148C),
-            gradientEnd = Color(0xFF0E0B1A),
-        )
-        val chosen = categoryCovers[topic.title]
-        val isAnime = topic.title.equals("Anime", ignoreCase = true)
-        val resolvedCover = chosen?.imageUrl
-            ?: staticCoversByKey[key]?.takeIf { it.isNotBlank() }
-            ?: liveCoversByKey[key]?.takeIf { it.isNotBlank() }
-            ?: if (isAnime) (fallbackAnimeLiveCover ?: fallbackAnimeStaticCover) else null
-        val isLive = chosen?.isLive ?: (liveCoversByKey[key] != null && chosen == null && staticCoversByKey[key].isNullOrBlank())
-        val clickKeyword = chosen?.liveKeyword ?: topic.title
+            val key = topic.title.toSearchKey()
+            val visual = SEARCH_CATEGORY_VISUALS[topic.title] ?: SearchCategoryVisualStyle(
+                iconRes = R.drawable.ic_auto_awesome,
+                gradientStart = Color(0xFF4A148C),
+                gradientEnd = Color(0xFF0E0B1A),
+            )
+            val chosen = categoryCovers[topic.title]
+            val isAnime = topic.title.equals("Anime", ignoreCase = true)
+            val resolvedCover = chosen?.imageUrl
+                ?: staticCoversByKey[key]?.takeIf { it.isNotBlank() }
+                ?: liveCoversByKey[key]?.takeIf { it.isNotBlank() }
+                ?: if (isAnime) (fallbackAnimeLiveCover ?: fallbackAnimeStaticCover) else null
+            val isLive = chosen?.isLive ?: (liveCoversByKey[key] != null && chosen == null && staticCoversByKey[key].isNullOrBlank())
+            val clickKeyword = chosen?.liveKeyword ?: topic.title
 
-        SearchTrendingCategoryItem(
-            id = key,
-            title = topic.title,
-            query = topic.query,
-            clickKeyword = clickKeyword,
-            coverUrl = resolvedCover,
-            isLiveCover = isLive,
-            iconRes = visual.iconRes,
-            gradientStart = visual.gradientStart,
-            gradientEnd = visual.gradientEnd,
-        )
-    }
+            SearchTrendingCategoryItem(
+                id = key,
+                title = topic.title,
+                query = topic.query,
+                clickKeyword = clickKeyword,
+                coverUrl = resolvedCover,
+                isLiveCover = isLive,
+                iconRes = visual.iconRes,
+                gradientStart = visual.gradientStart,
+                gradientEnd = visual.gradientEnd,
+            )
+        }
 }

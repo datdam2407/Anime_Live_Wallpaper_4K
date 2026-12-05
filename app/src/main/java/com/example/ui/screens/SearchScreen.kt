@@ -58,6 +58,8 @@ import com.example.ads.NativeAdManager
 import com.example.ads.NativeAdStyle
 import com.example.ads.WallpaperGridEntry
 import com.example.ads.buildFeedWithNativeAds
+import com.example.ads.rememberRemoteAdConfig
+import com.example.analytics.NoOpKuroAnalytics
 import com.example.core.util.UserFacingErrorMapper
 import com.example.domain.model.AppWallpaper
 import com.example.domain.model.CategoryCoverCandidate
@@ -67,7 +69,9 @@ import com.example.domain.model.LiveSearchSuggestion
 import com.example.domain.model.LiveTagChip
 import com.example.domain.model.SearchSuggestionType
 import com.example.domain.model.StaticCatalogFacets
+import com.example.domain.model.sanitizeWallpaperDisplayTitle
 import com.example.ui.components.WallpaperStaggeredCard
+import com.example.ui.components.rememberSharedShimmerOffset
 import com.kuroanimelivewallpapers.app.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -118,6 +122,10 @@ fun SearchScreen(
     var searchResults by remember { mutableStateOf<List<AppWallpaper>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
     var searchErrorMessage by remember { mutableStateOf<String?>(null) }
+    var lastSearchFromSuggestion by remember { mutableStateOf(false) }
+    val analytics = remember(context) {
+        (context.applicationContext as? KuroWallApplication)?.container?.analytics ?: NoOpKuroAnalytics
+    }
 
     val clearedSnackbarMsg = stringResource(id = R.string.search_recent_cleared)
     val undoLabel = stringResource(id = R.string.search_undo)
@@ -127,6 +135,7 @@ fun SearchScreen(
         filterState = SearchFilterState()
         searchResults = emptyList()
         searchErrorMessage = null
+        lastSearchFromSuggestion = false
         focusManager.clearFocus()
         keyboardController?.hide()
     }
@@ -146,7 +155,7 @@ fun SearchScreen(
         suggestions = withContext(Dispatchers.Default) {
             onComputeSuggestions(trimmed)
                 .filterNot { isExcludedSearchKeyword(it.label) || isExcludedSearchKeyword(it.query) }
-                .distinctBy { "${it.type.name}:${it.query.lowercase()}" }
+                .distinctBy { it.label.removePrefix("#").trim().lowercase() }
         }
     }
 
@@ -168,6 +177,11 @@ fun SearchScreen(
         outcome.onSuccess { items ->
             searchResults = items
             isSearching = false
+            analytics.logSearchPerformed(
+                tabName = "search",
+                resultCount = items.size,
+                fromSuggestion = lastSearchFromSuggestion,
+            )
         }.onFailure { err ->
             searchResults = emptyList()
             isSearching = false
@@ -256,28 +270,52 @@ fun SearchScreen(
         searchResults.distinctBy { it.id }
     }
 
-    val resultEntries = remember(distinctSearchResults) {
-        buildFeedWithNativeAds(
-            wallpapers = distinctSearchResults,
-            interval = SEARCH_RESULTS_NATIVE_AD_INTERVAL,
-        )
+    val remoteAdConfig = rememberRemoteAdConfig()
+    val effectiveNativeInterval = remoteAdConfig.nativeGridInterval
+    val resultEntries = remember(
+        distinctSearchResults,
+        remoteAdConfig.isNativeActive,
+        effectiveNativeInterval,
+    ) {
+        if (!remoteAdConfig.isNativeActive || distinctSearchResults.size < effectiveNativeInterval) {
+            distinctSearchResults.mapIndexed { index, wallpaper ->
+                WallpaperGridEntry.WallpaperItem(wallpaper = wallpaper, originalIndex = index)
+            }
+        } else {
+            buildFeedWithNativeAds(
+                wallpapers = distinctSearchResults,
+                interval = effectiveNativeInterval,
+            )
+        }
     }
 
-    LaunchedEffect(resolvedAdManager, canRequestAds, isResultsMode, distinctSearchResults.size) {
-        if (canRequestAds && isResultsMode && distinctSearchResults.size >= SEARCH_RESULTS_NATIVE_AD_INTERVAL) {
+    LaunchedEffect(
+        resolvedAdManager,
+        canRequestAds,
+        remoteAdConfig.isNativeActive,
+        effectiveNativeInterval,
+        isResultsMode,
+        distinctSearchResults.size,
+    ) {
+        if (canRequestAds &&
+            remoteAdConfig.isNativeActive &&
+            isResultsMode &&
+            distinctSearchResults.size >= effectiveNativeInterval
+        ) {
             delay(250L)
             resolvedAdManager?.preloadBuffer()
         }
     }
 
-    fun submitTextQuery(raw: String) {
-        val trimmed = raw.trim()
+    fun submitTextQuery(raw: String, fromSuggestion: Boolean = false) {
+        val trimmed = sanitizeWallpaperDisplayTitle(raw.trim())
         focusManager.clearFocus()
         keyboardController?.hide()
         if (trimmed.isEmpty()) {
             filterState = filterState.copy(submittedQuery = "")
             return
         }
+        lastSearchFromSuggestion = fromSuggestion
         queryInput = trimmed
         if (!isExcludedSearchKeyword(trimmed)) {
             onAddRecentSearch(trimmed)
@@ -295,6 +333,7 @@ fun SearchScreen(
         val activeColumnCount = if (isResultsMode) resultsColumns else discoveryColumns
         val gridHorizontalPadding = if (isResultsMode) 10.dp else 16.dp
         val gridItemSpacing = if (isResultsMode) 6.dp else 8.dp
+        val sharedShimmerOffset = rememberSharedShimmerOffset()
 
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -340,7 +379,9 @@ fun SearchScreen(
                         onSelectSuggestion = { suggestion ->
                             focusManager.clearFocus()
                             keyboardController?.hide()
-                            val clean = suggestion.query.trim().removePrefix("#").trim()
+                            val clean = sanitizeWallpaperDisplayTitle(suggestion.query).removePrefix("#").trim()
+                            if (clean.isEmpty()) return@SearchInstantSuggestionsPanel
+                            lastSearchFromSuggestion = true
                             if (!isExcludedSearchKeyword(clean)) {
                                 onAddRecentSearch(clean)
                             }
@@ -378,12 +419,13 @@ fun SearchScreen(
                                 val tagClean = clean.removePrefix("#").trim()
                                 focusManager.clearFocus()
                                 keyboardController?.hide()
+                                lastSearchFromSuggestion = true
                                 if (!isExcludedSearchKeyword(tagClean)) {
                                     onAddRecentSearch(tagClean)
                                 }
                                 filterState = filterState.copy(selectedTag = tagClean)
                             } else {
-                                submitTextQuery(clean)
+                                submitTextQuery(clean, fromSuggestion = true)
                             }
                         },
                     )
@@ -732,6 +774,7 @@ fun SearchScreen(
                                                 staggeredRatio = 9f / 16f,
                                                 isFavorite = isFav,
                                                 compactMode = true,
+                                                sharedShimmerOffset = sharedShimmerOffset,
                                                 onClick = {
                                                     focusManager.clearFocus()
                                                     onOpenResultWallpaper(distinctSearchResults, entry.originalIndex)

@@ -122,7 +122,9 @@ data class CollectionDetailState(
 sealed interface UiEvent {
     data class ShowMessage(val text: String) : UiEvent
     data class LaunchLiveWallpaperChooser(val target: WallpaperTarget = WallpaperTarget.BOTH) : UiEvent
-    data object LaunchSpatialLiveWallpaperChooser : UiEvent
+    data class LaunchSpatialLiveWallpaperChooser(
+        val targetServiceClassName: String? = null,
+    ) : UiEvent
     data class LaunchWallpaperRequestEmail(
         val targetEmail: String,
         val userEmail: String,

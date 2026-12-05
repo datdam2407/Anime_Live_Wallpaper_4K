@@ -5,6 +5,7 @@ import android.util.Log
 import com.example.service.DeviceHardwareProfile
 import com.example.service.LiveWallpaperStaticFallback
 import com.example.service.VideoCompatibilityInspector
+import com.example.util.MediaDownloadManager
 import com.kuroanimelivewallpapers.app.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +47,7 @@ class LiveWallpaperDownloader(
     companion object {
         private const val TAG = "LiveWallpaperDownloader"
         const val LIVE_WALLPAPERS_DIR = "live_wallpapers"
+        const val MAX_DISK_CACHE_BYTES = 150L * 1024L * 1024L
         private const val COMPAT_SUFFIX = "_compat"
         private val SAFE_ID_REGEX = Regex("[^A-Za-z0-9_-]")
         private val APP_USER_AGENT =
@@ -83,7 +85,7 @@ class LiveWallpaperDownloader(
     fun getLocalFile(wallpaperId: String): File = File(storageDir, "${sanitizeId(wallpaperId)}.mp4")
 
     fun getCompatLocalFile(wallpaperId: String): File =
-        File(storageDir, "${sanitizeId(wallpaperId)}$COMPAT_SUFFIX.mp4")
+        File(storageDir, "sanitizeId(wallpaperId)COMPAT_SUFFIX.mp4")
 
     fun isDownloaded(wallpaperId: String): Boolean {
         val compat = getCompatLocalFile(wallpaperId)
@@ -102,6 +104,7 @@ class LiveWallpaperDownloader(
         val safeId = sanitizeId(wallpaperId)
         val existing = File(storageDir, "$safeId.mp4")
         if (VideoCompatibilityInspector.isReliableLocalVideoFile(existing)) {
+            runCatching { existing.setLastModified(System.currentTimeMillis()) }
             onProgress(100)
             if (BuildConfig.DEBUG) {
                 runCatching { Log.i(TAG, "Zero-egress cache hit: ${existing.absolutePath}") }
@@ -143,10 +146,11 @@ class LiveWallpaperDownloader(
         val appContext = context.applicationContext
         val deviceProfile = DeviceHardwareProfile.detect(appContext)
         val safeId = sanitizeId(wallpaperId)
-        val compatTarget = File(storageDir, "$safeId$COMPAT_SUFFIX.mp4")
+        val compatTarget = File(storageDir, "safeIdCOMPAT_SUFFIX.mp4")
 
         // Fast path: previously verified compatibility stream already cached on disk
         if (VideoCompatibilityInspector.isReliableLocalVideoFile(compatTarget, appContext.cacheDir, appContext.externalCacheDir)) {
+            runCatching { compatTarget.setLastModified(System.currentTimeMillis()) }
             LiveWallpaperStaticFallback.persistPosterForVideo(
                 context = appContext,
                 videoFile = compatTarget,
@@ -203,6 +207,11 @@ class LiveWallpaperDownloader(
             okHttpClient = downloadClient,
             isLowRam = deviceProfile.isLowRamDevice,
         )
+        runCatching { chosenFile.setLastModified(System.currentTimeMillis()) }
+        val protectedPaths = runCatching {
+            MediaDownloadManager.getAllActiveLiveVideoPaths(appContext) + chosenFile.absolutePath
+        }.getOrDefault(setOf(chosenFile.absolutePath))
+        evictLruCacheIfNeeded(protectedPaths = protectedPaths)
         onProgress(100)
         Result.success(chosenFile)
     }
@@ -227,9 +236,9 @@ class LiveWallpaperDownloader(
             runCatching {
                 Log.w(
                     TAG,
-                    "Primary MP4 (${report.mimeType} ${report.width}x${report.height} 10bit=${report.isTenBitOrHdr}) " +
-                        "risky on device (lowRam=${deviceProfile.isLowRamDevice}, glEs=${deviceProfile.glEsVersionMajor}); " +
-                        "downloading <=1080p H.264 compatibility stream.",
+                    "Primary MP4 (${report.mimeType} report.widthx{report.height} 10bit=${report.isTenBitOrHdr}) " +
+                            "risky on device (lowRam=deviceProfile.isLowRamDevice,glEs={deviceProfile.glEsVersionMajor}); " +
+                            "downloading <=1080p H.264 compatibility stream.",
                 )
             }
         }
@@ -359,7 +368,7 @@ class LiveWallpaperDownloader(
             add(LiveWallpaperStaticFallback.ACTIVE_POSTER_FILENAME)
             if (keepBaseById != null) {
                 add("$keepBaseById.mp4")
-                add("$keepBaseById$COMPAT_SUFFIX.mp4")
+                add("keepBaseByIdCOMPAT_SUFFIX.mp4")
                 add("${keepBaseById}_poster.jpg")
             }
             for (path in allKeepPaths) {
@@ -370,7 +379,7 @@ class LiveWallpaperDownloader(
                 val base = f.nameWithoutExtension.removeSuffix(COMPAT_SUFFIX).trim()
                 if (base.isNotEmpty()) {
                     add("$base.mp4")
-                    add("$base$COMPAT_SUFFIX.mp4")
+                    add("baseCOMPAT_SUFFIX.mp4")
                     add("${base}_poster.jpg")
                 }
             }
@@ -389,6 +398,64 @@ class LiveWallpaperDownloader(
             }
         }
         return deletedMp4Count
+    }
+
+    /**
+     * Enforces an automatic LRU size cap ([maxBytes], default 150 MB) on `filesDir/live_wallpapers/`,
+     * evicting the least-recently-used unprotected MP4s (and their companion `_poster.jpg` files)
+     * while ALWAYS preserving active/staged Home & Lock wallpaper slot files.
+     */
+    fun evictLruCacheIfNeeded(
+        protectedPaths: Set<String> = emptySet(),
+        maxBytes: Long = MAX_DISK_CACHE_BYTES,
+    ): Int {
+        if (maxBytes <= 0L) return 0
+        val keepNames = buildSet {
+            add(LiveWallpaperStaticFallback.ACTIVE_POSTER_FILENAME)
+            for (path in protectedPaths) {
+                val trimmed = path.trim()
+                if (trimmed.isEmpty()) continue
+                val f = File(trimmed)
+                if (f.name.isNotBlank()) {
+                    add(f.name)
+                }
+                val base = f.nameWithoutExtension.removeSuffix(COMPAT_SUFFIX).trim()
+                if (base.isNotEmpty()) {
+                    add("$base.mp4")
+                    add("baseCOMPAT_SUFFIX.mp4")
+                    add("${base}_poster.jpg")
+                }
+            }
+        }
+        var evictedCount = 0
+        synchronized(this) {
+            val mp4Files = storageDir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".mp4", ignoreCase = true) }
+                ?: return 0
+            var totalBytes = mp4Files.sumOf { it.length() }
+            if (totalBytes <= maxBytes) return 0
+
+            val candidates = mp4Files
+                .filter { it.name !in keepNames }
+                .sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name })
+
+            for (file in candidates) {
+                if (totalBytes <= maxBytes) break
+                val size = file.length()
+                if (file.delete()) {
+                    totalBytes -= size
+                    evictedCount += 1
+                    val base = file.nameWithoutExtension.removeSuffix(COMPAT_SUFFIX).trim()
+                    if (base.isNotEmpty()) {
+                        val poster = File(storageDir, "${base}_poster.jpg")
+                        if (poster.name !in keepNames && poster.exists()) {
+                            runCatching { poster.delete() }
+                        }
+                    }
+                }
+            }
+        }
+        return evictedCount
     }
 
     fun getDownloadedStorageBytes(): Long {

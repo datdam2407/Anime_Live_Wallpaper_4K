@@ -25,53 +25,119 @@ object SpatialWallpaperStorage {
     private const val ACTIVE_DEPTH_NAME = "active_spatial_depth.png"
     private const val STAGED_IMAGE_NAME = "staged_spatial_image.jpg"
     private const val STAGED_DEPTH_NAME = "staged_spatial_depth.png"
+    private val SAFE_SUFFIX_REGEX = Regex("[^A-Za-z0-9_-]")
 
     private val storageLock = Any()
 
-    fun getActiveImageFile(context: Context): File =
-        File(context.applicationContext.filesDir, ACTIVE_IMAGE_NAME)
+    internal fun serviceKeySuffix(serviceClassName: String?): String? {
+        val raw = serviceClassName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return raw.substringAfterLast('.').replace(SAFE_SUFFIX_REGEX, "_").takeIf { it.isNotEmpty() }
+    }
 
-    fun getActiveDepthFile(context: Context): File =
-        File(context.applicationContext.filesDir, ACTIVE_DEPTH_NAME)
+    fun getActiveImageFile(context: Context, serviceClassName: String? = null): File {
+        val suffix = serviceKeySuffix(serviceClassName)
+        val fileName = if (suffix != null) "active_spatial_${suffix}_image.jpg" else ACTIVE_IMAGE_NAME
+        return File(context.applicationContext.filesDir, fileName)
+    }
 
-    fun getStagedImageFile(context: Context): File =
-        File(context.applicationContext.filesDir, STAGED_IMAGE_NAME)
+    fun getActiveDepthFile(context: Context, serviceClassName: String? = null): File {
+        val suffix = serviceKeySuffix(serviceClassName)
+        val fileName = if (suffix != null) "active_spatial_${suffix}_depth.png" else ACTIVE_DEPTH_NAME
+        return File(context.applicationContext.filesDir, fileName)
+    }
 
-    fun getStagedDepthFile(context: Context): File =
-        File(context.applicationContext.filesDir, STAGED_DEPTH_NAME)
+    fun getStagedImageFile(context: Context, serviceClassName: String? = null): File {
+        val suffix = serviceKeySuffix(serviceClassName)
+        val fileName = if (suffix != null) "staged_spatial_${suffix}_image.jpg" else STAGED_IMAGE_NAME
+        return File(context.applicationContext.filesDir, fileName)
+    }
 
-    fun hasStagedPreview(context: Context): Boolean {
-        val stagedImage = getStagedImageFile(context)
+    fun getStagedDepthFile(context: Context, serviceClassName: String? = null): File {
+        val suffix = serviceKeySuffix(serviceClassName)
+        val fileName = if (suffix != null) "staged_spatial_${suffix}_depth.png" else STAGED_DEPTH_NAME
+        return File(context.applicationContext.filesDir, fileName)
+    }
+
+    /**
+     * Resolves the active texture pair for [serviceClassName], falling back to legacy unsuffixed
+     * files for existing installations upgrading from single-slot storage.
+     */
+    fun resolveActiveImageFile(context: Context, serviceClassName: String? = null): File {
+        val scoped = getActiveImageFile(context, serviceClassName)
+        if (scoped.exists() && scoped.length() > 0L) return scoped
+        if (serviceClassName != null) {
+            val legacy = getActiveImageFile(context, null)
+            if (legacy.exists() && legacy.length() > 0L) return legacy
+        }
+        return scoped
+    }
+
+    fun resolveActiveDepthFile(context: Context, serviceClassName: String? = null): File {
+        val scopedImage = getActiveImageFile(context, serviceClassName)
+        if (scopedImage.exists() && scopedImage.length() > 0L) {
+            return getActiveDepthFile(context, serviceClassName)
+        }
+        if (serviceClassName != null) {
+            val legacyImage = getActiveImageFile(context, null)
+            if (legacyImage.exists() && legacyImage.length() > 0L) {
+                return getActiveDepthFile(context, null)
+            }
+        }
+        return getActiveDepthFile(context, serviceClassName)
+    }
+
+    fun hasStagedPreview(context: Context, serviceClassName: String? = null): Boolean {
+        val stagedImage = getStagedImageFile(context, serviceClassName)
         return stagedImage.exists() && stagedImage.length() > 0L
     }
 
-    fun clearActiveDepthFile(context: Context) {
-        val depthFile = getActiveDepthFile(context)
+    fun clearActiveDepthFile(context: Context, serviceClassName: String? = null) {
+        val depthFile = getActiveDepthFile(context, serviceClassName)
         if (depthFile.exists()) {
             runCatching { depthFile.delete() }
         }
     }
 
-    fun clearStagedDepthFile(context: Context) {
-        val stagedDepth = getStagedDepthFile(context)
+    fun clearStagedDepthFile(context: Context, serviceClassName: String? = null) {
+        val stagedDepth = getStagedDepthFile(context, serviceClassName)
         if (stagedDepth.exists()) {
             runCatching { stagedDepth.delete() }
         }
     }
 
     /**
-     * Atomically promotes `staged_spatial_image.jpg` (and optional `staged_spatial_depth.png`)
-     * to `active_spatial_*` ONLY after the user confirms "Set wallpaper" in the system Picker.
+     * Atomically promotes staged files to active when a Non-Preview Engine starts on OEMs
+     * (Samsung One UI / Xiaomi HyperOS) BEFORE `ActivityResult` returns to `MainActivity`.
+     * Only promotes when the staged image exists and is newer than the current active image.
      */
-    fun commitStagedToActive(context: Context): Boolean = synchronized(storageLock) {
-        val stagedImage = getStagedImageFile(context)
+    fun promoteStagedIfNewer(context: Context, serviceClassName: String? = null): Boolean = synchronized(storageLock) {
+        val stagedImage = getStagedImageFile(context, serviceClassName)
+        if (!stagedImage.exists() || stagedImage.length() <= 0L) return false
+        val activeImage = getActiveImageFile(context, serviceClassName)
+        val shouldPromote = !activeImage.exists() ||
+                activeImage.length() <= 0L ||
+                stagedImage.lastModified() >= activeImage.lastModified()
+        if (!shouldPromote) return false
+        commitStagedToActiveLocked(context, serviceClassName)
+    }
+
+    /**
+     * Atomically promotes `staged_spatial_<suffix>_image.jpg` (and optional depth map) to
+     * `active_spatial_<suffix>_*` ONLY after the user confirms "Set wallpaper" in the system Picker.
+     */
+    fun commitStagedToActive(context: Context, serviceClassName: String? = null): Boolean = synchronized(storageLock) {
+        commitStagedToActiveLocked(context, serviceClassName)
+    }
+
+    private fun commitStagedToActiveLocked(context: Context, serviceClassName: String?): Boolean {
+        val stagedImage = getStagedImageFile(context, serviceClassName)
         if (!stagedImage.exists() || stagedImage.length() <= 0L) {
-            rollbackStaged(context)
+            rollbackStagedLocked(context, serviceClassName)
             return false
         }
-        val activeImage = getActiveImageFile(context)
-        val stagedDepth = getStagedDepthFile(context)
-        val activeDepth = getActiveDepthFile(context)
+        val activeImage = getActiveImageFile(context, serviceClassName)
+        val stagedDepth = getStagedDepthFile(context, serviceClassName)
+        val activeDepth = getActiveDepthFile(context, serviceClassName)
 
         val imageCommitted = runCatching {
             if (!stagedImage.renameTo(activeImage)) {
@@ -92,26 +158,30 @@ object SpatialWallpaperStorage {
                     stagedDepth.delete()
                 }
             }.onFailure {
-                clearActiveDepthFile(context)
-                clearStagedDepthFile(context)
+                clearActiveDepthFile(context, serviceClassName)
+                clearStagedDepthFile(context, serviceClassName)
             }
         } else {
-            clearActiveDepthFile(context)
-            clearStagedDepthFile(context)
+            clearActiveDepthFile(context, serviceClassName)
+            clearStagedDepthFile(context, serviceClassName)
         }
-        true
+        return true
     }
 
     /**
      * Deletes staged 3D preview textures when the user cancels out of the system Picker
      * so any currently running Home/Lock 3D wallpaper keeps its active textures untouched.
      */
-    fun rollbackStaged(context: Context) = synchronized(storageLock) {
-        val stagedImage = getStagedImageFile(context)
+    fun rollbackStaged(context: Context, serviceClassName: String? = null) = synchronized(storageLock) {
+        rollbackStagedLocked(context, serviceClassName)
+    }
+
+    private fun rollbackStagedLocked(context: Context, serviceClassName: String?) {
+        val stagedImage = getStagedImageFile(context, serviceClassName)
         if (stagedImage.exists()) {
             runCatching { stagedImage.delete() }
         }
-        val stagedDepth = getStagedDepthFile(context)
+        val stagedDepth = getStagedDepthFile(context, serviceClassName)
         if (stagedDepth.exists()) {
             runCatching { stagedDepth.delete() }
         }

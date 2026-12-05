@@ -103,9 +103,9 @@ data class LiveFilterState(
 ) {
     val isHome: Boolean
         get() = query.isBlank() &&
-            selectedCategory == null &&
-            selectedSeries == null &&
-            selectedTags.isEmpty()
+                selectedCategory == null &&
+                selectedSeries == null &&
+                selectedTags.isEmpty()
 
     /** True whenever the user is filtering by Category and/or Tag chips (used to hide paginated match counts). */
     val isChipFilterActive: Boolean
@@ -142,9 +142,9 @@ data class LiveFilterState(
         val cleaned = series.trim()
         if (cleaned.isEmpty()) return LiveFilterState()
         val isSameOnlyChip = selectedSeries.equals(cleaned, ignoreCase = true) &&
-            selectedCategory == null &&
-            selectedTags.isEmpty() &&
-            query.isBlank()
+                selectedCategory == null &&
+                selectedTags.isEmpty() &&
+                query.isBlank()
         return if (isSameOnlyChip) {
             LiveFilterState()
         } else {
@@ -173,7 +173,7 @@ data class LiveFilterState(
     /** Text kept visible in the top search bar matching the active chip or query. */
     fun displayInputText(): String = when {
         !selectedCategory.isNullOrBlank() && selectedTags.isNotEmpty() ->
-            "${selectedCategory.trim()} #${selectedTags.first()}"
+            "selectedCategory.trim()#{selectedTags.first()}"
         !selectedCategory.isNullOrBlank() -> selectedCategory.trim()
         !selectedSeries.isNullOrBlank() -> selectedSeries.trim()
         selectedTags.isNotEmpty() -> "#${selectedTags.first()}"
@@ -196,7 +196,7 @@ data class LiveFilterState(
         val seriesPart = selectedSeries?.trim()?.lowercase().orEmpty()
         val tagsPart = selectedTags.sorted().joinToString(",")
         val qPart = query.trim().lowercase()
-        return "cat=$catPart|ser=$seriesPart|tags=$tagsPart|q=$qPart|color=$isColorSearch"
+        return "cat=catPart|ser=seriesPart|tags=tagsPart|q=qPart|color=$isColorSearch"
     }
 }
 
@@ -288,7 +288,7 @@ data class StaticFilterState(
         if (selectedCategory == null && selectedTag == null) return null
         val cat = selectedCategory?.trim()?.lowercase().orEmpty()
         val tag = selectedTag?.trim()?.lowercase().orEmpty()
-        return "sf_cat=${cat}_tag=$tag"
+        return "sf_cat=cattag=tag"
     }
 }
 

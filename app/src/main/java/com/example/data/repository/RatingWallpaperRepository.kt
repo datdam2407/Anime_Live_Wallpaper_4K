@@ -11,6 +11,7 @@ import com.example.domain.model.HotCatalogResponse
 import com.example.domain.model.HotWallpaperDto
 import com.example.domain.model.LiveSearchSuggestion
 import com.example.domain.model.SearchSuggestionType
+import com.example.domain.model.sanitizeWallpaperDisplayTitle
 import com.example.domain.model.toSearchKey
 import com.kuroanimelivewallpapers.app.BuildConfig
 import com.squareup.moshi.Moshi
@@ -174,7 +175,7 @@ class RatingWallpaperRepository(
         rawInput: String,
         limit: Int = 8,
     ): List<LiveSearchSuggestion> {
-        val cleaned = rawInput.trim().removePrefix("#").trim()
+        val cleaned = sanitizeWallpaperDisplayTitle(rawInput.trim().removePrefix("#").trim())
         if (cleaned.isEmpty() || limit <= 0) return emptyList()
         val source = rawItems
         if (source.isEmpty()) return emptyList()
@@ -192,17 +193,17 @@ class RatingWallpaperRepository(
                 toneCounts[tone] = (toneCounts[tone] ?: 0) + 1
             }
 
-            val title = item.title.trim()
+            val title = sanitizeWallpaperDisplayTitle(item.title)
             if (title.isEmpty()) continue
             val titleLower = title.lowercase()
             if (titleLower in seenTitles) continue
             val titleKey = title.toSearchKey()
             val isStartsWith = titleLower.startsWith(queryLower) ||
-                (queryKey.isNotEmpty() && titleKey.startsWith(queryKey))
+                    (queryKey.isNotEmpty() && titleKey.startsWith(queryKey))
             val isContains = !isStartsWith && (
-                titleLower.contains(queryLower) ||
-                    (queryKey.isNotEmpty() && titleKey.contains(queryKey))
-                )
+                    titleLower.contains(queryLower) ||
+                            (queryKey.isNotEmpty() && titleKey.contains(queryKey))
+                    )
             if (!isStartsWith && !isContains) continue
             seenTitles.add(titleLower)
             val suggestion = LiveSearchSuggestion(
@@ -223,11 +224,11 @@ class RatingWallpaperRepository(
         for ((tone, count) in toneCounts) {
             val toneKey = tone.toSearchKey()
             val isStartsWith = tone.startsWith(queryLower) ||
-                (queryKey.isNotEmpty() && toneKey.startsWith(queryKey))
+                    (queryKey.isNotEmpty() && toneKey.startsWith(queryKey))
             val isContains = !isStartsWith && (
-                tone.contains(queryLower) ||
-                    (queryKey.isNotEmpty() && toneKey.contains(queryKey))
-                )
+                    tone.contains(queryLower) ||
+                            (queryKey.isNotEmpty() && toneKey.contains(queryKey))
+                    )
             if (!isStartsWith && !isContains) continue
             val displayTone = tone.replaceFirstChar { it.uppercaseChar() }
             val suggestion = LiveSearchSuggestion(
@@ -257,7 +258,7 @@ class RatingWallpaperRepository(
      * Filters in-memory Rating wallpapers by `title` (multi-token AND + [toSearchKey]) and `tone`.
      */
     fun searchRatingWallpapers(rawQuery: String): List<AppWallpaper> {
-        val cleaned = rawQuery.trim().removePrefix("#").trim()
+        val cleaned = sanitizeWallpaperDisplayTitle(rawQuery.trim().removePrefix("#").trim())
         val source = rawItems
         if (cleaned.isEmpty() || source.isEmpty()) return source
 
@@ -277,12 +278,12 @@ class RatingWallpaperRepository(
                 val tokenLower = token.lowercase()
                 val tokenKey = token.toSearchKey()
                 titleLower.contains(tokenLower) ||
-                    toneLower.contains(tokenLower) ||
-                    precomputed.contains(tokenLower) ||
-                    (tokenKey.isNotEmpty() && (
-                        titleKey.contains(tokenKey) ||
-                            toneKey.contains(tokenKey)
-                        ))
+                        toneLower.contains(tokenLower) ||
+                        precomputed.contains(tokenLower) ||
+                        (tokenKey.isNotEmpty() && (
+                                titleKey.contains(tokenKey) ||
+                                        toneKey.contains(tokenKey)
+                                ))
             }
         }
     }
@@ -353,7 +354,7 @@ class RatingWallpaperRepository(
         }.getOrNull()
         if (!primary.isNullOrEmpty()) return primary to null
 
-        val fallbackUrl = if (forceRefresh) "$FALLBACK_URL?t=${clock()}" else FALLBACK_URL
+        val fallbackUrl = if (forceRefresh) "FALLBACKURL?t={clock()}" else FALLBACK_URL
         val fallback = runCatching {
             executeStreamedCatalogRequest(url = fallbackUrl, forceNetwork = forceRefresh)
         }.onFailure { err ->

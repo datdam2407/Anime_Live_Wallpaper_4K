@@ -14,13 +14,9 @@ fun parsePropertiesText(content: String?): Map<String, String> {
 val envFileProps: Map<String, String> = parsePropertiesText(
   providers.fileContents(rootProject.layout.projectDirectory.file(".env")).asText.orNull
 )
-val localFileProps: Map<String, String> = parsePropertiesText(
-  providers.fileContents(rootProject.layout.projectDirectory.file("local.properties")).asText.orNull
-)
 
 fun readEnvConfig(key: String): String? {
   return envFileProps[key]?.takeIf { it.isNotEmpty() }
-    ?: localFileProps[key]?.takeIf { it.isNotEmpty() }
     ?: providers.environmentVariable(key).orNull
       ?.trim()
       ?.removeSurrounding("\"")
@@ -37,7 +33,7 @@ val testAdMobRewardedId = "ca-app-pub-$googleTestAdMobPublisherId/5224354917"
 
 val useProductionAdMob =
   readEnvConfig("ADMOB_USE_PRODUCTION_IDS").equals("true", ignoreCase = true) ||
-  readEnvConfig("ADMOB_USE_PROD").equals("true", ignoreCase = true)
+          readEnvConfig("ADMOB_USE_PROD").equals("true", ignoreCase = true)
 val adMobTestDeviceIds = readEnvConfig("ADMOB_TEST_DEVICE_IDS").orEmpty()
 val umpDebugGeographyEea = readEnvConfig("UMP_DEBUG_GEOGRAPHY_EEA").equals("true", ignoreCase = true)
 
@@ -57,8 +53,8 @@ val prodAdMobIdsSnapshot: Map<String, String> = linkedMapOf(
 
 tasks.matching { task ->
   task.name.contains("Release") &&
-    !task.name.contains("UnitTest") &&
-    !task.name.contains("Lint")
+          !task.name.contains("UnitTest") &&
+          !task.name.contains("Lint")
 }.configureEach {
   val prodEnabled = useProductionAdMob
   val ids = prodAdMobIdsSnapshot
@@ -79,7 +75,7 @@ tasks.matching { task ->
       }
       if (value.contains(testPublisherPrefix)) {
         throw GradleException(
-          "Production AdMob key '$key' must not use Google's test publisher prefix ($testPublisherPrefix)."
+          "Production AdMob key 'key'mustnotuseGoogle'stestpublisherprefix(testPublisherPrefix)."
         )
       }
       val expectedRegex = if (key == "ADMOB_PROD_APP_ID") appIdRegex else unitIdRegex
@@ -90,7 +86,7 @@ tasks.matching { task ->
           "ca-app-pub-<16 digits>/<10 digits>"
         }
         throw GradleException(
-          "Production AdMob key '$key' has invalid format '$value' (expected $expectedFormat)."
+          "Production AdMob key 'key'hasinvalidformat'value' (expected $expectedFormat)."
         )
       }
     }
@@ -226,7 +222,7 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 // This makes it easy to add them back in the future if needed.
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
-  // implementation(platform(libs.firebase.bom))
+  implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
   // implementation(libs.androidx.camera.camera2)
@@ -241,6 +237,7 @@ dependencies {
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.fragment.ktx)
   implementation(libs.androidx.datastore.preferences)
+  implementation(libs.androidx.lifecycle.process)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
@@ -250,6 +247,8 @@ dependencies {
   implementation(libs.coil.compose)
   // implementation(libs.coil.video)
   implementation(libs.converter.moshi)
+  implementation(libs.firebase.analytics)
+  implementation(libs.firebase.config)
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:
   // implementation(libs.firebase.firestore)
@@ -271,6 +270,7 @@ dependencies {
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
   implementation(libs.androidx.media3.exoplayer)
+  implementation(libs.androidx.media3.datasource.okhttp)
   // implementation(libs.androidx.media3.effect)
   implementation(libs.androidx.media3.ui)
   implementation(libs.play.services.ads)

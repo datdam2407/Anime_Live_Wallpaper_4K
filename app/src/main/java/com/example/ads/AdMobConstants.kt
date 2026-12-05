@@ -12,21 +12,19 @@ object AdMobConstants {
     const val TEST_NATIVE_ADVANCED_UNIT_ID = "ca-app-pub-3940256099942544/2247696110"
     const val TEST_REWARDED_UNIT_ID = "ca-app-pub-3940256099942544/5224354917"
 
-    // Strict Frequency Capping & Placement Policy Intervals
-    const val INTERSTITIAL_COOLDOWN_MS = 120_000L // 120s Post-Apply Exit cooldown (persisted)
-    const val INTERSTITIAL_POST_APPLY_COOLDOWN_MS = 120_000L // 120s between interstitials on Post-Apply Exit
-    const val INTERSTITIAL_BROWSE_COOLDOWN_MS = 150_000L // 150s between interstitials on Browse Exit
+    // Strict Frequency Capping & Placement Policy Intervals (Phase 3)
+    const val INTERSTITIAL_MIN_COOLDOWN_MS = 90_000L // 90s minimum cooldown between 2 Interstitials (never < 60s)
+    const val INTERSTITIAL_COOLDOWN_FLOOR_MS = 60_000L // Hard floor to prevent policy-violating spam intervals
     const val FULL_SCREEN_AD_MIN_GAP_MS = 120_000L // >= 120s minimum gap after any full-screen ad (Rewarded -> Interstitial)
-    const val FIRST_INSTALL_GRACE_MS = 120_000L // 120s first-install grace period for Day-1 retention
-    const val SESSION_WARMUP_BROWSE_GRACE_MS = 45_000L // 45s warm-up after entering Home for Browse Exit
-    const val SESSION_WARMUP_APPLY_GRACE_MS = 30_000L // 30s warm-up after entering Home for Post-Apply Exit
-    const val INTERSTITIAL_SESSION_CAP = 4 // Max 4 interstitials per active session
+    const val FIRST_INSTALL_GRACE_MS = 60_000L // 60s first-install grace period on initial install
+    const val SESSION_WARMUP_GRACE_MS = 30_000L // 30s warm-up after entering Home in each new session
+    const val INTERSTITIAL_SESSION_CAP = 6 // Max 6 interstitials per active session
     const val INTERSTITIAL_SESSION_RESET_IDLE_MS = 30L * 60L * 1000L // Reset session cap after >= 30 min background
-    const val INTERSTITIAL_DAILY_CAP = 10 // Max 10 interstitials per rolling 24 hours
+    const val INTERSTITIAL_DAILY_CAP = 15 // Max 15 interstitials per rolling 24 hours
     const val INTERSTITIAL_DAILY_WINDOW_MS = 24L * 60L * 60L * 1000L // Rolling 24-hour window
-    const val INTERSTITIAL_AD_MAX_AGE_MS = 50L * 60L * 1000L // 50 minutes (safely under 1-hour AdMob expiry)
-    const val DETAIL_VIEW_BACK_THRESHOLD = 6 // Unified detail views across Detail / Spatial / Double / Matching
-    const val SERIES_LIST_FALLBACK_VIEW_THRESHOLD = 8 // Fallback drain threshold when exiting AllAnimeSeriesRoute
+    const val INTERSTITIAL_MAX_AGE_MS = 50L * 60L * 1000L // 50 minutes (safely under 1-hour AdMob expiry)
+    const val INTERSTITIAL_AD_MAX_AGE_MS = INTERSTITIAL_MAX_AGE_MS
+    const val INTERSTITIAL_SMART_PRELOAD_WINDOW_SECONDS = 20L // Only preload when remaining cooldown <= 20s
     const val GRID_NATIVE_AD_INTERVAL = 6 // Default builder interval (Home 3-col tabs explicitly use 9)
     const val DETAIL_PAGER_NATIVE_AD_INTERVAL = 5 // Every 5 wallpaper images swiped in HorizontalPager
 

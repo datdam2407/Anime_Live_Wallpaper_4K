@@ -330,7 +330,6 @@ fun SpatialDetailScreen(
 
         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             registerSensorIfNeeded()
-            glSurfaceViewRef.get()?.onResume()
         }
 
         val observer = LifecycleEventObserver { _, event ->
@@ -340,17 +339,12 @@ fun SpatialDetailScreen(
                         runCatching { Log.d("KuroLifecycle", "SpatialDetailScreen ON_RESUME id=${item.id}") }
                     }
                     registerSensorIfNeeded()
-                    glSurfaceViewRef.get()?.let { view ->
-                        view.onResume()
-                        view.requestRender()
-                    }
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     if (BuildConfig.DEBUG) {
                         runCatching { Log.d("KuroLifecycle", "SpatialDetailScreen ON_PAUSE id=${item.id}") }
                     }
                     unregisterSensorIfNeeded()
-                    glSurfaceViewRef.get()?.onPause()
                 }
                 else -> Unit
             }
@@ -362,13 +356,46 @@ fun SpatialDetailScreen(
             unregisterSensorIfNeeded()
             sensorHandler.removeCallbacksAndMessages(null)
             runCatching { sensorThread.quitSafely() }
-            // Queue GL teardown BEFORE onPause() with zero Main-thread blocking.
-            val glView = glSurfaceViewRef.getAndSet(null)
-            if (glView != null) {
-                runCatching { glView.queueEvent { glRenderer.releaseGl() } }
-                runCatching { glView.onPause() }
-            } else {
+            glRenderer.clearPendingBitmaps()
+        }
+    }
+
+    // Dedicated GLSurfaceView lifecycle sync keyed on glTexturesReady so onResume() is guaranteed
+    // even when glTexturesReady flips to true AFTER ON_RESUME has already fired, and onPause()
+    // tears down EGL cleanly without racing queueEvent { releaseGl() }.
+    DisposableEffect(glTexturesReady, lifecycleOwner, glRenderer) {
+        if (!glTexturesReady) {
+            onDispose { }
+        } else {
+            val view = glSurfaceViewRef.get()
+            if (view != null && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                runCatching {
+                    view.onResume()
+                    view.requestRender()
+                }
+            }
+            val glObserver = LifecycleEventObserver { _, event ->
+                val currentView = glSurfaceViewRef.get() ?: return@LifecycleEventObserver
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> {
+                        runCatching {
+                            currentView.onResume()
+                            currentView.requestRender()
+                        }
+                    }
+                    Lifecycle.Event.ON_PAUSE -> {
+                        runCatching { currentView.onPause() }
+                    }
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(glObserver)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(glObserver)
                 glRenderer.clearPendingBitmaps()
+                glSurfaceViewRef.getAndSet(null)?.let { glView ->
+                    runCatching { glView.onPause() }
+                }
             }
         }
     }
@@ -380,10 +407,20 @@ fun SpatialDetailScreen(
             val loadedPair = withContext(Dispatchers.IO) {
                 coroutineScope {
                     val colorDeferred = async {
-                        loadSoftwareBitmap(context, item.fullUrl.ifBlank { item.thumbUrl })
+                        loadSoftwareBitmap(
+                            context = context,
+                            url = item.fullUrl.ifBlank { item.thumbUrl },
+                            maxEdge = SpatialDepthGlProgram.MAX_UPLOAD_TEXTURE_EDGE,
+                        )
                     }
                     val depthDeferred = async {
-                        item.depthMapUrl?.takeIf { it.isNotBlank() }?.let { loadSoftwareBitmap(context, it) }
+                        item.depthMapUrl?.takeIf { it.isNotBlank() }?.let {
+                            loadSoftwareBitmap(
+                                context = context,
+                                url = it,
+                                maxEdge = 1024,
+                            )
+                        }
                     }
                     colorDeferred.await() to depthDeferred.await()
                 }
@@ -481,14 +518,15 @@ fun SpatialDetailScreen(
                                 setRenderer(glRenderer)
                                 renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
                                 glSurfaceViewRef.set(this)
+                                if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                    runCatching { onResume() }
+                                }
                                 requestRender()
                             }
                         },
                         onRelease = { view ->
-                            // Queue GL release before onPause without blocking the Main thread.
-                            if (glSurfaceViewRef.compareAndSet(view, null)) {
-                                runCatching { view.queueEvent { glRenderer.releaseGl() } }
-                            }
+                            glSurfaceViewRef.compareAndSet(view, null)
+                            glRenderer.clearPendingBitmaps()
                             runCatching { view.onPause() }
                         },
                         modifier = Modifier
@@ -927,16 +965,17 @@ private data class LoadedSoftwareBitmap(
 private suspend fun loadSoftwareBitmap(
     context: Context,
     url: String,
+    maxEdge: Int = SpatialDepthGlProgram.MAX_UPLOAD_TEXTURE_EDGE,
 ): LoadedSoftwareBitmap? {
     if (url.isBlank()) return null
     val request = ImageRequest.Builder(context)
         .data(url)
-        .size(SpatialDepthGlProgram.MAX_UPLOAD_TEXTURE_EDGE, SpatialDepthGlProgram.MAX_UPLOAD_TEXTURE_EDGE)
+        .size(maxEdge, maxEdge)
         .precision(Precision.INEXACT)
         .scale(Scale.FIT)
         .allowHardware(false)
         .bitmapConfig(Bitmap.Config.ARGB_8888)
-        .memoryCachePolicy(CachePolicy.ENABLED)
+        .memoryCachePolicy(CachePolicy.DISABLED)
         .diskCachePolicy(CachePolicy.ENABLED)
         .build()
     val result = runCatching { context.imageLoader.execute(request) }.getOrNull()

@@ -1,5 +1,6 @@
 package com.example.service
 
+import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -75,7 +76,11 @@ open class SpatialLiveWallpaperService : WallpaperService() {
     override fun onCreateEngine(): Engine = SpatialGlEngine()
 
     inner class SpatialGlEngine : Engine(), SensorEventListener {
+        private val serviceClassName: String
+            get() = this@SpatialLiveWallpaperService::class.java.name
+
         private var renderThread: HandlerThread? = null
+        @Volatile
         private var renderHandler: Handler? = null
         private var renderChoreographer: Choreographer? = null
 
@@ -94,8 +99,10 @@ open class SpatialLiveWallpaperService : WallpaperService() {
         // Confined strictly to `renderHandler` (`KuroSpatialGlEngine` Looper):
         private var isSensorRegistered: Boolean = false
         private var powerManager: PowerManager? = null
+        private var isLowRamDevice: Boolean = false
         private var isReloadReceiverRegistered: Boolean = false
         private var isPowerSaveReceiverRegistered: Boolean = false
+        private var isScreenOffReceiverRegistered: Boolean = false
         private var thermalListener: Any? = null
 
         @Volatile
@@ -143,12 +150,17 @@ open class SpatialLiveWallpaperService : WallpaperService() {
         private val orientationAngles = FloatArray(3)
         private var baselinePitch: Float? = null
         private var baselineRoll: Float? = null
+        private var accelFilteredX: Float = 0f
+        private var accelFilteredY: Float = 0f
+        private var accelFilterInitialized: Boolean = false
 
         private fun isPreviewSafe(): Boolean = runCatching { isPreview }.getOrDefault(false)
 
         private val reloadReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action != ACTION_RELOAD_SPATIAL_WALLPAPER) return
+                val targetService = intent.getStringExtra(EXTRA_TARGET_SERVICE_CLASS)
+                if (!targetService.isNullOrBlank() && targetService != serviceClassName) return
                 texturesDirty = true
                 if (isVisibleEngine || isPreviewSafe()) {
                     renderHandler?.post {
@@ -166,6 +178,22 @@ open class SpatialLiveWallpaperService : WallpaperService() {
                 isPowerSaveActive = powerManager?.isPowerSaveMode == true
                 renderHandler?.post {
                     reconfigureSensorRateOnRenderThread()
+                }
+            }
+        }
+
+        private val screenOffReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != Intent.ACTION_SCREEN_OFF) return
+                isVisibleEngine = false
+                val handler = renderHandler
+                if (handler != null) {
+                    handler.post {
+                        unregisterSensorOnRenderThread()
+                        stopFrameLoopOnRenderThread()
+                    }
+                } else {
+                    runCatching { sensorManager?.unregisterListener(this@SpatialGlEngine) }
                 }
             }
         }
@@ -200,10 +228,11 @@ open class SpatialLiveWallpaperService : WallpaperService() {
             }
             sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            isLowRamDevice = (getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
             isPowerSaveActive = powerManager?.isPowerSaveMode == true
             activeSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
                 ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-                ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+                        ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
             val thread = HandlerThread("KuroSpatialGlEngine").apply { start() }
             renderThread = thread
@@ -231,6 +260,16 @@ open class SpatialLiveWallpaperService : WallpaperService() {
                     ContextCompat.RECEIVER_NOT_EXPORTED,
                 )
                 isPowerSaveReceiverRegistered = true
+            }
+
+            runCatching {
+                ContextCompat.registerReceiver(
+                    applicationContext,
+                    screenOffReceiver,
+                    IntentFilter(Intent.ACTION_SCREEN_OFF),
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+                isScreenOffReceiverRegistered = true
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -413,6 +452,10 @@ open class SpatialLiveWallpaperService : WallpaperService() {
                 runCatching { applicationContext.unregisterReceiver(powerSaveReceiver) }
                 isPowerSaveReceiverRegistered = false
             }
+            if (isScreenOffReceiverRegistered) {
+                runCatching { applicationContext.unregisterReceiver(screenOffReceiver) }
+                isScreenOffReceiverRegistered = false
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val listener = thermalListener as? PowerManager.OnThermalStatusChangedListener
                 if (listener != null) {
@@ -436,12 +479,11 @@ open class SpatialLiveWallpaperService : WallpaperService() {
                 }
                 if (posted) {
                     runCatching { latch.await(SURFACE_DESTROY_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
-                } else {
-                    runCatching { sensorManager?.unregisterListener(this) }
                 }
-            } else {
-                runCatching { sensorManager?.unregisterListener(this) }
             }
+            // Unconditionally unregister listener even if renderHandler timed out or was already null.
+            runCatching { sensorManager?.unregisterListener(this) }
+            isSensorRegistered = false
             pendingDecodedBitmaps.getAndSet(null)?.recycleAll()
             renderThread?.quitSafely()
             renderThread = null
@@ -464,34 +506,48 @@ open class SpatialLiveWallpaperService : WallpaperService() {
                         baselinePitch = pitch
                         baselineRoll = roll
                     }
-                    // Slowly adapt baseline using wrapped angular deltas so crossing ±π never jumps
-                    val baseP = baselinePitch ?: pitch
-                    val baseR = baselineRoll ?: roll
-                    val rawDeltaP = SpatialDepthGlProgram.normalizeAngleDelta(pitch - baseP)
-                    val rawDeltaR = SpatialDepthGlProgram.normalizeAngleDelta(roll - baseR)
-                    val adaptedP = SpatialDepthGlProgram.normalizeAngleDelta(baseP + rawDeltaP * 0.012f)
-                    val adaptedR = SpatialDepthGlProgram.normalizeAngleDelta(baseR + rawDeltaR * 0.012f)
-                    baselinePitch = adaptedP
-                    baselineRoll = adaptedR
-
-                    val deltaRoll = SpatialDepthGlProgram.normalizeAngleDelta(roll - adaptedR) *
-                        SpatialDepthGlProgram.GYRO_SENSITIVITY
-                    val deltaPitch = SpatialDepthGlProgram.normalizeAngleDelta(pitch - adaptedP) *
-                        SpatialDepthGlProgram.GYRO_SENSITIVITY
-                    computedX = deltaRoll.coerceIn(-1f, 1f)
-                    computedY = deltaPitch.coerceIn(-1f, 1f)
+                    val step = computeRotationVectorStep(
+                        pitch = pitch,
+                        roll = roll,
+                        basePitch = baselinePitch ?: pitch,
+                        baseRoll = baselineRoll ?: roll,
+                    )
+                    if (!step.shouldUpdate) {
+                        return
+                    }
+                    baselinePitch = step.nextBasePitch
+                    baselineRoll = step.nextBaseRoll
+                    computedX = step.tiltX
+                    computedY = step.tiltY
                 }
 
                 Sensor.TYPE_ACCELEROMETER -> {
-                    computedX = (-event.values[0] / 9.81f * SpatialDepthGlProgram.GYRO_SENSITIVITY).coerceIn(-1f, 1f)
-                    computedY = ((event.values[1] - 5.2f) / 9.81f * SpatialDepthGlProgram.GYRO_SENSITIVITY).coerceIn(-1f, 1f)
+                    val rawX = (-event.values[0] / 9.81f * SpatialDepthGlProgram.GYRO_SENSITIVITY).coerceIn(-1f, 1f)
+                    val rawY = ((event.values[1] - 5.2f) / 9.81f * SpatialDepthGlProgram.GYRO_SENSITIVITY).coerceIn(-1f, 1f)
+                    val step = computeAccelerometerStep(
+                        rawTiltX = rawX,
+                        rawTiltY = rawY,
+                        prevFilteredX = accelFilteredX,
+                        prevFilteredY = accelFilteredY,
+                        initialized = accelFilterInitialized,
+                        currentTargetX = targetTiltX,
+                        currentTargetY = targetTiltY,
+                    )
+                    accelFilteredX = step.filteredX
+                    accelFilteredY = step.filteredY
+                    accelFilterInitialized = true
+                    if (!step.exceededDeadzone) {
+                        return
+                    }
+                    computedX = step.filteredX
+                    computedY = step.filteredY
                 }
 
                 else -> return
             }
 
             val movedEnough = abs(computedX - targetTiltX) > WAKE_DELTA_THRESHOLD ||
-                abs(computedY - targetTiltY) > WAKE_DELTA_THRESHOLD
+                    abs(computedY - targetTiltY) > WAKE_DELTA_THRESHOLD
             targetTiltX = computedX
             targetTiltY = computedY
             if (movedEnough) {
@@ -629,17 +685,27 @@ open class SpatialLiveWallpaperService : WallpaperService() {
             runCatching {
                 decodeExecutor.execute {
                     if (gen != decodeGeneration.get()) return@execute
-                    val useStaged = isPreviewEngine && SpatialWallpaperStorage.hasStagedPreview(applicationContext)
-                    val imageFile = if (useStaged) {
-                        SpatialWallpaperStorage.getStagedImageFile(applicationContext)
-                    } else {
-                        SpatialWallpaperStorage.getActiveImageFile(applicationContext)
+                    val targetServiceClass = serviceClassName
+                    if (!isPreviewEngine) {
+                        SpatialWallpaperStorage.promoteStagedIfNewer(applicationContext, targetServiceClass)
                     }
+                    val useStaged = isPreviewEngine &&
+                            SpatialWallpaperStorage.hasStagedPreview(applicationContext, targetServiceClass)
+                    val imageFile = if (useStaged) {
+                        SpatialWallpaperStorage.getStagedImageFile(applicationContext, targetServiceClass)
+                    } else {
+                        SpatialWallpaperStorage.resolveActiveImageFile(applicationContext, targetServiceClass)
+                    }
+                    val fallbackMaxDim = if (isLowRamDevice) LOW_RAM_MAX_TEXTURE_EDGE else 1440
                     val bitmap = if (imageFile.exists() && imageFile.length() > 0L) {
-                        decodeSampledBitmap(imageFile, maxDimension = 1440)
+                        decodeSampledBitmap(
+                            file = imageFile,
+                            maxDimension = fallbackMaxDim,
+                            preferRgb565 = isLowRamDevice,
+                        )
                     } else {
                         null
-                    } ?: decodeFallbackSplashBitmap(1440)
+                    } ?: decodeFallbackSplashBitmap(fallbackMaxDim, preferRgb565 = isLowRamDevice)
                     try {
                         if (gen == decodeGeneration.get() && holder.surface?.isValid == true) {
                             LiveWallpaperStaticFallback.drawFallbackToCanvas(holder, bitmap)
@@ -691,23 +757,32 @@ open class SpatialLiveWallpaperService : WallpaperService() {
          */
         private fun requestAsyncTextureUpload(force: Boolean) {
             val programSnapshot = glProgram ?: return
-            val maxTexEdge = programSnapshot.maxTextureSize.coerceAtLeast(512)
+            val rawMaxTexEdge = programSnapshot.maxTextureSize.coerceAtLeast(512)
+            val maxTexEdge = if (isLowRamDevice) minOf(rawMaxTexEdge, LOW_RAM_MAX_TEXTURE_EDGE) else rawMaxTexEdge
             val hadColorTexture = programSnapshot.hasColorTexture
             val prevImgStamp = lastLoadedImageStamp
             val prevDepthStamp = lastLoadedDepthStamp
             val prevImgPath = lastLoadedImagePath
             val isPreviewEngine = isPreviewSafe()
+            val targetServiceClass = serviceClassName
             val gen = decodeGeneration.incrementAndGet()
 
             runCatching {
                 decodeExecutor.execute {
                     if (gen != decodeGeneration.get()) return@execute
 
-                    val useStaged = isPreviewEngine && SpatialWallpaperStorage.hasStagedPreview(applicationContext)
+                    // On Samsung One UI / Xiaomi HyperOS, Non-Preview Engine may spin up BEFORE
+                    // ActivityResult returns to MainActivity; promote staged files atomically if newer.
+                    if (!isPreviewEngine) {
+                        SpatialWallpaperStorage.promoteStagedIfNewer(applicationContext, targetServiceClass)
+                    }
+
+                    val useStaged = isPreviewEngine &&
+                            SpatialWallpaperStorage.hasStagedPreview(applicationContext, targetServiceClass)
                     val imageFile = if (useStaged) {
-                        SpatialWallpaperStorage.getStagedImageFile(applicationContext)
+                        SpatialWallpaperStorage.getStagedImageFile(applicationContext, targetServiceClass)
                     } else {
-                        SpatialWallpaperStorage.getActiveImageFile(applicationContext)
+                        SpatialWallpaperStorage.resolveActiveImageFile(applicationContext, targetServiceClass)
                     }
                     val hasSourceFile = imageFile.exists() && imageFile.length() > 0L
 
@@ -723,7 +798,10 @@ open class SpatialLiveWallpaperService : WallpaperService() {
                             }
                             return@execute
                         }
-                        val fallbackBitmap = decodeFallbackSplashBitmap(maxTexEdge) ?: return@execute
+                        val fallbackBitmap = decodeFallbackSplashBitmap(
+                            maxDimension = maxTexEdge,
+                            preferRgb565 = isLowRamDevice,
+                        ) ?: return@execute
                         postDecodedTexturesToRenderThread(
                             gen = gen,
                             colorBitmap = fallbackBitmap,
@@ -736,9 +814,9 @@ open class SpatialLiveWallpaperService : WallpaperService() {
                     }
 
                     val depthFile = if (useStaged) {
-                        SpatialWallpaperStorage.getStagedDepthFile(applicationContext)
+                        SpatialWallpaperStorage.getStagedDepthFile(applicationContext, targetServiceClass)
                     } else {
-                        SpatialWallpaperStorage.getActiveDepthFile(applicationContext)
+                        SpatialWallpaperStorage.resolveActiveDepthFile(applicationContext, targetServiceClass)
                     }
                     val imgStamp = imageFile.lastModified()
                     val depthStamp = if (depthFile.exists() && depthFile.length() > 0L) depthFile.lastModified() else 0L
@@ -761,15 +839,24 @@ open class SpatialLiveWallpaperService : WallpaperService() {
                         return@execute
                     }
 
-                    val colorBitmap = decodeSampledBitmap(imageFile, maxDimension = maxTexEdge)
-                        ?: decodeFallbackSplashBitmap(maxTexEdge)
-                        ?: return@execute
+                    val colorBitmap = decodeSampledBitmap(
+                        file = imageFile,
+                        maxDimension = maxTexEdge,
+                        preferRgb565 = isLowRamDevice,
+                    ) ?: decodeFallbackSplashBitmap(
+                        maxDimension = maxTexEdge,
+                        preferRgb565 = isLowRamDevice,
+                    ) ?: return@execute
                     if (gen != decodeGeneration.get()) {
                         runCatching { colorBitmap.recycle() }
                         return@execute
                     }
                     val depthBitmap = if (depthStamp > 0L) {
-                        decodeSampledBitmap(depthFile, maxDimension = minOf(1024, maxTexEdge))
+                        decodeSampledBitmap(
+                            file = depthFile,
+                            maxDimension = minOf(1024, maxTexEdge),
+                            preferRgb565 = false,
+                        )
                     } else {
                         null
                     }
@@ -852,7 +939,10 @@ open class SpatialLiveWallpaperService : WallpaperService() {
             }
         }
 
-        private fun decodeFallbackSplashBitmap(maxDimension: Int): Bitmap? {
+        private fun decodeFallbackSplashBitmap(
+            maxDimension: Int,
+            preferRgb565: Boolean = false,
+        ): Bitmap? {
             return runCatching {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeResource(applicationContext.resources, R.drawable.img_splash_bg, bounds)
@@ -863,7 +953,7 @@ open class SpatialLiveWallpaperService : WallpaperService() {
                 }
                 val opts = BitmapFactory.Options().apply {
                     inSampleSize = sampleSize
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                    inPreferredConfig = if (preferRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
                 }
                 BitmapFactory.decodeResource(applicationContext.resources, R.drawable.img_splash_bg, opts)
             }.getOrNull()
@@ -890,8 +980,8 @@ open class SpatialLiveWallpaperService : WallpaperService() {
             smoothedHomeOffsetX += (homeTarget - smoothedHomeOffsetX) * SMOOTHING_ALPHA
 
             val settled = abs(txTarget - smoothedTiltX) < SETTLED_EPSILON &&
-                abs(tyTarget - smoothedTiltY) < SETTLED_EPSILON &&
-                abs(homeTarget - smoothedHomeOffsetX) < SETTLED_EPSILON
+                    abs(tyTarget - smoothedTiltY) < SETTLED_EPSILON &&
+                    abs(homeTarget - smoothedHomeOffsetX) < SETTLED_EPSILON
 
             if (settled) {
                 smoothedTiltX = txTarget
@@ -941,7 +1031,11 @@ open class SpatialLiveWallpaperService : WallpaperService() {
             eglDisplay = EGL14.EGL_NO_DISPLAY
         }
 
-        private fun decodeSampledBitmap(file: File, maxDimension: Int): Bitmap? {
+        private fun decodeSampledBitmap(
+            file: File,
+            maxDimension: Int,
+            preferRgb565: Boolean = false,
+        ): Bitmap? {
             return try {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.absolutePath, bounds)
@@ -952,7 +1046,7 @@ open class SpatialLiveWallpaperService : WallpaperService() {
                 }
                 val decodeOpts = BitmapFactory.Options().apply {
                     inSampleSize = sampleSize
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                    inPreferredConfig = if (preferRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
                 }
                 try {
                     BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
@@ -966,10 +1060,25 @@ open class SpatialLiveWallpaperService : WallpaperService() {
         }
     }
 
+    internal data class RotationVectorStep(
+        val shouldUpdate: Boolean,
+        val nextBasePitch: Float,
+        val nextBaseRoll: Float,
+        val tiltX: Float,
+        val tiltY: Float,
+    )
+
+    internal data class AccelerometerStep(
+        val filteredX: Float,
+        val filteredY: Float,
+        val exceededDeadzone: Boolean,
+    )
+
     companion object {
         private const val TAG = "SpatialLiveWallpaper"
         const val ACTION_RELOAD_SPATIAL_WALLPAPER =
             "com.kuroanimelivewallpapers.app.action.RELOAD_SPATIAL_WALLPAPER"
+        const val EXTRA_TARGET_SERVICE_CLASS = "extra_target_service_class"
         private const val MIN_FRAME_INTERVAL_NS = 32_000_000L // ~30 fps VSYNC-paced
         private const val MIN_FRAME_INTERVAL_POWER_SAVE_NS = 48_000_000L // ~20 fps in Battery Saver / thermal
         private const val SENSOR_SAMPLING_NORMAL_US = 33_333
@@ -979,5 +1088,71 @@ open class SpatialLiveWallpaperService : WallpaperService() {
         private const val SETTLED_EPSILON = 0.0015f
         private const val SURFACE_DESTROY_TIMEOUT_MS = 250L
         private const val SMOOTHING_ALPHA = SpatialDepthGlProgram.SMOOTHING_ALPHA
+        internal const val ROTATION_DRIFT_DEADZONE_RAD = 0.008f
+        internal const val ACCEL_LOW_PASS_ALPHA = 0.15f
+        internal const val ACCEL_DEADZONE = 0.015f
+        internal const val LOW_RAM_MAX_TEXTURE_EDGE = 1024
+
+        internal fun computeRotationVectorStep(
+            pitch: Float,
+            roll: Float,
+            basePitch: Float,
+            baseRoll: Float,
+        ): RotationVectorStep {
+            val rawDeltaP = SpatialDepthGlProgram.normalizeAngleDelta(pitch - basePitch)
+            val rawDeltaR = SpatialDepthGlProgram.normalizeAngleDelta(roll - baseRoll)
+            if (abs(rawDeltaP) <= ROTATION_DRIFT_DEADZONE_RAD &&
+                abs(rawDeltaR) <= ROTATION_DRIFT_DEADZONE_RAD
+            ) {
+                return RotationVectorStep(
+                    shouldUpdate = false,
+                    nextBasePitch = basePitch,
+                    nextBaseRoll = baseRoll,
+                    tiltX = 0f,
+                    tiltY = 0f,
+                )
+            }
+            val adaptedP = SpatialDepthGlProgram.normalizeAngleDelta(basePitch + rawDeltaP * 0.012f)
+            val adaptedR = SpatialDepthGlProgram.normalizeAngleDelta(baseRoll + rawDeltaR * 0.012f)
+            val deltaRoll = SpatialDepthGlProgram.normalizeAngleDelta(roll - adaptedR) *
+                    SpatialDepthGlProgram.GYRO_SENSITIVITY
+            val deltaPitch = SpatialDepthGlProgram.normalizeAngleDelta(pitch - adaptedP) *
+                    SpatialDepthGlProgram.GYRO_SENSITIVITY
+            return RotationVectorStep(
+                shouldUpdate = true,
+                nextBasePitch = adaptedP,
+                nextBaseRoll = adaptedR,
+                tiltX = deltaRoll.coerceIn(-1f, 1f),
+                tiltY = deltaPitch.coerceIn(-1f, 1f),
+            )
+        }
+
+        internal fun computeAccelerometerStep(
+            rawTiltX: Float,
+            rawTiltY: Float,
+            prevFilteredX: Float,
+            prevFilteredY: Float,
+            initialized: Boolean,
+            currentTargetX: Float,
+            currentTargetY: Float,
+        ): AccelerometerStep {
+            val nextX = if (initialized) {
+                prevFilteredX + (rawTiltX - prevFilteredX) * ACCEL_LOW_PASS_ALPHA
+            } else {
+                rawTiltX
+            }
+            val nextY = if (initialized) {
+                prevFilteredY + (rawTiltY - prevFilteredY) * ACCEL_LOW_PASS_ALPHA
+            } else {
+                rawTiltY
+            }
+            val exceeded = abs(nextX - currentTargetX) > ACCEL_DEADZONE ||
+                    abs(nextY - currentTargetY) > ACCEL_DEADZONE
+            return AccelerometerStep(
+                filteredX = nextX.coerceIn(-1f, 1f),
+                filteredY = nextY.coerceIn(-1f, 1f),
+                exceededDeadzone = exceeded,
+            )
+        }
     }
 }

@@ -61,7 +61,6 @@ import com.example.ui.theme.CyberCyanContainer
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.InkMuted
-import com.example.ui.theme.InkSubtle
 import com.example.ui.theme.InkWhite
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
@@ -202,7 +201,7 @@ fun SearchSuggestionStrip(
     modifier: Modifier = Modifier,
 ) {
     val uniqueSuggestions = remember(suggestions) {
-        suggestions.distinctBy { "${it.type.name}:${it.query.lowercase()}" }
+        suggestions.distinctBy { "it.type.name:{it.query.lowercase()}" }
     }
 
     AnimatedVisibility(
@@ -220,7 +219,7 @@ fun SearchSuggestionStrip(
         ) {
             itemsIndexed(
                 items = uniqueSuggestions,
-                key = { _, item -> "${item.type.name}:${item.query.lowercase()}" },
+                key = { _, item -> "item.type.name:{item.query.lowercase()}" },
             ) { index, suggestion ->
                 val (icon, accentColor, containerColor) = when (suggestion.type) {
                     SearchSuggestionType.CATEGORY -> Triple(
@@ -275,14 +274,6 @@ fun SearchSuggestionStrip(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (suggestion.count > 1) {
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "· ${suggestion.count}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = accentColor.copy(alpha = 0.88f),
-                            )
-                        }
                     }
                 }
             }
@@ -343,9 +334,9 @@ fun LiveCatalogFilterSection(
             ) {
                 item(key = "cat_all") {
                     val allSelected = filterState.selectedCategory == null &&
-                        filterState.selectedSeries == null &&
-                        filterState.selectedTags.isEmpty() &&
-                        filterState.query.isBlank()
+                            filterState.selectedSeries == null &&
+                            filterState.selectedTags.isEmpty() &&
+                            filterState.query.isBlank()
                     Surface(
                         onClick = onClearFilter,
                         color = if (allSelected) CrimsonBlade else ObsidianSurfaceElevated,
@@ -565,7 +556,7 @@ fun StaticCatalogFilterSection(
                     key = { it.title },
                 ) { topic ->
                     val selected = filterState.selectedCategory.equals(topic.title, ignoreCase = true) ||
-                        filterState.selectedCategory.equals(topic.query, ignoreCase = true)
+                            filterState.selectedCategory.equals(topic.query, ignoreCase = true)
                     Surface(
                         onClick = { onToggleCategory(topic.title) },
                         color = if (selected) CrimsonBlade else ObsidianSurfaceElevated,
@@ -687,14 +678,6 @@ private fun ClickableTagPill(
                 color = if (selected) CyberCyan else InkWhite.copy(alpha = 0.86f),
                 maxLines = 1,
             )
-            if (chip.count > 0) {
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = "· ${chip.count}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                    color = if (selected) CyberCyan.copy(alpha = 0.9f) else InkSubtle,
-                )
-            }
         }
     }
 }

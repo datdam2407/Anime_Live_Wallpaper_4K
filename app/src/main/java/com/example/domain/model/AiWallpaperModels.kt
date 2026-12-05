@@ -1,6 +1,7 @@
 package com.example.domain.model
 
 import com.example.data.remote.StaticCatalogItemDto
+import com.example.data.repository.ColorBucketMask
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 
@@ -40,11 +41,13 @@ data class AiWallpaperDto(
         val resolvedThumb = normalizedThumb ?: normalizedPreview ?: resolvedImage
 
         val resolvedId = id?.trim()?.takeIf { it.isNotEmpty() } ?: "ai_$fallbackIndex"
-        val resolvedTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: "AI Artwork"
-        val resolvedSeries = title?.trim()?.takeIf { it.isNotEmpty() } ?: "AI Art"
+        val cleanTitle = title?.let { sanitizeWallpaperDisplayTitle(it) }?.takeIf { it.isNotEmpty() }
+        val resolvedTitle = cleanTitle ?: "AI Artwork"
+        val resolvedSeries = cleanTitle ?: "AI Art"
         val resolvedDominantColor = dominantColor?.trim()?.takeIf { it.isNotEmpty() }
         val resolvedTone = tone?.trim()?.takeIf { it.isNotEmpty() }
-        val precomputedKey = "${title.orEmpty()} ${tone.orEmpty()} ai".toSearchKey()
+        val resolvedColorMask = ColorBucketMask.fromHexAndTone(resolvedDominantColor, resolvedTone)
+        val precomputedKey = "${cleanTitle.orEmpty()} ${resolvedTone.orEmpty()} ai art".toSearchKey()
 
         return AppWallpaper(
             id = resolvedId,
@@ -62,6 +65,7 @@ data class AiWallpaperDto(
             precomputedSearchKey = precomputedKey,
             dominantColor = resolvedDominantColor,
             tone = resolvedTone,
+            colorMask = resolvedColorMask,
         )
     }
 }

@@ -102,7 +102,7 @@ import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -127,6 +127,7 @@ import com.example.ads.NativeAdCard
 import com.example.ads.NativeAdStyle
 import com.example.ads.buildDetailPagerEntries
 import com.example.ads.mapWallpaperIndexToPagerPosition
+import com.example.ads.rememberRemoteAdConfig
 import com.example.data.remote.NetworkModule
 import com.example.domain.model.AppWallpaper
 import com.example.domain.model.WallpaperScaleMode
@@ -168,7 +169,6 @@ fun DetailPreviewScreen(
     onSetLiveWallpaper: (AppWallpaper) -> Unit,
     onToggleFavorite: (AppWallpaper) -> Unit,
     onDismissAppliedSuccess: () -> Unit,
-    onDetailImageViewed: (String) -> Unit = {},
     totalCountHint: Int? = null,
     isLoadingFeed: Boolean = false,
     hasMore: Boolean = false,
@@ -212,12 +212,26 @@ fun DetailPreviewScreen(
     }
 
 
+    val remoteAdConfig = rememberRemoteAdConfig()
     val safeWallpapers = remember(wallpapers) { wallpapers.distinctBy { it.id } }
-    val pagerEntries = remember(safeWallpapers) {
-        buildDetailPagerEntries(
-            wallpapers = safeWallpapers,
-            interval = AdMobConstants.DETAIL_PAGER_NATIVE_AD_INTERVAL,
-        )
+    val pagerEntries = remember(
+        safeWallpapers,
+        remoteAdConfig.isNativeActive,
+        remoteAdConfig.detailPagerNativeInterval,
+    ) {
+        if (!remoteAdConfig.isNativeActive) {
+            safeWallpapers.mapIndexed { index, wallpaper ->
+                DetailPagerEntry.WallpaperPage(
+                    wallpaper = wallpaper,
+                    wallpaperIndex = index,
+                )
+            }
+        } else {
+            buildDetailPagerEntries(
+                wallpapers = safeWallpapers,
+                interval = remoteAdConfig.detailPagerNativeInterval,
+            )
+        }
     }
     val clampedInitialIndex = initialIndex.coerceIn(0, (safeWallpapers.size - 1).coerceAtLeast(0))
     val initialPagerIndex = remember(pagerEntries, clampedInitialIndex) {
@@ -285,9 +299,7 @@ fun DetailPreviewScreen(
     LaunchedEffect(settledPage, pagerEntries) {
         showTargetDialog = false
         val entry = pagerEntries.getOrNull(settledPage)
-        if (entry is DetailPagerEntry.WallpaperPage) {
-            onDetailImageViewed(entry.wallpaper.id)
-        } else {
+        if (entry !is DetailPagerEntry.WallpaperPage) {
             isFullScreen = false
         }
 
@@ -1424,11 +1436,8 @@ private class SharedDetailExoPlayer(
         val renderersFactory = DefaultRenderersFactory(appContext)
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+        val httpDataSourceFactory = OkHttpDataSource.Factory(NetworkModule.mediaOkHttpClient)
             .setUserAgent(NetworkModule.MEDIA_USER_AGENT)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(20_000)
-            .setReadTimeoutMs(30_000)
         val upstreamFactory = DefaultDataSource.Factory(appContext, httpDataSourceFactory)
         val resolvedCache = cache ?: DetailVideoPreviewCache.getIfReady()
         val dataSourceFactory = if (resolvedCache != null) {
@@ -1448,7 +1457,7 @@ private class SharedDetailExoPlayer(
         return ExoPlayer.Builder(appContext, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
-            .setReleaseTimeoutMs(250L)
+            .setReleaseTimeoutMs(1_500L)
             .build()
             .apply {
                 videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING

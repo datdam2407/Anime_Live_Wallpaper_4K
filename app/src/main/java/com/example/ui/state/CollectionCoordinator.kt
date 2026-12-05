@@ -168,7 +168,7 @@ internal class CollectionCoordinator(
             } else {
                 all.filter {
                     it.title.contains(trimmed, ignoreCase = true) ||
-                        it.genreTag.contains(trimmed, ignoreCase = true)
+                            it.genreTag.contains(trimmed, ignoreCase = true)
                 }
             }
         }
@@ -178,7 +178,7 @@ internal class CollectionCoordinator(
     fun ensureCollectionDataLoaded(forceRefresh: Boolean = false) {
         val needsStatic = forceRefresh || !staticCatalogRepository.hasCatalogInMemory
         val needsLive = forceRefresh ||
-            (collectionLiveWallpapers.value.isEmpty() && !liveWallpaperRepository.hasCatalogInMemory)
+                (collectionLiveWallpapers.value.isEmpty() && !liveWallpaperRepository.hasCatalogInMemory)
         val needsMatching = forceRefresh || !matchingWallpaperRepository.hasItemsInMemory
         val needsAiArt = forceRefresh || !aiWallpaperRepository.hasItemsInMemory
         if (!needsStatic && !needsLive && !needsMatching && !needsAiArt) {
@@ -252,16 +252,16 @@ internal class CollectionCoordinator(
                     jobs.awaitAll()
                 }
                 val hasAnyCollectionContent = staticCatalogRepository.hasCatalogInMemory ||
-                    liveWallpaperRepository.hasCatalogInMemory ||
-                    matchingWallpaperRepository.hasItemsInMemory ||
-                    aiWallpaperRepository.hasItemsInMemory
+                        liveWallpaperRepository.hasCatalogInMemory ||
+                        matchingWallpaperRepository.hasItemsInMemory ||
+                        aiWallpaperRepository.hasItemsInMemory
                 if (!hasAnyCollectionContent) {
                     _collectionErrorMessage.value = matchingWallpaperRepository.errorMessage.value
                         ?: aiWallpaperRepository.errorMessage.value
-                        ?: firstError?.let {
+                                ?: firstError?.let {
                             UserFacingErrorMapper.mapThrowable(it, "MainViewModel", "ensureCollectionDataLoaded")
                         }
-                        ?: "Unable to load collections. Check your internet connection and tap Retry."
+                                ?: "Unable to load collections. Check your internet connection and tap Retry."
                 } else {
                     _collectionErrorMessage.value = null
                 }
@@ -307,11 +307,11 @@ internal class CollectionCoordinator(
                 if (current == null || current.thumbnailUrls.isEmpty()) {
                     _animeCategoryPreviews.update { map ->
                         map + (
-                            category.id to AnimeSeriesPreview(
-                                categoryId = category.id,
-                                isLoading = true,
-                            )
-                        )
+                                category.id to AnimeSeriesPreview(
+                                    categoryId = category.id,
+                                    isLoading = true,
+                                )
+                                )
                     }
                 }
                 launch {
@@ -346,7 +346,7 @@ internal class CollectionCoordinator(
         val initialItems = preview?.wallpapers.orEmpty()
         val initialTotal = maxOf(preview?.totalCount ?: 0, initialItems.size)
         val initialHasMore = initialItems.isNotEmpty() &&
-            (initialItems.size < initialTotal || initialItems.size >= 18)
+                (initialItems.size < initialTotal || initialItems.size >= 18)
 
         _collectionDetailState.value = CollectionDetailState(
             category = category,
@@ -371,7 +371,7 @@ internal class CollectionCoordinator(
                 val loadedItems = fetched.wallpapers
                 val resolvedTotal = maxOf(fetched.totalCount, loadedItems.size)
                 val hasMore = loadedItems.isNotEmpty() &&
-                    (loadedItems.size < resolvedTotal || loadedItems.size >= 18)
+                        (loadedItems.size < resolvedTotal || loadedItems.size >= 18)
                 _collectionDetailState.update { state ->
                     if (state.category?.id != category.id) return@update state
                     state.copy(

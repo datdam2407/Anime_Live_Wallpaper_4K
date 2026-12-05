@@ -2,6 +2,7 @@ package com.example.domain.model
 
 import androidx.compose.runtime.Immutable
 import com.example.data.remote.StaticCatalogItemDto
+import com.example.data.repository.ColorBucketMask
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 
@@ -30,6 +31,11 @@ data class SpatialWallpaperItem(
      * `SetupWallpaperScreen` and `Download` saves cleanly via `MediaDownloadManager`.
      */
     fun toAppWallpaper(): AppWallpaper {
+        val cleanTitle = sanitizeWallpaperDisplayTitle(title).ifBlank { "3D Spatial" }
+        val resolvedCategory = category.trim().ifBlank { "3D Spatial" }
+        val resolvedDominantColor = dominantColor?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedTone = tone?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedColorMask = ColorBucketMask.fromHexAndTone(resolvedDominantColor, resolvedTone)
         val mergedTags = buildList {
             add("3d spatial")
             tags.forEach { tag ->
@@ -37,11 +43,12 @@ data class SpatialWallpaperItem(
                 if (clean.isNotEmpty()) add(clean)
             }
         }.distinct()
+        val precomputedKey = "$cleanTitle $resolvedCategory ${resolvedTone.orEmpty()} ${mergedTags.joinToString(" ")}".toSearchKey()
         return AppWallpaper(
             id = "spatial_$id",
-            title = title,
-            animeSeries = title.ifBlank { "3D Spatial" },
-            category = category.ifBlank { "3D Spatial" },
+            title = cleanTitle,
+            animeSeries = cleanTitle,
+            category = resolvedCategory,
             width = width.takeIf { it > 0 } ?: 2160,
             height = height.takeIf { it > 0 } ?: 3840,
             imageUrl = fullUrl.ifBlank { thumbUrl },
@@ -49,7 +56,11 @@ data class SpatialWallpaperItem(
             previewVideoUrl = previewVideoUrl,
             isLive = false,
             tags = mergedTags,
-            normalizedSeries = title.toSearchKey(),
+            normalizedSeries = cleanTitle.toSearchKey(),
+            precomputedSearchKey = precomputedKey,
+            dominantColor = resolvedDominantColor,
+            tone = resolvedTone,
+            colorMask = resolvedColorMask,
         )
     }
 
@@ -120,7 +131,7 @@ data class SpatialWallpaperDto(
         val resolvedPreviewVideo = StaticCatalogItemDto.normalizeR2MediaUrl(previewVideoUrl)
 
         val resolvedId = id?.trim()?.takeIf { it.isNotEmpty() } ?: "spatial_$fallbackIndex"
-        val resolvedTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: "3D Spatial #$fallbackIndex"
+        val resolvedTitle = title?.let { sanitizeWallpaperDisplayTitle(it) }?.takeIf { it.isNotEmpty() } ?: "3D Spatial"
         val resolvedCategory = category?.trim()?.takeIf { it.isNotEmpty() } ?: "3D Spatial"
         val normalizedTags = tags.orEmpty()
             .map { it.trim().lowercase() }

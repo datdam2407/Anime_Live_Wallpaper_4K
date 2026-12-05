@@ -37,7 +37,7 @@ data class DoubleWallpaperItem(
         val resolvedHomeThumb = homeThumbUrl.ifBlank { homeFullUrl }
         val resolvedHomeFull = homeFullUrl.ifBlank { homeThumbUrl }
         val encodedHomeUrls = if (resolvedHomeThumb.isNotBlank() || resolvedHomeFull.isNotBlank()) {
-            "$resolvedHomeThumb|$resolvedHomeFull"
+            "resolvedHomeThumb|resolvedHomeFull"
         } else {
             ""
         }
@@ -62,7 +62,7 @@ data class DoubleWallpaperItem(
 
     companion object {
         /**
-         * Parses `extraUrlsCsv` encoded as `"$homeThumbUrl|$homeFullUrl"` into `(homeThumbUrl, homeFullUrl)`.
+         * Parses `extraUrlsCsv` encoded as `"homeThumbUrl|homeFullUrl"` into `(homeThumbUrl, homeFullUrl)`.
          */
         fun parseHomeUrls(extraUrlsCsv: String): Pair<String, String>? {
             if (extraUrlsCsv.isBlank()) return null
@@ -148,7 +148,7 @@ data class DoubleWallpaperDto(
 
         val resolvedId = id?.trim()?.takeIf { it.isNotEmpty() } ?: "double_$fallbackIndex"
         val resolvedCategory = category?.trim()?.takeIf { it.isNotEmpty() } ?: "Double"
-        val resolvedTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: "$resolvedCategory #$fallbackIndex"
+        val resolvedTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: "resolvedCategory#fallbackIndex"
         val resolvedWidth = width?.takeIf { it > 0 } ?: 1080
         val resolvedHeight = height?.takeIf { it > 0 } ?: 1920
         val resolvedSizeMb = sizeMb?.takeIf { it >= 0.0 } ?: 0.0

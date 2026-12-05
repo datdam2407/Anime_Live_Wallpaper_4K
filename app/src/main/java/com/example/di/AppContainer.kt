@@ -17,7 +17,10 @@ import com.example.ads.FullScreenAdGate
 import com.example.ads.GoogleMobileAdsConsentManager
 import com.example.ads.InterstitialAdManager
 import com.example.ads.NativeAdManager
+import com.example.ads.RemoteAdConfigManager
 import com.example.ads.RewardedAdManager
+import com.example.analytics.FirebaseKuroAnalytics
+import com.example.analytics.KuroAnalytics
 import com.example.data.local.FileWallpaperLocalCache
 import com.example.data.local.KuroWallDatabase
 import com.example.data.local.LiveWallpaperDownloader
@@ -146,6 +149,7 @@ class AppContainer(context: Context) {
     fun prefetchCatalogsOnStartup() {
         if (!startupPrefetchTriggered.compareAndSet(false, true)) return
         startupIoScope.launch {
+            runCatching { remoteAdConfigManager.fetchAndActivateAsync() }
             runCatching { fullScreenAdGate.warmUp() }
             runCatching { interstitialAdManager.warmUp() }
             runCatching { com.example.ui.screens.DetailVideoPreviewCache.warmUp(appContext) }
@@ -256,10 +260,22 @@ class AppContainer(context: Context) {
         )
     }
 
+    val analytics: KuroAnalytics by lazy {
+        FirebaseKuroAnalytics(appContext)
+    }
+
+    val remoteAdConfigManager: RemoteAdConfigManager by lazy {
+        RemoteAdConfigManager(
+            context = appContext,
+            analytics = analytics,
+        )
+    }
+
     val consentManager: GoogleMobileAdsConsentManager by lazy {
         GoogleMobileAdsConsentManager(
             context = appContext,
             onConsentRevoked = {
+                analytics.onAdConsentRevoked()
                 interstitialAdManager.clearCachedAds()
                 rewardedAdManager.clearCachedAds()
                 nativeAdManager.clearCachedAds()
@@ -268,7 +284,10 @@ class AppContainer(context: Context) {
     }
 
     val fullScreenAdGate: FullScreenAdGate by lazy {
-        FullScreenAdGate(appContext)
+        FullScreenAdGate(
+            appContext = appContext,
+            minGapMillisProvider = { remoteAdConfigManager.current.afterRewardedGapMs },
+        )
     }
 
     val interstitialAdManager: InterstitialAdManager by lazy {
@@ -276,6 +295,8 @@ class AppContainer(context: Context) {
             appContext = appContext,
             fullScreenAdGate = fullScreenAdGate,
             canRequestAds = { consentManager.canRequestAds.value },
+            adConfigProvider = { remoteAdConfigManager.current },
+            analytics = analytics,
         )
     }
 
@@ -283,6 +304,7 @@ class AppContainer(context: Context) {
         NativeAdManager(
             appContext = appContext,
             canRequestAds = { consentManager.canRequestAds.value },
+            adConfigProvider = { remoteAdConfigManager.current },
         )
     }
 
@@ -291,6 +313,8 @@ class AppContainer(context: Context) {
             appContext = appContext,
             fullScreenAdGate = fullScreenAdGate,
             canRequestAds = { consentManager.canRequestAds.value },
+            adConfigProvider = { remoteAdConfigManager.current },
+            analytics = analytics,
         )
     }
 }

@@ -249,20 +249,6 @@ object LiveWallpaperHelper {
                 if (LiveWallpaperApplyReceipt.getLastActiveTimestamp(context, expectedComponent.className) >= pickerLaunchTimeMs) {
                     return true
                 }
-                // On OEM pickers that reuse an active spatial engine or switch between spatial aliases
-                if (isSpatialServiceComponent(expectedComponent)) {
-                    val primaryTs = LiveWallpaperApplyReceipt.getLastActiveTimestamp(
-                        context,
-                        SpatialLiveWallpaperService::class.java.name,
-                    )
-                    val altTs = LiveWallpaperApplyReceipt.getLastActiveTimestamp(
-                        context,
-                        SpatialLiveWallpaperAlternateService::class.java.name,
-                    )
-                    if (maxOf(primaryTs, altTs) >= pickerLaunchTimeMs) {
-                        return true
-                    }
-                }
             }
         }
 

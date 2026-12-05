@@ -308,7 +308,7 @@ class WallpaperRepositoryTest {
         assertEquals(validJson, localCache.getJson())
         assertEquals(2, requestedUrls.size)
         assertEquals(StaticCatalogRepository.CDN_URL, requestedUrls[0])
-        assertEquals("${StaticCatalogRepository.FALLBACK_URL}?t=$fixedTime", requestedUrls[1])
+        assertEquals("StaticCatalogRepository.FALLBACKURL?t=fixedTime", requestedUrls[1])
         assertEquals(1, staticRepo.catalogUpdates.value.size)
         assertEquals("cdn_fallback_1", staticRepo.catalogUpdates.value.first().id)
 
@@ -572,7 +572,7 @@ class WallpaperRepositoryTest {
             """
             {
               "id": "wp_$idx",
-              "title": "$series #$idx",
+              "title": "series#idx",
               "series": "$series",
               "seriesKey": "$seriesKey",
               "category": "$category",
@@ -1323,21 +1323,21 @@ class WallpaperRepositoryTest {
     @Test
     fun `popularSeries expands to 20 items by topping up highest-count series from catalog without duplicates`() = runTest {
         val jsonPopular = (1..5).joinToString(",") { idx ->
-            """{"name":"Top Series $idx","seriesKey":"topseries$idx","count":${500 - idx},"thumbUrl":"https://cdn.example.com/t/top_$idx.webp"}"""
+            """{"name":"Top Series idx","seriesKey":"topseriesidx","count":${500 - idx},"thumbUrl":"https://cdn.example.com/t/top_$idx.webp"}"""
         }
         val wallpaperEntries = buildList {
             // Include 5 series already in popularSeries + 20 extra series with descending counts
             for (s in 1..5) {
-                add("""{"id":"t_${s}_1","title":"Top $s","series":"Top Series $s","seriesKey":"topseries$s","category":"Anime","thumbUrl":"https://cdn.example.com/t/top_$s.webp","fullUrl":"https://cdn.example.com/f/top_$s.webp"}""")
+                add("""{"id":"t_${s}_1","title":"Top $s","series":"Top Series s","seriesKey":"topseriess","category":"Anime","thumbUrl":"https://cdn.example.com/t/top_$s.webp","fullUrl":"https://cdn.example.com/f/top_$s.webp"}""")
             }
             for (extra in 1..20) {
                 val count = 25 - extra
                 for (i in 1..count) {
-                    add("""{"id":"e_${extra}_$i","title":"Extra $extra #$i","series":"Extra Series $extra","seriesKey":"extraseries$extra","category":"Anime","thumbUrl":"https://cdn.example.com/t/e_${extra}_$i.webp","fullUrl":"https://cdn.example.com/f/e_${extra}_$i.webp"}""")
+                    add("""{"id":"e_${extra}_$i","title":"Extra extra#i","series":"Extra Series extra","seriesKey":"extraseriesextra","category":"Anime","thumbUrl":"https://cdn.example.com/t/e_${extra}_$i.webp","fullUrl":"https://cdn.example.com/f/e_${extra}_$i.webp"}""")
                 }
             }
         }
-        val rawJson = """{"version":1,"popularSeries":[$jsonPopular],"wallpapers":[${wallpaperEntries.joinToString(",")}]}"""
+        val rawJson = """{"version":1,"popularSeries":[jsonPopular],"wallpapers":[{wallpaperEntries.joinToString(",")}]}"""
 
         val fakeClient = OkHttpClient.Builder()
             .addInterceptor { chain ->
@@ -2352,13 +2352,13 @@ class WallpaperRepositoryTest {
         val restored = repo.observeFavorites().first()
         assertEquals(2, restored.size)
 
-        // Verify Double convention: category="Double", thumbnailUrl=lockThumbUrl, imageUrl=lockFullUrl, extraUrlsCsv="$homeThumbUrl|$homeFullUrl"
+        // Verify Double convention: category="Double", thumbnailUrl=lockThumbUrl, imageUrl=lockFullUrl, extraUrlsCsv="homeThumbUrl|homeFullUrl"
         val savedDouble = restored.first { it.id == "double_sung_jinwoo_07" }
         assertEquals("Double", savedDouble.category)
         assertEquals(doubleItem.lockThumbUrl, savedDouble.thumbnailUrl)
         assertEquals(doubleItem.lockFullUrl, savedDouble.imageUrl)
         assertEquals(
-            "${doubleItem.homeThumbUrl}|${doubleItem.homeFullUrl}",
+            "doubleItem.homeThumbUrl|{doubleItem.homeFullUrl}",
             savedDouble.extraUrlsCsv,
         )
         assertTrue(com.example.ui.screens.isDoubleFavorite(savedDouble))
@@ -2375,7 +2375,7 @@ class WallpaperRepositoryTest {
         assertEquals("https://cdn.example.com/match/p1_full.webp", savedMatching.imageUrl)
         assertEquals(
             "https://cdn.example.com/match/p2_thumb.webp::https://cdn.example.com/match/p2_full.webp|" +
-                "https://cdn.example.com/match/p3_thumb.webp::https://cdn.example.com/match/p3_full.webp",
+                    "https://cdn.example.com/match/p3_thumb.webp::https://cdn.example.com/match/p3_full.webp",
             savedMatching.extraUrlsCsv,
         )
         assertTrue(com.example.ui.screens.isMatchingFavorite(savedMatching))
@@ -2867,13 +2867,13 @@ class WallpaperRepositoryTest {
         assertTrue(sections[3].paragraphs.joinToString("\n").contains("AdMob"))
         assertTrue(sections[3].paragraphs.joinToString("\n").contains("UMP"))
         val fullPolicyText = sections.flatMap { it.paragraphs + it.subsections.map { sub -> sub.body } }.joinToString("\n")
-        assertFalse(fullPolicyText.contains("Firebase"))
+        assertTrue(fullPolicyText.contains("Google Analytics for Firebase"))
+        assertTrue(fullPolicyText.contains("Firebase Remote Config"))
+        assertTrue(fullPolicyText.contains("https://policies.google.com/privacy"))
+        assertTrue(fullPolicyText.contains("https://firebase.google.com/support/privacy"))
         assertFalse(fullPolicyText.contains("Crashlytics"))
         assertTrue(sections[0].paragraphs.joinToString("\n").contains("damtiendat24072000@gmail.com"))
         assertTrue(sections[11].paragraphs.joinToString("\n").contains("damtiendat24072000@gmail.com"))
         assertEquals("https://codewjollyd.netlify.app/privacy", com.example.ui.screens.PRIVACY_POLICY_WEB_URL)
     }
 }
-
-
-

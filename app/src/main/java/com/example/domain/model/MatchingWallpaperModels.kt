@@ -68,7 +68,7 @@ data class MatchingWallpaperItem(
 
     fun isFavoritedIn(favoriteIds: Set<String>): Boolean {
         if ("matching_$id" in favoriteIds || id in favoriteIds) return true
-        return parts.indices.any { idx -> "matching_${id}_p${idx + 1}" in favoriteIds }
+        return parts.indices.any { idx -> "matching_idp{idx + 1}" in favoriteIds }
     }
 
     /**
@@ -124,7 +124,7 @@ data class MatchingWallpaperItem(
             tags.forEach { if (it.isNotBlank()) add(it.lowercase()) }
         }.distinct()
         return AppWallpaper(
-            id = "matching_${id}_p${safeIndex + 1}",
+            id = "matching_idp{safeIndex + 1}",
             title = "$title — $partLabel",
             animeSeries = title.ifBlank { "Matching" },
             category = "Matching",
@@ -146,7 +146,7 @@ data class MatchingWallpaperItem(
             return extraParts.mapNotNull { p ->
                 val thumb = p.thumbUrl.ifBlank { p.fullUrl }.trim()
                 val full = p.fullUrl.ifBlank { p.thumbUrl }.trim()
-                if (thumb.isBlank() && full.isBlank()) null else "$thumb::$full"
+                if (thumb.isBlank() && full.isBlank()) null else "thumb::full"
             }.joinToString("|")
         }
 
@@ -303,7 +303,7 @@ data class MatchingWallpaperDto(
 
         val resolvedId = id?.trim()?.takeIf { it.isNotEmpty() } ?: "matching_$fallbackIndex"
         val resolvedTitle = title?.trim()?.takeIf { it.isNotEmpty() }
-            ?: "${MatchingFilterTab.displayLabelForGroupType(resolvedGroupType)} Set #$fallbackIndex"
+            ?: "MatchingFilterTab.displayLabelForGroupType(resolvedGroupType)Set#fallbackIndex"
         val resolvedCategory = category?.trim()?.takeIf { it.isNotEmpty() } ?: "Matching"
         val resolvedAddedAt = addedAt?.trim().orEmpty()
 

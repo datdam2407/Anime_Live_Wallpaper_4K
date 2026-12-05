@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
 import android.util.Log
+import com.example.analytics.KuroAnalytics
+import com.example.analytics.NoOpKuroAnalytics
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.FullScreenContentCallback
@@ -15,45 +17,52 @@ import com.kuroanimelivewallpapers.app.BuildConfig
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Policy-compliant AdMob Interstitial Manager with 4-Layer Anti-Fatigue Protection:
- * 1. Grace Period:
- *    - First-Install Grace: 120s from the very first app open (persisted in SharedPreferences).
- *    - Session Warm-up Grace: 45s after entering HomeRoute for Browse Exit (30s for Post-Apply Exit).
- * 2. Cross-Format Rewarded Gap & Same-Flow Immunity:
- *    - Enforces >= 120s gap after any Rewarded Ad via [FullScreenAdGate].
- *    - Completely suppresses Interstitial on natural exit when [watchedRewardedInThisScreen] is true.
- * 3. Differentiated Persisted Cooldown:
- *    - 120s for Post-Apply Exit, 150s for Browse Exit (persisted across cold restarts + monotonic elapsed anchor).
- * 4. Frequency Caps & Preload/Expiry Hygiene:
- *    - Max 4 Interstitials per session (resets after >= 30 minutes in background).
- *    - Max 10 Interstitials per rolling 24 hours (persisted in SharedPreferences).
- *    - Stops preloading once session or daily cap is reached to protect AdMob Show Rate.
- *    - Discards cached ads older than 50 minutes (safely under AdMob's 1-hour expiry).
+ * Policy-safe AdMob Interstitial Manager (Phase 3 Architecture):
  *
- * Screen-scoped Apply & Non-Destructive View Counter:
- * - [appliedInThisScreen] is passed per-screen into [onNaturalExit], eliminating stale carry-over flags.
- * - [detailViewCount] is unified across Detail / Spatial / Double / Matching and ONLY resets when
- *   an Interstitial is actually shown (never lost when blocked by cooldown, cap, grace, or no-fill).
+ * Anti-Fatigue & Policy Protection Layers:
+ * 1. Grace Periods:
+ *    - First-Install Grace: 60s from the very first app open (persisted in SharedPreferences).
+ *    - Session Warm-up Grace: 30s after entering Home in each new session.
+ * 2. Interstitial Cooldown & Cross-Format Gap:
+ *    - Minimum 90s cooldown between 2 Interstitials (hard floor >= 60s, persisted across restarts).
+ *    - Minimum 120s gap after any Rewarded Ad via [FullScreenAdGate].
+ * 3. Persisted Frequency Caps:
+ *    - Session Cap: max 6 interstitials/session, persisted in SharedPreferences with
+ *      `lastBackgroundEpochMs` and reset ONLY after >= 30 minutes in background (via
+ *      `ProcessLifecycleOwner`, never reset by process death or screen rotation).
+ *    - Daily Cap: max 15 interstitials per rolling 24 hours (persisted in SharedPreferences).
+ * 4. Smart Preloading & RAM Hygiene:
+ *    - Preloads ONLY when UMP consent allows ads, caps are not reached, not currently showing,
+ *      and `remainingCooldownSeconds() <= 20s`.
+ *    - Discards cached ads older than 50 minutes (safely under AdMob's 1-hour expiry).
+ * 5. Operational Hardening:
+ *    - Re-entrancy guard ([isShowing]) prevents double-tap from executing [onProceed] twice.
+ *    - Fail-closed clock rollback protection prevents bypassing grace/cooldown/caps if device
+ *      clock moves backwards.
+ *    - Zero-delay non-blocking fallback: if ineligible or no ad is ready, invokes [onProceed]
+ *      synchronously without stalling the user.
  */
 class InterstitialAdManager(
     private val appContext: Context?,
     private val adUnitId: String = BuildConfig.ADMOB_INTERSTITIAL_AD_UNIT_ID,
-    private val cooldownMillis: Long = AdMobConstants.INTERSTITIAL_POST_APPLY_COOLDOWN_MS,
-    private val browseCooldownMillis: Long = AdMobConstants.INTERSTITIAL_BROWSE_COOLDOWN_MS,
+    cooldownMillis: Long = AdMobConstants.INTERSTITIAL_MIN_COOLDOWN_MS,
     private val firstInstallGraceMillis: Long = AdMobConstants.FIRST_INSTALL_GRACE_MS,
-    private val sessionWarmupBrowseGraceMillis: Long = AdMobConstants.SESSION_WARMUP_BROWSE_GRACE_MS,
-    private val sessionWarmupApplyGraceMillis: Long = AdMobConstants.SESSION_WARMUP_APPLY_GRACE_MS,
+    private val sessionWarmupGraceMillis: Long = AdMobConstants.SESSION_WARMUP_GRACE_MS,
     private val maxPerSession: Int = AdMobConstants.INTERSTITIAL_SESSION_CAP,
     private val sessionResetIdleMillis: Long = AdMobConstants.INTERSTITIAL_SESSION_RESET_IDLE_MS,
     private val maxPerDay: Int = AdMobConstants.INTERSTITIAL_DAILY_CAP,
     private val dailyWindowMillis: Long = AdMobConstants.INTERSTITIAL_DAILY_WINDOW_MS,
-    private val adMaxAgeMillis: Long = AdMobConstants.INTERSTITIAL_AD_MAX_AGE_MS,
+    private val adMaxAgeMillis: Long = AdMobConstants.INTERSTITIAL_MAX_AGE_MS,
+    private val smartPreloadWindowSeconds: Long = AdMobConstants.INTERSTITIAL_SMART_PRELOAD_WINDOW_SECONDS,
     private val clockMillis: () -> Long = { SystemClock.elapsedRealtime() },
     private val wallClockMillis: () -> Long = { System.currentTimeMillis() },
     private val fullScreenAdGate: FullScreenAdGate? = null,
     private val sharedPrefsProvider: (() -> SharedPreferences?)? = null,
     private val canRequestAds: () -> Boolean = { true },
     private val customAdLoader: ((String, (InterstitialAd) -> Unit, (LoadAdError?) -> Unit) -> Unit)? = null,
+    private val customAdShower: ((InterstitialAd, Activity, FullScreenContentCallback) -> Unit)? = null,
+    private val adConfigProvider: (() -> RemoteAdConfig)? = null,
+    private val analytics: KuroAnalytics = NoOpKuroAnalytics,
 ) {
     companion object {
         private const val TAG = "InterstitialAdManager"
@@ -61,9 +70,52 @@ class InterstitialAdManager(
         private const val KEY_LAST_INTERSTITIAL_EPOCH_MS = "last_interstitial_epoch_ms"
         private const val KEY_FIRST_OPEN_EPOCH_MS = "first_open_epoch_ms"
         private const val KEY_DAILY_SHOWN_TIMESTAMPS_CSV = "daily_shown_timestamps_csv"
+        private const val KEY_SESSION_SHOWN_COUNT = "session_shown_count"
+        private const val KEY_LAST_BACKGROUND_EPOCH_MS = "last_background_epoch_ms"
+    }
+
+    // Policy floor: never permit interstitial cooldown below 60 seconds
+    private val effectiveCooldownMillis: Long = cooldownMillis.coerceAtLeast(
+        AdMobConstants.INTERSTITIAL_COOLDOWN_FLOOR_MS,
+    )
+
+    private fun currentConfig(): RemoteAdConfig? = adConfigProvider?.invoke()
+
+    private fun activeCooldownMillis(): Long {
+        val configuredMs = currentConfig()?.interstitialCooldownMs ?: effectiveCooldownMillis
+        return configuredMs.coerceAtLeast(AdMobConstants.INTERSTITIAL_COOLDOWN_FLOOR_MS)
+    }
+
+    private fun activeFirstInstallGraceMillis(): Long {
+        return currentConfig()?.firstInstallGraceMs ?: firstInstallGraceMillis
+    }
+
+    private fun activeSessionWarmupGraceMillis(): Long {
+        return currentConfig()?.sessionWarmupMs ?: sessionWarmupGraceMillis
+    }
+
+    private fun activeMaxPerSession(): Int {
+        return currentConfig()?.interstitialSessionCap ?: maxPerSession
+    }
+
+    private fun activeMaxPerDay(): Int {
+        return currentConfig()?.interstitialDailyCap ?: maxPerDay
+    }
+
+    private fun activeSmartPreloadWindowSeconds(): Long {
+        return currentConfig()?.interstitialPreloadWindowSec ?: smartPreloadWindowSeconds
+    }
+
+    private fun isInterstitialEnabledByRemote(): Boolean {
+        return currentConfig()?.isInterstitialActive ?: true
+    }
+
+    private fun isTriggerEnabledByRemote(triggerName: String): Boolean {
+        return currentConfig()?.isTriggerEnabled(triggerName) ?: true
     }
 
     private val applicationContext: Context? = appContext?.applicationContext
+    private val stateLock = Any()
 
     private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         sharedPrefsProvider?.invoke()
@@ -76,9 +128,19 @@ class InterstitialAdManager(
     @Volatile
     private var prefsLoaded: Boolean = appContext == null && sharedPrefsProvider == null
 
+    @Volatile
     private var interstitialAd: InterstitialAd? = null
+
+    @Volatile
     private var interstitialLoadedAtMs: Long = 0L
+
+    @Volatile
     private var isLoading: Boolean = false
+
+    private val isShowing = AtomicBoolean(false)
+
+    val isAdShowing: Boolean
+        get() = isShowing.get()
 
     @Volatile
     private var lastAdShownAtMs: Long? = null
@@ -90,21 +152,22 @@ class InterstitialAdManager(
     private var firstOpenEpochMs: Long = 0L
 
     @Volatile
+    private var firstInstallGraceFallbackElapsedMs: Long? = null
+
+    @Volatile
     private var homeEnteredAtElapsedMs: Long? = null
 
     @Volatile
     private var lastBackgroundedAtElapsedMs: Long? = null
 
     @Volatile
+    private var lastBackgroundEpochMs: Long = 0L
+
+    @Volatile
     var sessionShownCount: Int = 0
         private set
 
     private val dailyShownEpochTimestamps = mutableListOf<Long>()
-
-    var detailViewCount: Int = 0
-        private set
-
-    private var lastViewedWallpaperId: String? = null
 
     /**
      * Warms up underlying full-screen ad gate and persisted interstitial state on background I/O.
@@ -114,9 +177,10 @@ class InterstitialAdManager(
         fullScreenAdGate?.warmUp()
     }
 
-    private fun ensurePrefsLoaded() {
+    private fun ensurePrefsLoaded(nowEpochMs: Long = wallClockMillis()) {
         if (prefsLoaded) return
-        synchronized(this) {
+        val editorUpdates = mutableListOf<(SharedPreferences.Editor) -> Unit>()
+        synchronized(stateLock) {
             if (prefsLoaded) return
             val storage = prefs
             if (storage != null) {
@@ -129,118 +193,212 @@ class InterstitialAdManager(
                 if (persistedFirstOpen > 0L) {
                     firstOpenEpochMs = persistedFirstOpen
                 } else {
-                    val nowEpoch = wallClockMillis()
-                    firstOpenEpochMs = nowEpoch
-                    storage.edit().putLong(KEY_FIRST_OPEN_EPOCH_MS, nowEpoch).apply()
+                    firstOpenEpochMs = nowEpochMs
+                    editorUpdates += { ed -> ed.putLong(KEY_FIRST_OPEN_EPOCH_MS, nowEpochMs) }
+                }
+
+                val persistedSessionCount = storage.getInt(KEY_SESSION_SHOWN_COUNT, 0).coerceAtLeast(0)
+                val persistedLastBg = storage.getLong(KEY_LAST_BACKGROUND_EPOCH_MS, 0L)
+                if (persistedLastBg > 0L &&
+                    nowEpochMs >= persistedLastBg &&
+                    (nowEpochMs - persistedLastBg) >= sessionResetIdleMillis
+                ) {
+                    // Process restarted after >= 30m in background -> start a fresh session
+                    sessionShownCount = 0
+                    lastBackgroundEpochMs = 0L
+                    editorUpdates += { ed ->
+                        ed.putInt(KEY_SESSION_SHOWN_COUNT, 0)
+                        ed.putLong(KEY_LAST_BACKGROUND_EPOCH_MS, 0L)
+                    }
+                } else {
+                    // Preserves session count across process death/rotation (and fail-closes on clock rollback)
+                    if (sessionShownCount == 0 && persistedSessionCount > 0) {
+                        sessionShownCount = persistedSessionCount
+                    }
+                    if (lastBackgroundEpochMs == 0L && persistedLastBg > 0L) {
+                        lastBackgroundEpochMs = persistedLastBg
+                    }
                 }
 
                 val csv = storage.getString(KEY_DAILY_SHOWN_TIMESTAMPS_CSV, null).orEmpty()
                 if (csv.isNotBlank()) {
-                    val nowEpoch = wallClockMillis()
-                    val cutoff = nowEpoch - dailyWindowMillis
+                    val cutoff = nowEpochMs - dailyWindowMillis
                     dailyShownEpochTimestamps.clear()
+                    // Keep timestamps > cutoff (including timestamps >= nowEpochMs if clock moved backwards)
                     csv.split(',')
                         .mapNotNull { it.trim().toLongOrNull() }
-                        .filter { ts -> ts > cutoff && ts <= nowEpoch + 60_000L }
+                        .filter { ts -> ts > cutoff }
                         .sorted()
                         .forEach { dailyShownEpochTimestamps += it }
                 }
             }
             prefsLoaded = true
         }
-    }
-
-    /**
-     * Records the timestamp when the user enters HomeRoute to start the Session Warm-up Grace window.
-     * Idempotent within the same active session.
-     */
-    fun onHomeEntered(nowElapsedMs: Long = clockMillis()) {
-        if (homeEnteredAtElapsedMs == null) {
-            homeEnteredAtElapsedMs = nowElapsedMs
+        if (editorUpdates.isNotEmpty()) {
+            prefs?.edit()?.apply {
+                editorUpdates.forEach { applyOp -> applyOp(this) }
+                apply()
+            }
         }
     }
 
     /**
-     * Called on Activity ON_STOP to track idle background duration for session cap resets.
+     * Records the timestamp when the user enters Home to start the Session Warm-up Grace window.
+     * Idempotent within the same active session.
      */
-    fun onAppBackgrounded(nowElapsedMs: Long = clockMillis()) {
-        lastBackgroundedAtElapsedMs = nowElapsedMs
+    fun onHomeEntered(nowElapsedMs: Long = clockMillis()) {
+        synchronized(stateLock) {
+            if (homeEnteredAtElapsedMs == null) {
+                homeEnteredAtElapsedMs = nowElapsedMs
+            }
+        }
     }
 
     /**
-     * Called on Activity ON_START. Resets [sessionShownCount] and session warm-up if the app
-     * remained in background for >= [sessionResetIdleMillis] (default 30 minutes).
+     * Called from ProcessLifecycleOwner ON_STOP when the entire app moves to background.
+     * Persists [lastBackgroundEpochMs] so session cap survives process death unless idle >= 30 min.
      */
-    fun onAppForegrounded(nowElapsedMs: Long = clockMillis()) {
-        val bgAt = lastBackgroundedAtElapsedMs
-        lastBackgroundedAtElapsedMs = null
-        if (bgAt != null && (nowElapsedMs - bgAt) >= sessionResetIdleMillis) {
-            sessionShownCount = 0
-            homeEnteredAtElapsedMs = nowElapsedMs
+    fun onAppBackgrounded(
+        nowElapsedMs: Long = clockMillis(),
+        nowEpochMs: Long = wallClockMillis(),
+    ) {
+        ensurePrefsLoaded(nowEpochMs)
+        synchronized(stateLock) {
+            lastBackgroundedAtElapsedMs = nowElapsedMs
+            lastBackgroundEpochMs = nowEpochMs
+        }
+        prefs?.edit()?.putLong(KEY_LAST_BACKGROUND_EPOCH_MS, nowEpochMs)?.apply()
+    }
+
+    /**
+     * Called from ProcessLifecycleOwner ON_START when the app returns to foreground.
+     * Resets [sessionShownCount] and session warm-up ONLY if the app remained in background
+     * for >= [sessionResetIdleMillis] (30 minutes). Fails closed if the wall clock moved backwards.
+     */
+    fun onAppForegrounded(
+        nowElapsedMs: Long = clockMillis(),
+        nowEpochMs: Long = wallClockMillis(),
+    ) {
+        ensurePrefsLoaded(nowEpochMs)
+        var shouldResetSession = false
+        synchronized(stateLock) {
+            val bgElapsed = lastBackgroundedAtElapsedMs
+            val bgEpoch = lastBackgroundEpochMs
+            lastBackgroundedAtElapsedMs = null
+            lastBackgroundEpochMs = 0L
+
+            shouldResetSession = when {
+                bgElapsed != null -> {
+                    nowElapsedMs >= bgElapsed && (nowElapsedMs - bgElapsed) >= sessionResetIdleMillis
+                }
+                bgEpoch > 0L -> {
+                    // Fail-closed: if nowEpochMs < bgEpoch (clock rollback), do NOT reset session cap
+                    nowEpochMs >= bgEpoch && (nowEpochMs - bgEpoch) >= sessionResetIdleMillis
+                }
+                else -> false
+            }
+
+            if (shouldResetSession) {
+                sessionShownCount = 0
+                homeEnteredAtElapsedMs = nowElapsedMs
+            }
+        }
+        prefs?.edit()?.apply {
+            if (shouldResetSession) {
+                putInt(KEY_SESSION_SHOWN_COUNT, 0)
+            }
+            putLong(KEY_LAST_BACKGROUND_EPOCH_MS, 0L)
+            apply()
+        }
+        if (shouldResetSession) {
             logD("Session cap reset after >= ${sessionResetIdleMillis / 60_000L}m background idle")
         }
     }
 
     fun dailyShownCount(nowEpochMs: Long = wallClockMillis()): Int {
-        ensurePrefsLoaded()
-        return synchronized(this) {
+        ensurePrefsLoaded(nowEpochMs)
+        return synchronized(stateLock) {
             pruneDailyTimestampsLocked(nowEpochMs)
             dailyShownEpochTimestamps.size
         }
     }
 
     fun isAtSessionOrDailyCap(nowEpochMs: Long = wallClockMillis()): Boolean {
-        if (sessionShownCount >= maxPerSession) return true
-        return dailyShownCount(nowEpochMs) >= maxPerDay
+        ensurePrefsLoaded(nowEpochMs)
+        val sessionCap = activeMaxPerSession()
+        val dailyCap = activeMaxPerDay()
+        return synchronized(stateLock) {
+            if (sessionShownCount >= sessionCap) return@synchronized true
+            pruneDailyTimestampsLocked(nowEpochMs)
+            dailyShownEpochTimestamps.size >= dailyCap
+        }
     }
 
     private fun pruneDailyTimestampsLocked(nowEpochMs: Long) {
         val cutoff = nowEpochMs - dailyWindowMillis
+        // Fail-closed on clock rollback: only prune entries strictly older than the 24h rolling cutoff
         dailyShownEpochTimestamps.removeAll { ts -> ts <= cutoff }
-    }
-
-    private fun persistDailyTimestampsLocked() {
-        val csv = dailyShownEpochTimestamps.joinToString(",")
-        prefs?.edit()?.putString(KEY_DAILY_SHOWN_TIMESTAMPS_CSV, csv)?.apply()
     }
 
     private fun recordImpressionShown(
         nowElapsedMs: Long = clockMillis(),
         nowEpochMs: Long = wallClockMillis(),
     ) {
-        ensurePrefsLoaded()
-        synchronized(this) {
+        ensurePrefsLoaded(nowEpochMs)
+        val persistedSessionCount: Int
+        val persistedCsv: String
+        synchronized(stateLock) {
             sessionShownCount += 1
+            persistedSessionCount = sessionShownCount
             pruneDailyTimestampsLocked(nowEpochMs)
             dailyShownEpochTimestamps += nowEpochMs
-            persistDailyTimestampsLocked()
+            persistedCsv = dailyShownEpochTimestamps.joinToString(",")
+            lastAdShownAtMs = nowElapsedMs
+            lastAdShownEpochMs = nowEpochMs
+            prefsLoaded = true
         }
-        detailViewCount = 0
-        lastViewedWallpaperId = null
-        updateCooldownAnchors(nowElapsedMs = nowElapsedMs, nowEpochMs = nowEpochMs)
+        prefs?.edit()?.apply {
+            putInt(KEY_SESSION_SHOWN_COUNT, persistedSessionCount)
+            putString(KEY_DAILY_SHOWN_TIMESTAMPS_CSV, persistedCsv)
+            putLong(KEY_LAST_INTERSTITIAL_EPOCH_MS, nowEpochMs)
+            apply()
+        }
+        fullScreenAdGate?.recordFullScreenAdShown(nowElapsedMs = nowElapsedMs, nowEpochMs = nowEpochMs)
     }
 
     private fun updateCooldownAnchors(
         nowElapsedMs: Long = clockMillis(),
         nowEpochMs: Long = wallClockMillis(),
     ) {
-        lastAdShownAtMs = nowElapsedMs
-        lastAdShownEpochMs = nowEpochMs
-        prefsLoaded = true
+        synchronized(stateLock) {
+            lastAdShownAtMs = nowElapsedMs
+            lastAdShownEpochMs = nowEpochMs
+            prefsLoaded = true
+        }
         prefs?.edit()?.putLong(KEY_LAST_INTERSTITIAL_EPOCH_MS, nowEpochMs)?.apply()
         fullScreenAdGate?.recordFullScreenAdShown(nowElapsedMs = nowElapsedMs, nowEpochMs = nowEpochMs)
     }
 
     internal fun isCachedAdExpired(nowMs: Long = clockMillis()): Boolean {
-        if (interstitialLoadedAtMs <= 0L) return false
-        return (nowMs - interstitialLoadedAtMs) >= adMaxAgeMillis
+        val loadedAt = interstitialLoadedAtMs
+        if (loadedAt <= 0L) return false
+        return (nowMs - loadedAt) >= adMaxAgeMillis
     }
 
     private fun discardExpiredAdIfNeeded(nowMs: Long = clockMillis()) {
-        if (interstitialAd != null && isCachedAdExpired(nowMs)) {
+        val expiredAd: InterstitialAd? = synchronized(stateLock) {
+            if (interstitialAd != null && isCachedAdExpired(nowMs)) {
+                val stale = interstitialAd
+                interstitialAd = null
+                interstitialLoadedAtMs = 0L
+                stale
+            } else {
+                null
+            }
+        }
+        if (expiredAd != null) {
+            expiredAd.fullScreenContentCallback = null
             logD("Discarding expired InterstitialAd cached > ${adMaxAgeMillis / 60_000L}m ago")
-            interstitialAd = null
-            interstitialLoadedAtMs = 0L
         }
     }
 
@@ -248,59 +406,121 @@ class InterstitialAdManager(
      * Clears any cached InterstitialAd and resets load state (e.g., on UMP consent revocation).
      */
     fun clearCachedAds() {
-        interstitialAd?.fullScreenContentCallback = null
-        interstitialAd = null
-        interstitialLoadedAtMs = 0L
-        isLoading = false
+        val clearedAd: InterstitialAd? = synchronized(stateLock) {
+            val existing = interstitialAd
+            interstitialAd = null
+            interstitialLoadedAtMs = 0L
+            isLoading = false
+            existing
+        }
+        clearedAd?.fullScreenContentCallback = null
     }
 
     /**
-     * Pre-loads an interstitial ad in the background ONLY if:
+     * Evaluates whether Smart Preloading is permitted right now:
+     * - UMP consent allows ad requests
+     * - No interstitial is currently showing
+     * - Neither session cap (6) nor daily cap (15) is reached
+     * - Remaining cooldown/grace/gap is <= [smartPreloadWindowSeconds] (20s)
+     */
+    fun shouldPreloadNow(
+        nowMs: Long = clockMillis(),
+        nowEpochMs: Long = wallClockMillis(),
+    ): Boolean {
+        if (!isInterstitialEnabledByRemote()) return false
+        if (!canRequestAds()) return false
+        if (isShowing.get()) return false
+        if (isAtSessionOrDailyCap(nowEpochMs)) return false
+        val remainingSec = remainingCooldownSeconds(nowMs = nowMs, nowEpochMs = nowEpochMs)
+        return remainingSec <= activeSmartPreloadWindowSeconds()
+    }
+
+    /**
+     * Smart Preloading: preloads an interstitial ad in the background ONLY when:
+     * - Remote Config enables interstitial ads,
      * - UMP consent currently allows ad requests,
-     * - No fresh ad is already loaded or currently loading, AND
-     * - Neither Session Cap (4) nor Daily Cap (10) has been reached (Show Rate protection).
+     * - No ad is currently showing,
+     * - Neither Session Cap nor Daily Cap has been reached,
+     * - Remaining cooldown/grace/gap is <= smart preload window (prevents wasted unused loads),
+     * - No fresh ad is already loaded or currently loading.
      */
     fun preload(context: Context? = appContext) {
+        if (!isInterstitialEnabledByRemote()) {
+            clearCachedAds()
+            logD("Skipping interstitial preload: disabled via Remote Config")
+            return
+        }
         if (!canRequestAds()) {
             logD("Skipping interstitial preload: UMP consent does not allow ad requests")
+            return
+        }
+        if (isShowing.get()) {
+            logD("Skipping interstitial preload: interstitial currently showing")
             return
         }
         val nowMs = clockMillis()
         val nowEpochMs = wallClockMillis()
         discardExpiredAdIfNeeded(nowMs)
         if (isAtSessionOrDailyCap(nowEpochMs)) {
-            logD("Skipping interstitial preload: frequency cap reached (session=$sessionShownCount/$maxPerSession, daily=${dailyShownCount(nowEpochMs)}/$maxPerDay)")
+            logD(
+                "Skipping interstitial preload: frequency cap reached " +
+                        "(session=sessionShownCount/{activeMaxPerSession()}, daily=dailyShownCount(nowEpochMs)/{activeMaxPerDay()})",
+            )
             return
         }
-        if (interstitialAd != null || isLoading) return
+        val preloadWindowSec = activeSmartPreloadWindowSeconds()
+        val remainingSec = remainingCooldownSeconds(nowMs = nowMs, nowEpochMs = nowEpochMs)
+        if (remainingSec > preloadWindowSec) {
+            logD(
+                "Skipping interstitial preload (smart window): remaining=${remainingSec}s > ${preloadWindowSec}s",
+            )
+            return
+        }
+
+        val shouldStartLoad = synchronized(stateLock) {
+            if (interstitialAd != null || isLoading) {
+                false
+            } else {
+                isLoading = true
+                true
+            }
+        }
+        if (!shouldStartLoad) return
+
         val loader = customAdLoader
         if (loader != null) {
-            isLoading = true
             loader(
                 adUnitId,
                 { ad ->
-                    isLoading = false
-                    if (!canRequestAds()) {
-                        interstitialAd = null
-                        interstitialLoadedAtMs = 0L
-                    } else {
-                        interstitialAd = ad
-                        interstitialLoadedAtMs = clockMillis()
+                    synchronized(stateLock) {
+                        isLoading = false
+                        if (!canRequestAds() || !isInterstitialEnabledByRemote()) {
+                            interstitialAd = null
+                            interstitialLoadedAtMs = 0L
+                        } else {
+                            interstitialAd = ad
+                            interstitialLoadedAtMs = clockMillis()
+                        }
                     }
                 },
                 { _ ->
-                    isLoading = false
-                    interstitialAd = null
-                    interstitialLoadedAtMs = 0L
+                    synchronized(stateLock) {
+                        isLoading = false
+                        interstitialAd = null
+                        interstitialLoadedAtMs = 0L
+                    }
                 },
             )
             return
         }
-        val safeContext = context?.applicationContext ?: return
-        isLoading = true
+
+        val safeContext = context?.applicationContext ?: applicationContext
+        if (safeContext == null) {
+            synchronized(stateLock) { isLoading = false }
+            return
+        }
 
         val adRequest = AdRequest.Builder().build()
-
         runCatching {
             InterstitialAd.load(
                 safeContext,
@@ -308,260 +528,387 @@ class InterstitialAdManager(
                 adRequest,
                 object : InterstitialAdLoadCallback() {
                     override fun onAdLoaded(ad: InterstitialAd) {
-                        isLoading = false
-                        if (!canRequestAds()) {
-                            interstitialAd = null
-                            interstitialLoadedAtMs = 0L
-                            return
+                        synchronized(stateLock) {
+                            isLoading = false
+                            if (!canRequestAds() || !isInterstitialEnabledByRemote()) {
+                                interstitialAd = null
+                                interstitialLoadedAtMs = 0L
+                                return
+                            }
+                            interstitialAd = ad
+                            interstitialLoadedAtMs = clockMillis()
                         }
-                        interstitialAd = ad
-                        interstitialLoadedAtMs = clockMillis()
                         logD("Interstitial preloaded and ready")
                     }
 
                     override fun onAdFailedToLoad(error: LoadAdError) {
-                        isLoading = false
-                        interstitialAd = null
-                        interstitialLoadedAtMs = 0L
+                        synchronized(stateLock) {
+                            isLoading = false
+                            interstitialAd = null
+                            interstitialLoadedAtMs = 0L
+                        }
                         logW("Interstitial failed to load: ${error.message}")
                     }
                 },
             )
         }.onFailure {
-            isLoading = false
-            interstitialAd = null
-            interstitialLoadedAtMs = 0L
+            synchronized(stateLock) {
+                isLoading = false
+                interstitialAd = null
+                interstitialLoadedAtMs = 0L
+            }
         }
     }
 
     /**
-     * Evaluates all 4 Anti-Fatigue protection layers:
-     * 1. First-Install Grace (120s) & Session Warm-up Grace (30s Post-Apply / 45s Browse)
-     * 2. Cross-Format Rewarded -> Interstitial Gap (120s via [FullScreenAdGate])
-     * 3. Differentiated Persisted Cooldown (120s Post-Apply / 150s Browse)
-     * 4. Session Cap (4) & Rolling 24h Daily Cap (10)
+     * Evaluates all policy & anti-fatigue layers:
+     * 1. UMP consent & not currently showing
+     * 2. First-Install Grace (60s) & Session Warm-up Grace (30s)
+     * 3. Cross-Format Rewarded -> Interstitial Gap (120s via [FullScreenAdGate])
+     * 4. Session Cap (6) & Rolling 24h Daily Cap (15)
+     * 5. Interstitial Cooldown (90s, hard floor >= 60s) with fail-closed clock-rollback protection
      */
     fun canShowAd(
         nowMs: Long = clockMillis(),
         nowEpochMs: Long = wallClockMillis(),
-        isPostApply: Boolean = true,
     ): Boolean {
+        if (!isInterstitialEnabledByRemote()) return false
         if (!canRequestAds()) return false
-        ensurePrefsLoaded()
+        if (isShowing.get()) return false
+        ensurePrefsLoaded(nowEpochMs)
+        if (isAtSessionOrDailyCap(nowEpochMs)) return false
+        return remainingCooldownSeconds(nowMs = nowMs, nowEpochMs = nowEpochMs) == 0L
+    }
 
-        // Layer 1a: First-Install Grace Period (120s from first app open)
-        val firstOpen = firstOpenEpochMs
-        if (firstInstallGraceMillis > 0L &&
-            firstOpen > 0L &&
-            nowEpochMs >= firstOpen &&
-            (nowEpochMs - firstOpen) < firstInstallGraceMillis
-        ) {
-            return false
+    private data class CooldownBreakdown(
+        val firstInstallRemMs: Long,
+        val sessionWarmupRemMs: Long,
+        val cooldownRemMs: Long,
+        val gateRemSec: Long,
+        val maxRemainingSec: Long,
+    )
+
+    private fun evaluateCooldownBreakdown(
+        nowMs: Long,
+        nowEpochMs: Long,
+    ): CooldownBreakdown {
+        ensurePrefsLoaded(nowEpochMs)
+        val firstInstallGraceMs = activeFirstInstallGraceMillis()
+        val sessionWarmupMs = activeSessionWarmupGraceMillis()
+        val cooldownMs = activeCooldownMillis()
+        var persistFirstOpenEpoch: Long? = null
+        var persistLastShownEpoch: Long? = null
+
+        var firstInstallRem = 0L
+        var sessionWarmupRem = 0L
+        var cooldownRem = 0L
+
+        val maxRemainingMs = synchronized(stateLock) {
+            var remainingMs = 0L
+
+            // Layer 1a: First-Install Grace Period (fail-closed on rollback)
+            if (firstInstallGraceMs > 0L && firstOpenEpochMs > 0L) {
+                val fallbackElapsed = firstInstallGraceFallbackElapsedMs
+                firstInstallRem = if (fallbackElapsed != null) {
+                    if (nowMs < fallbackElapsed) {
+                        firstInstallGraceFallbackElapsedMs = nowMs
+                        firstInstallGraceMs
+                    } else {
+                        (firstInstallGraceMs - (nowMs - fallbackElapsed)).coerceAtLeast(0L)
+                    }
+                } else if (nowEpochMs < firstOpenEpochMs) {
+                    // System/NTP clock rolled backwards -> fail-closed with monotonic re-anchor
+                    firstInstallGraceFallbackElapsedMs = nowMs
+                    firstOpenEpochMs = nowEpochMs
+                    persistFirstOpenEpoch = nowEpochMs
+                    firstInstallGraceMs
+                } else {
+                    (firstInstallGraceMs - (nowEpochMs - firstOpenEpochMs)).coerceAtLeast(0L)
+                }
+                if (firstInstallRem > remainingMs) remainingMs = firstInstallRem
+            }
+
+            // Layer 1b: Session Warm-up Grace Period (after entering Home)
+            val homeEnteredAt = homeEnteredAtElapsedMs
+            if (homeEnteredAt != null && sessionWarmupMs > 0L) {
+                sessionWarmupRem = if (nowMs < homeEnteredAt) {
+                    homeEnteredAtElapsedMs = nowMs
+                    sessionWarmupMs
+                } else {
+                    (sessionWarmupMs - (nowMs - homeEnteredAt)).coerceAtLeast(0L)
+                }
+                if (sessionWarmupRem > remainingMs) remainingMs = sessionWarmupRem
+            }
+
+            // Layer 3: Persisted Interstitial Cooldown (hard floor >= 60s; fail-closed on rollback)
+            val lastShownElapsed = lastAdShownAtMs
+            cooldownRem = if (lastShownElapsed != null) {
+                if (nowMs < lastShownElapsed) {
+                    lastAdShownAtMs = nowMs
+                    cooldownMs
+                } else {
+                    (cooldownMs - (nowMs - lastShownElapsed)).coerceAtLeast(0L)
+                }
+            } else {
+                val epochAnchor = lastAdShownEpochMs
+                if (epochAnchor > 0L) {
+                    if (nowEpochMs < epochAnchor) {
+                        // System/NTP clock rolled backwards -> fail-closed with monotonic re-anchor
+                        lastAdShownAtMs = nowMs
+                        lastAdShownEpochMs = nowEpochMs
+                        persistLastShownEpoch = nowEpochMs
+                        cooldownMs
+                    } else {
+                        (cooldownMs - (nowEpochMs - epochAnchor)).coerceAtLeast(0L)
+                    }
+                } else {
+                    0L
+                }
+            }
+            if (cooldownRem > remainingMs) remainingMs = cooldownRem
+
+            remainingMs
         }
 
-        // Layer 1b: Session Warm-up Grace Period (30s Post-Apply / 45s Browse after entering Home)
-        val homeEnteredAt = homeEnteredAtElapsedMs
-        val requiredWarmup = if (isPostApply) sessionWarmupApplyGraceMillis else sessionWarmupBrowseGraceMillis
-        if (homeEnteredAt != null && requiredWarmup > 0L && (nowMs - homeEnteredAt) < requiredWarmup) {
-            return false
+        if (persistFirstOpenEpoch != null || persistLastShownEpoch != null) {
+            prefs?.edit()?.apply {
+                persistFirstOpenEpoch?.let { putLong(KEY_FIRST_OPEN_EPOCH_MS, it) }
+                persistLastShownEpoch?.let { putLong(KEY_LAST_INTERSTITIAL_EPOCH_MS, it) }
+                apply()
+            }
         }
 
-        // Layer 2: Cross-Format Rewarded -> Interstitial Gap (120s)
-        if (fullScreenAdGate != null &&
-            !fullScreenAdGate.canShowInterstitialAfterAnyFullScreen(nowElapsedMs = nowMs, nowEpochMs = nowEpochMs)
-        ) {
-            return false
-        }
-
-        // Layer 4: Session & Rolling 24h Daily Caps
-        if (isAtSessionOrDailyCap(nowEpochMs)) {
-            return false
-        }
-
-        // Layer 3: Differentiated Interstitial Cooldown (120s Post-Apply / 150s Browse)
-        val requiredCooldown = if (isPostApply) cooldownMillis else browseCooldownMillis
-        val lastShown = lastAdShownAtMs
-        if (lastShown != null) {
-            return (nowMs - lastShown) >= requiredCooldown
-        }
-        val epochAnchor = lastAdShownEpochMs
-        if (epochAnchor > 0L && nowEpochMs >= epochAnchor) {
-            return (nowEpochMs - epochAnchor) >= requiredCooldown
-        }
-        return true
+        val gateRemainingSec = fullScreenAdGate?.remainingGapSeconds(
+            nowElapsedMs = nowMs,
+            nowEpochMs = nowEpochMs,
+        ) ?: 0L
+        val selfRemainingSec = if (maxRemainingMs > 0L) (maxRemainingMs + 999L) / 1000L else 0L
+        return CooldownBreakdown(
+            firstInstallRemMs = firstInstallRem,
+            sessionWarmupRemMs = sessionWarmupRem,
+            cooldownRemMs = cooldownRem,
+            gateRemSec = gateRemainingSec,
+            maxRemainingSec = maxOf(selfRemainingSec, gateRemainingSec),
+        )
     }
 
     fun remainingCooldownSeconds(
         nowMs: Long = clockMillis(),
         nowEpochMs: Long = wallClockMillis(),
-        isPostApply: Boolean = true,
     ): Long {
-        ensurePrefsLoaded()
-        var maxRemainingMs = 0L
-
-        val firstOpen = firstOpenEpochMs
-        if (firstInstallGraceMillis > 0L && firstOpen > 0L && nowEpochMs >= firstOpen) {
-            val rem = (firstInstallGraceMillis - (nowEpochMs - firstOpen)).coerceAtLeast(0L)
-            if (rem > maxRemainingMs) maxRemainingMs = rem
-        }
-
-        val homeEnteredAt = homeEnteredAtElapsedMs
-        val requiredWarmup = if (isPostApply) sessionWarmupApplyGraceMillis else sessionWarmupBrowseGraceMillis
-        if (homeEnteredAt != null && requiredWarmup > 0L) {
-            val rem = (requiredWarmup - (nowMs - homeEnteredAt)).coerceAtLeast(0L)
-            if (rem > maxRemainingMs) maxRemainingMs = rem
-        }
-
-        val gateRemainingSec = fullScreenAdGate?.remainingGapSeconds(nowElapsedMs = nowMs, nowEpochMs = nowEpochMs) ?: 0L
-        val requiredCooldown = if (isPostApply) cooldownMillis else browseCooldownMillis
-        val lastShown = lastAdShownAtMs
-        if (lastShown != null) {
-            val rem = (requiredCooldown - (nowMs - lastShown)).coerceAtLeast(0L)
-            if (rem > maxRemainingMs) maxRemainingMs = rem
-        } else {
-            val epochAnchor = lastAdShownEpochMs
-            if (epochAnchor > 0L && nowEpochMs >= epochAnchor) {
-                val rem = (requiredCooldown - (nowEpochMs - epochAnchor)).coerceAtLeast(0L)
-                if (rem > maxRemainingMs) maxRemainingMs = rem
-            }
-        }
-
-        val selfRemainingSec = if (maxRemainingMs > 0L) (maxRemainingMs + 999L) / 1000L else 0L
-        return maxOf(selfRemainingSec, gateRemainingSec)
+        return evaluateCooldownBreakdown(nowMs = nowMs, nowEpochMs = nowEpochMs).maxRemainingSec
     }
 
     /**
-     * Records a distinct detail item view (unified across Detail / Spatial / Double / Matching).
-     * Deduplicated against consecutive identical IDs. Never triggers an ad on its own.
+     * Unified entry point for all 7 Phase 3 high-intent trigger points.
+     *
+     * - Re-entrancy guard: if an interstitial is ALREADY showing (`isShowing == true`), returns
+     *   `false` immediately WITHOUT calling [onProceed] again (prevents double-tap duplicate actions).
+     * - Remote Config kill-switch & per-trigger guard: if disabled remotely, invokes [onProceed]
+     *   immediately without preloading and logs `blockedReason = "remote_disabled"`.
+     * - Zero-Delay / Non-Blocking: if consent denies ads, cooldown/grace/cap blocks, or no cached
+     *   ad is ready, invokes [onProceed] synchronously with 0ms delay (and triggers smart [preload]
+     *   if within the smart preload window).
+     * - When shown: runs [onProceed] exactly once when the ad is dismissed or fails to show.
      */
-    fun onDetailImageViewed(wallpaperId: String) {
-        if (wallpaperId.isNotBlank() && wallpaperId != lastViewedWallpaperId) {
-            lastViewedWallpaperId = wallpaperId
-            detailViewCount++
-        }
-    }
-
-    /**
-     * Evaluates a natural transition exit (Post-Apply Done/Back or Detail/Series Browse Back):
-     * - [watchedRewardedInThisScreen]: Same-Flow Immunity — suppresses Interstitial 100% if the user
-     *   already watched a Rewarded Ad during this screen visit (preserves [detailViewCount]).
-     * - [appliedInThisScreen]: Screen-scoped apply flag — eliminates stale cross-screen carry-over.
-     * - [viewThreshold]: Minimum unified detail views required for Browse Exit (default 6; 8 for AllAnimeSeries fallback).
-     * - Never resets [detailViewCount] when blocked by cooldown, grace, cap, or unavailable ad.
-     */
-    fun onNaturalExit(
-        activity: Activity?,
-        appliedInThisScreen: Boolean = false,
-        watchedRewardedInThisScreen: Boolean = false,
-        viewThreshold: Int = AdMobConstants.DETAIL_VIEW_BACK_THRESHOLD,
-        triggerLabel: String = "natural_exit",
-        onNavigate: () -> Unit,
-    ): Boolean {
-        // Always reset consecutive-ID deduplication across separate screen visits
-        lastViewedWallpaperId = null
-
-        if (watchedRewardedInThisScreen) {
-            logD("Skipped '$triggerLabel': same-flow Rewarded Ad immunity active")
-            onNavigate()
-            return false
-        }
-
-        val metApply = appliedInThisScreen
-        val metViewThreshold = detailViewCount >= viewThreshold
-        if (!metApply && !metViewThreshold) {
-            onNavigate()
-            return false
-        }
-
-        val triggerName = if (metApply) {
-            "${triggerLabel}_post_apply"
-        } else {
-            "${triggerLabel}_after_${viewThreshold}_views"
-        }
-        return showIfEligible(
-            activity = activity,
-            triggerName = triggerName,
-            isPostApply = metApply,
-            onComplete = onNavigate,
-        )
-    }
-
-    internal fun showIfEligible(
+    fun tryShowInterstitial(
         activity: Activity?,
         triggerName: String,
-        isPostApply: Boolean = true,
-        onComplete: () -> Unit = {},
+        onProceed: () -> Unit,
     ): Boolean {
-        if (!canRequestAds()) {
-            logD("Blocked '$triggerName': UMP consent does not allow ad requests")
-            onComplete()
+        // Re-entrancy guard: ignore double-tap while an ad is already being presented
+        if (isShowing.get()) {
+            logD("Ignored re-entrant trigger '$triggerName': interstitial already showing")
+            analytics.logInterstitialDecision(
+                trigger = triggerName,
+                shown = false,
+                blockedReason = "already_showing",
+                cooldownSec = 0L,
+            )
             return false
         }
+
+        if (!isInterstitialEnabledByRemote() || !isTriggerEnabledByRemote(triggerName)) {
+            if (!isInterstitialEnabledByRemote()) {
+                clearCachedAds()
+            }
+            logD("Proceeding immediately on '$triggerName': disabled via Remote Config")
+            analytics.logInterstitialDecision(
+                trigger = triggerName,
+                shown = false,
+                blockedReason = "remote_disabled",
+                cooldownSec = 0L,
+            )
+            onProceed()
+            return false
+        }
+
+        if (!canRequestAds()) {
+            logD("Proceeding immediately on '$triggerName': UMP consent forbids ad requests")
+            analytics.logInterstitialDecision(
+                trigger = triggerName,
+                shown = false,
+                blockedReason = "no_consent",
+                cooldownSec = 0L,
+            )
+            onProceed()
+            return false
+        }
+
         val nowMs = clockMillis()
         val nowEpochMs = wallClockMillis()
         discardExpiredAdIfNeeded(nowMs)
 
-        if (!canShowAd(nowMs = nowMs, nowEpochMs = nowEpochMs, isPostApply = isPostApply)) {
+        ensurePrefsLoaded(nowEpochMs)
+        val sessionCap = activeMaxPerSession()
+        val dailyCap = activeMaxPerDay()
+        val currentDailyCount = dailyShownCount(nowEpochMs)
+        val breakdown = evaluateCooldownBreakdown(nowMs = nowMs, nowEpochMs = nowEpochMs)
+
+        val blockedReason = when {
+            sessionShownCount >= sessionCap -> "session_cap"
+            currentDailyCount >= dailyCap -> "daily_cap"
+            breakdown.firstInstallRemMs > 0L -> "first_install_grace"
+            breakdown.sessionWarmupRemMs > 0L -> "session_warmup"
+            breakdown.gateRemSec > 0L && breakdown.gateRemSec >= breakdown.maxRemainingSec -> "after_rewarded_gap"
+            breakdown.cooldownRemMs > 0L -> "cooldown"
+            breakdown.gateRemSec > 0L -> "after_rewarded_gap"
+            else -> null
+        }
+
+        if (blockedReason != null) {
             logD(
-                "Blocked '$triggerName' (postApply=$isPostApply): " +
-                    "remaining=${remainingCooldownSeconds(nowMs, nowEpochMs, isPostApply)}s, " +
-                    "session=$sessionShownCount/$maxPerSession, daily=${dailyShownCount(nowEpochMs)}/$maxPerDay",
+                "Proceeding immediately on 'triggerName':reason=blockedReason, " +
+                        "remaining=${breakdown.maxRemainingSec}s, " +
+                        "session=sessionShownCount/sessionCap, daily=currentDailyCount/dailyCap",
+            )
+            analytics.logInterstitialDecision(
+                trigger = triggerName,
+                shown = false,
+                blockedReason = blockedReason,
+                cooldownSec = breakdown.maxRemainingSec,
             )
             preload(appContext)
-            onComplete()
+            onProceed()
             return false
         }
 
-        val ad = interstitialAd
-        if (ad == null || activity == null || activity.isFinishing || activity.isDestroyed) {
-            logD("Skipped '$triggerName': preloaded ad unavailable or activity invalid (preserving detailViewCount=$detailViewCount)")
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            logD("Proceeding immediately on '$triggerName': activity unavailable")
+            analytics.logInterstitialDecision(
+                trigger = triggerName,
+                shown = false,
+                blockedReason = "not_ready",
+                cooldownSec = 0L,
+            )
             preload(appContext)
-            onComplete()
+            onProceed()
             return false
         }
 
-        interstitialAd = null
-        interstitialLoadedAtMs = 0L
+        val ad: InterstitialAd? = synchronized(stateLock) {
+            val cached = interstitialAd
+            if (cached != null) {
+                interstitialAd = null
+                interstitialLoadedAtMs = 0L
+            }
+            cached
+        }
+
+        if (ad == null) {
+            logD("Proceeding immediately on '$triggerName': preloaded ad unavailable")
+            analytics.logInterstitialDecision(
+                trigger = triggerName,
+                shown = false,
+                blockedReason = "not_ready",
+                cooldownSec = 0L,
+            )
+            preload(appContext)
+            onProceed()
+            return false
+        }
+
+        // Atomically claim the showing lock to block any concurrent second tap
+        if (!isShowing.compareAndSet(false, true)) {
+            synchronized(stateLock) {
+                if (interstitialAd == null) {
+                    interstitialAd = ad
+                    interstitialLoadedAtMs = nowMs
+                }
+            }
+            logD("Ignored concurrent trigger '$triggerName': another interstitial claimed show lock")
+            analytics.logInterstitialDecision(
+                trigger = triggerName,
+                shown = false,
+                blockedReason = "already_showing",
+                cooldownSec = 0L,
+            )
+            return false
+        }
 
         val impressionRecorded = AtomicBoolean(false)
         val completionFired = AtomicBoolean(false)
+        val decisionLogged = AtomicBoolean(false)
         val completeOnce = {
             if (completionFired.compareAndSet(false, true)) {
-                onComplete()
+                onProceed()
+            }
+        }
+        val logDecisionOnce: (Boolean, String) -> Unit = { didShow, reason ->
+            if (decisionLogged.compareAndSet(false, true)) {
+                analytics.logInterstitialDecision(
+                    trigger = triggerName,
+                    shown = didShow,
+                    blockedReason = reason,
+                    cooldownSec = 0L,
+                )
             }
         }
 
-        ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+        val callback = object : FullScreenContentCallback() {
             override fun onAdShowedFullScreenContent() {
                 if (impressionRecorded.compareAndSet(false, true)) {
                     recordImpressionShown(nowElapsedMs = clockMillis(), nowEpochMs = wallClockMillis())
                 }
+                logDecisionOnce(true, "shown")
             }
 
             override fun onAdDismissedFullScreenContent() {
                 ad.fullScreenContentCallback = null
+                isShowing.set(false)
                 if (impressionRecorded.compareAndSet(false, true)) {
                     recordImpressionShown(nowElapsedMs = clockMillis(), nowEpochMs = wallClockMillis())
                 } else {
                     updateCooldownAnchors(nowElapsedMs = clockMillis(), nowEpochMs = wallClockMillis())
                 }
+                logDecisionOnce(true, "shown")
                 preload(appContext)
                 completeOnce()
             }
 
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
                 ad.fullScreenContentCallback = null
-                logW("Failed to show interstitial: ${adError.message}")
+                isShowing.set(false)
+                logW("Failed to show interstitial on '$triggerName': ${adError.message}")
+                logDecisionOnce(false, "not_ready")
                 preload(appContext)
                 completeOnce()
             }
         }
 
+        val shower = customAdShower
         val shown = runCatching {
-            ad.show(activity)
+            if (shower != null) {
+                shower(ad, activity, callback)
+            } else {
+                ad.fullScreenContentCallback = callback
+                ad.show(activity)
+            }
         }.onFailure { err ->
             ad.fullScreenContentCallback = null
-            logW("Unexpected error showing interstitial: ${err.message}")
+            isShowing.set(false)
+            logW("Unexpected error showing interstitial on '$triggerName': ${err.message}")
+            logDecisionOnce(false, "not_ready")
             preload(appContext)
             completeOnce()
         }.isSuccess
@@ -585,17 +932,24 @@ class InterstitialAdManager(
     }
 
     internal fun setLoadedTimestampForTest(loadedAtMs: Long) {
-        interstitialLoadedAtMs = loadedAtMs
+        synchronized(stateLock) {
+            interstitialLoadedAtMs = loadedAtMs
+        }
     }
 
     internal val loadedTimestampForTest: Long
         get() = interstitialLoadedAtMs
 
     internal fun setCachedAdForTest(ad: InterstitialAd?, loadedAtMs: Long = clockMillis()) {
-        interstitialAd = ad
-        interstitialLoadedAtMs = if (ad != null) loadedAtMs else 0L
+        synchronized(stateLock) {
+            interstitialAd = ad
+            interstitialLoadedAtMs = if (ad != null) loadedAtMs else 0L
+        }
     }
 
     internal val hasCachedAdForTest: Boolean
         get() = interstitialAd != null
+
+    internal val effectiveCooldownMillisForTest: Long
+        get() = effectiveCooldownMillis
 }

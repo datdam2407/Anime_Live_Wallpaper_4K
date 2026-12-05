@@ -2,9 +2,11 @@ package com.example.data.local
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -14,7 +16,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "kurowall_settings")
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "kurowall_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 data class UserSettings(
     val preferredResolution: ResolutionTier = ResolutionTier.ALL,
@@ -186,4 +191,3 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 }
-

@@ -133,10 +133,10 @@ object NetworkModule {
             .build()
     }
 
-    internal const val MAX_RETRY_AFTER_MS = 5_000L
+    internal const val MAX_RETRY_AFTER_MS = 1_500L
     private val RETRYABLE_HTTP_CODES = setOf(429, 502, 503, 504)
-    private val RETRY_BASE_DELAYS_MS = longArrayOf(300L, 800L)
-    private val RETRY_JITTER_BOUNDS_MS = longArrayOf(150L, 250L)
+    private val RETRY_BASE_DELAYS_MS = longArrayOf(300L)
+    private val RETRY_JITTER_BOUNDS_MS = longArrayOf(150L)
 
     internal fun parseRetryAfterDelayMs(
         headerValue: String?,
@@ -185,15 +185,15 @@ object NetworkModule {
                 response.close()
                 val parsedRetryAfter = parseRetryAfterDelayMs(retryAfterHeader, nowMs = clock())
                 retryDelayMs = parsedRetryAfter ?: (
-                    RETRY_BASE_DELAYS_MS[retryIdx] + jitterProvider(RETRY_JITTER_BOUNDS_MS[retryIdx])
-                    ).coerceIn(0L, MAX_RETRY_AFTER_MS)
+                        RETRY_BASE_DELAYS_MS[retryIdx] + jitterProvider(RETRY_JITTER_BOUNDS_MS[retryIdx])
+                        ).coerceIn(0L, MAX_RETRY_AFTER_MS)
             } catch (io: IOException) {
                 lastError = io
                 if (attempt >= maxAttempts) throw io
                 val retryIdx = (attempt - 1).coerceIn(0, RETRY_BASE_DELAYS_MS.lastIndex)
                 retryDelayMs = (
-                    RETRY_BASE_DELAYS_MS[retryIdx] + jitterProvider(RETRY_JITTER_BOUNDS_MS[retryIdx])
-                    ).coerceIn(0L, MAX_RETRY_AFTER_MS)
+                        RETRY_BASE_DELAYS_MS[retryIdx] + jitterProvider(RETRY_JITTER_BOUNDS_MS[retryIdx])
+                        ).coerceIn(0L, MAX_RETRY_AFTER_MS)
             }
             if (retryDelayMs != null && retryDelayMs > 0L) {
                 try {

@@ -31,7 +31,7 @@ object CacheExpiryPolicy {
 
         val normalizedQuery = query.trim()
         val isHomeTrending = normalizedQuery.isEmpty() ||
-            normalizedQuery.equals(WallpaperRepository.HOME_TRENDING_KEY, ignoreCase = true)
+                normalizedQuery.equals(WallpaperRepository.HOME_TRENDING_KEY, ignoreCase = true)
         val trendingTopic = if (isHomeTrending) null else AnimeCatalog.findTrendingTopic(normalizedQuery)
         val effectiveSorting = when {
             isHomeTrending && sort == SortOption.RELEVANCE -> SortOption.TOPLIST.wallhavenSorting
@@ -43,7 +43,7 @@ object CacheExpiryPolicy {
             SortOption.TOPLIST.wallhavenSorting,
             SortOption.VIEWS.wallhavenSorting,
             SortOption.FAVORITES.wallhavenSorting,
-            -> TOPLIST_FEED_TTL_MILLIS
+                -> TOPLIST_FEED_TTL_MILLIS
             else -> DEFAULT_FEED_TTL_MILLIS
         }
     }
