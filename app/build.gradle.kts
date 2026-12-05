@@ -2,6 +2,7 @@ import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesS
 import java.io.StringReader
 import java.util.Properties
 
+
 fun parsePropertiesText(content: String?): Map<String, String> {
   if (content.isNullOrBlank()) return emptyMap()
   val props = Properties()
@@ -11,18 +12,25 @@ fun parsePropertiesText(content: String?): Map<String, String> {
   }
 }
 
+
 val envFileProps: Map<String, String> = parsePropertiesText(
   providers.fileContents(rootProject.layout.projectDirectory.file(".env")).asText.orNull
 )
+val localProps: Map<String, String> = parsePropertiesText(
+  providers.fileContents(rootProject.layout.projectDirectory.file("local.properties")).asText.orNull
+)
+
 
 fun readEnvConfig(key: String): String? {
   return envFileProps[key]?.takeIf { it.isNotEmpty() }
+    ?: localProps[key]?.takeIf { it.isNotEmpty() }
     ?: providers.environmentVariable(key).orNull
       ?.trim()
       ?.removeSurrounding("\"")
       ?.removeSurrounding("'")
       ?.takeIf { it.isNotEmpty() }
 }
+
 
 val googleTestAdMobPublisherId = "3940256099942544"
 val testAdMobAppId = "ca-app-pub-$googleTestAdMobPublisherId~3347511713"
@@ -31,17 +39,21 @@ val testAdMobInterstitialId = "ca-app-pub-$googleTestAdMobPublisherId/1033173712
 val testAdMobNativeId = "ca-app-pub-$googleTestAdMobPublisherId/2247696110"
 val testAdMobRewardedId = "ca-app-pub-$googleTestAdMobPublisherId/5224354917"
 
+
 val useProductionAdMob =
   readEnvConfig("ADMOB_USE_PRODUCTION_IDS").equals("true", ignoreCase = true) ||
           readEnvConfig("ADMOB_USE_PROD").equals("true", ignoreCase = true)
+val allowTestIdsForClosedTest = readEnvConfig("ADMOB_ALLOW_TEST_IDS_FOR_CLOSED_TEST").equals("true", ignoreCase = true)
 val adMobTestDeviceIds = readEnvConfig("ADMOB_TEST_DEVICE_IDS").orEmpty()
 val umpDebugGeographyEea = readEnvConfig("UMP_DEBUG_GEOGRAPHY_EEA").equals("true", ignoreCase = true)
+
 
 val prodAdMobAppId = readEnvConfig("ADMOB_PROD_APP_ID").orEmpty()
 val prodAdMobBannerId = readEnvConfig("ADMOB_PROD_BANNER_AD_UNIT_ID").orEmpty()
 val prodAdMobInterstitialId = readEnvConfig("ADMOB_PROD_INTERSTITIAL_AD_UNIT_ID").orEmpty()
 val prodAdMobNativeId = readEnvConfig("ADMOB_PROD_NATIVE_AD_UNIT_ID").orEmpty()
 val prodAdMobRewardedId = readEnvConfig("ADMOB_PROD_REWARDED_AD_UNIT_ID").orEmpty()
+
 
 val prodAdMobIdsSnapshot: Map<String, String> = linkedMapOf(
   "ADMOB_PROD_APP_ID" to prodAdMobAppId,
@@ -51,18 +63,24 @@ val prodAdMobIdsSnapshot: Map<String, String> = linkedMapOf(
   "ADMOB_PROD_REWARDED_AD_UNIT_ID" to prodAdMobRewardedId,
 )
 
+
 tasks.matching { task ->
   task.name.contains("Release") &&
           !task.name.contains("UnitTest") &&
           !task.name.contains("Lint")
 }.configureEach {
   val prodEnabled = useProductionAdMob
+  val allowClosedTestIds = allowTestIdsForClosedTest
   val ids = prodAdMobIdsSnapshot
   val testPublisherPrefix = googleTestAdMobPublisherId
   val appIdPattern = "^ca-app-pub-\\d{16}~\\d{10}$"
   val unitIdPattern = "^ca-app-pub-\\d{16}/\\d{10}$"
   doFirst {
     if (!prodEnabled) {
+      if (allowClosedTestIds) {
+        logger.warn("WARNING: Building Release with Google AdMob TEST IDs (ADMOB_ALLOW_TEST_IDS_FOR_CLOSED_TEST=true). Do NOT promote this build to Production!")
+        return@doFirst
+      }
       throw GradleException(
         "Production AdMob must be enabled for release builds (set ADMOB_USE_PRODUCTION_IDS=true or ADMOB_USE_PROD=true)."
       )
@@ -93,11 +111,13 @@ tasks.matching { task ->
   }
 }
 
+
 val releaseAdMobAppId = if (useProductionAdMob) prodAdMobAppId else testAdMobAppId
 val releaseAdMobBannerId = if (useProductionAdMob) prodAdMobBannerId else testAdMobBannerId
 val releaseAdMobInterstitialId = if (useProductionAdMob) prodAdMobInterstitialId else testAdMobInterstitialId
 val releaseAdMobNativeId = if (useProductionAdMob) prodAdMobNativeId else testAdMobNativeId
 val releaseAdMobRewardedId = if (useProductionAdMob) prodAdMobRewardedId else testAdMobRewardedId
+
 
 plugins {
   alias(libs.plugins.android.application)
@@ -108,19 +128,23 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+
 android {
   namespace = "com.kuroanimelivewallpapers.app"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
+
 
   defaultConfig {
     applicationId = "com.kuroanimelivewallpapers.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 8
-    versionName = "2.1.4"
+    versionCode = 9
+    versionName = "2.2.0"
+
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
+
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
   // and updating Android apps in AI Studio.
@@ -139,6 +163,7 @@ android {
       keyPassword = "android"
     }
   }
+
 
   buildTypes {
     release {
@@ -166,7 +191,7 @@ android {
       buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", "\"$adMobTestDeviceIds\"")
       buildConfigField("boolean", "UMP_DEBUG_GEOGRAPHY_EEA", "$umpDebugGeographyEea")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      //signingConfig = signingConfigs.getByName("debugConfig")
+     // signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
   compileOptions {
@@ -195,15 +220,18 @@ android {
   }
 }
 
+
 ksp {
   arg("room.schemaLocation", "$projectDir/schemas")
 }
+
 
 composeCompiler {
   stabilityConfigurationFiles.add(
     layout.projectDirectory.file("compose_compiler_config.conf")
   )
 }
+
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.
@@ -214,7 +242,9 @@ secrets {
   ignoreList.add(".*")
 }
 
+
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
@@ -250,6 +280,7 @@ dependencies {
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:
   // implementation(libs.firebase.firestore)
+
 
   // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google
   // Sign-In via Credential Manager:

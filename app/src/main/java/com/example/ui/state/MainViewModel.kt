@@ -385,10 +385,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val (searchedRating, refreshedSuggestions) = if (wasSearchingRating) {
                     withContext(Dispatchers.Default) {
                         ratingWallpaperRepository.searchRatingWallpapers(snap.searchInput) to
-                                searchCoordinator.computeSearchSuggestions(
-                                    rawInput = snap.searchInput,
-                                    selectedTab = HomeTab.RATING,
-                                )
+                            searchCoordinator.computeSearchSuggestions(
+                                rawInput = snap.searchInput,
+                                selectedTab = HomeTab.RATING,
+                            )
                     }
                 } else {
                     null to null
@@ -416,10 +416,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val (searchedAi, refreshedSuggestions) = if (wasSearchingAi) {
                     withContext(Dispatchers.Default) {
                         aiWallpaperRepository.searchAiWallpapers(snap.searchInput) to
-                                searchCoordinator.computeSearchSuggestions(
-                                    rawInput = snap.searchInput,
-                                    selectedTab = HomeTab.AI_ART,
-                                )
+                            searchCoordinator.computeSearchSuggestions(
+                                rawInput = snap.searchInput,
+                                selectedTab = HomeTab.AI_ART,
+                            )
                     }
                 } else {
                     null to null
@@ -525,12 +525,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     val stillDefaultStaticHome = (state.selectedTab == HomeTab.DISCOVER ||
-                            (state.selectedTab == HomeTab.ARTWORKS && state.selectedPopularSeriesKey == null)) &&
-                            !state.isLiveTab &&
-                            !state.staticFilter.isChipFilterActive &&
-                            state.activeQuery == WallpaperRepository.HOME_TRENDING_KEY &&
-                            state.currentPage == 1 &&
-                            state.filter == activeFilter
+                        (state.selectedTab == HomeTab.ARTWORKS && state.selectedPopularSeriesKey == null)) &&
+                        !state.isLiveTab &&
+                        !state.staticFilter.isChipFilterActive &&
+                        state.activeQuery == WallpaperRepository.HOME_TRENDING_KEY &&
+                        state.currentPage == 1 &&
+                        state.filter == activeFilter
 
                     val baseUpdated = state.copy(
                         discoverItems = nextDiscover,
@@ -875,10 +875,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchCoordinator.cancelActiveSearchJobs()
         _rawState.update { state ->
             val isSwitchingBetweenCategories = state.liveFilter.selectedCategory != null &&
-                    !state.liveFilter.selectedCategory.equals(category.trim(), ignoreCase = true)
+                !state.liveFilter.selectedCategory.equals(category.trim(), ignoreCase = true)
             val activeTag = state.liveFilter.selectedTags.firstOrNull()
             val tagExistsInNewCategory = activeTag != null &&
-                    state.liveCatalogFacets.tagsFor(category).any { it.query.equals(activeTag, ignoreCase = true) }
+                state.liveCatalogFacets.tagsFor(category).any { it.query.equals(activeTag, ignoreCase = true) }
             val nextLiveFilter = state.liveFilter.toggleCategory(
                 category = category,
                 clearTagIfSwitchingCategory = isSwitchingBetweenCategories && !tagExistsInNewCategory,
@@ -1028,8 +1028,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchCoordinator.cancelActiveSearchJobs()
         val cleanedTopic = topic.trim().removePrefix("#").trim()
         val isResetExplicit = cleanedTopic.isEmpty() ||
-                cleanedTopic.equals("all", ignoreCase = true) ||
-                cleanedTopic.equals(WallpaperRepository.HOME_TRENDING_KEY, ignoreCase = true)
+            cleanedTopic.equals("all", ignoreCase = true) ||
+            cleanedTopic.equals(WallpaperRepository.HOME_TRENDING_KEY, ignoreCase = true)
 
         if (_rawState.value.isLiveTab) {
             if (isResetExplicit) {
@@ -1791,10 +1791,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val activeStaticFilter = if (!current.isLiveTab) current.staticFilter else null
         fun HomeUiState.matchesLoadTarget(): Boolean =
             selectedTab == activeTab &&
-                    activeQuery == expectedQuery &&
-                    isLiveTab == expectedIsLive &&
-                    filter == expectedFilter &&
-                    (if (expectedIsLive) liveFilter == activeLiveFilter else staticFilter == activeStaticFilter)
+                activeQuery == expectedQuery &&
+                isLiveTab == expectedIsLive &&
+                filter == expectedFilter &&
+                (if (expectedIsLive) liveFilter == activeLiveFilter else staticFilter == activeStaticFilter)
 
         loadMoreJob?.cancel()
         feedJob?.cancel()
@@ -2151,7 +2151,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     runCatching {
                         Log.e(
                             "LIVE_DEBUG",
-                            "loadFeed unexpected error (isLive=current.isLiveTab,query={current.activeQuery}): ${e.message}",
+                            "loadFeed unexpected error (isLive=${current.isLiveTab}, query=${current.activeQuery}): ${e.message}",
                             e,
                         )
                     }
@@ -2168,7 +2168,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching {
                     Log.d(
                         "LIVE_DEBUG",
-                        "Live tab loaded resolvedItems.sizeitems(filter={current.liveFilter.cacheKey()}, warning=${result.warningMessage})",
+                        "Live tab loaded ${resolvedItems.size} items (filter=${current.liveFilter.cacheKey()}, warning=${result.warningMessage})",
                     )
                 }
                 if (resolvedItems.isEmpty() &&
@@ -2250,7 +2250,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (!state.matchesLoadTarget()) return@update state
                     state.copy(
                         hiddenEmptyStaticCategories = state.hiddenEmptyStaticCategories +
-                                emptySelectedStaticCategory.lowercase(),
+                            emptySelectedStaticCategory.lowercase(),
                         staticFilter = StaticFilterState(),
                         activeQuery = WallpaperRepository.HOME_TRENDING_KEY,
                         isRefreshing = false,
@@ -2342,8 +2342,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val metrics = app.resources.displayMetrics
         val density = metrics.density.coerceAtLeast(1f)
         val isCompactThreeCol = snapshotState.selectedTab == HomeTab.DISCOVER ||
-                snapshotState.selectedTab == HomeTab.ARTWORKS ||
-                snapshotState.selectedTab == HomeTab.AI_ART
+            snapshotState.selectedTab == HomeTab.ARTWORKS ||
+            snapshotState.selectedTab == HomeTab.AI_ART
         val cardWidthPx = if (isCompactThreeCol) 360 else 540
         val cardHeightPx = if (isCompactThreeCol) 640 else 960
         val bannerWidthPx = (metrics.widthPixels - (56f * density).toInt()).coerceIn(720, 1280)
@@ -2457,10 +2457,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         _rawState.update { current ->
             val isDefaultDiscoverActive = current.selectedTab == HomeTab.DISCOVER &&
-                    !current.isLiveTab &&
-                    !current.staticFilter.isChipFilterActive &&
-                    current.activeQuery == WallpaperRepository.HOME_TRENDING_KEY &&
-                    current.currentPage == 1
+                !current.isLiveTab &&
+                !current.staticFilter.isChipFilterActive &&
+                current.activeQuery == WallpaperRepository.HOME_TRENDING_KEY &&
+                current.currentPage == 1
             val updatedDiscover = if (current.discoverItems.isEmpty() ||
                 (current.activeQuery == WallpaperRepository.HOME_TRENDING_KEY && !current.staticFilter.isChipFilterActive)
             ) {
@@ -2636,7 +2636,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val currentIds = favoriteIds.value
         val setId = "matching_${item.id}"
         val legacyPartIds = item.parts.indices
-            .map { idx -> "matching_item.idp{idx + 1}" }
+            .map { idx -> "matching_${item.id}_p${idx + 1}" }
             .filter { it in currentIds }
 
         if (setId in currentIds) {
@@ -2767,5 +2767,3 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 }
-
-

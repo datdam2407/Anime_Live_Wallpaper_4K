@@ -1,12 +1,15 @@
 package com.example.domain.model
 
+
 import androidx.compose.runtime.Immutable
+
 
 enum class FacetType {
     CATEGORY,
     SERIES,
     TAG,
 }
+
 
 @Immutable
 data class LiveTagChip(
@@ -19,6 +22,7 @@ data class LiveTagChip(
     /** Backward-compatible property for callers checking category vs tag chips. */
     val isCategory: Boolean
         get() = type == FacetType.CATEGORY
+
 
     /** Backward-compatible secondary constructor for callers passing `isCategory = true/false`. */
     constructor(
@@ -35,6 +39,7 @@ data class LiveTagChip(
         coverUrl = coverUrl,
     )
 }
+
 
 @Immutable
 data class LiveCatalogFacets(
@@ -58,6 +63,7 @@ data class LiveCatalogFacets(
         return if (totalWallpapers > 0) scoped else scoped.ifEmpty { tags.filter { it.count > 0 } }
     }
 
+
     /** Returns overlap-deduplicated display tags with count > 0 strictly within [selectedCategory]. */
     fun displayTagsFor(selectedCategory: String?): List<LiveTagChip> {
         val key = selectedCategory?.trim()?.lowercase().orEmpty()
@@ -77,12 +83,14 @@ data class LiveCatalogFacets(
     }
 }
 
+
 enum class SearchSuggestionType {
     CATEGORY,
     SERIES,
     TAG,
     TITLE,
 }
+
 
 @Immutable
 data class LiveSearchSuggestion(
@@ -91,6 +99,7 @@ data class LiveSearchSuggestion(
     val type: SearchSuggestionType,
     val count: Int = 0,
 )
+
 
 @Immutable
 data class LiveFilterState(
@@ -107,9 +116,11 @@ data class LiveFilterState(
                 selectedSeries == null &&
                 selectedTags.isEmpty()
 
+
     /** True whenever the user is filtering by Category and/or Tag chips (used to hide paginated match counts). */
     val isChipFilterActive: Boolean
         get() = selectedCategory != null || selectedTags.isNotEmpty()
+
 
     /**
      * Allows combining at most 1 Category + 1 Tag.
@@ -138,6 +149,7 @@ data class LiveFilterState(
         }
     }
 
+
     fun toggleSeries(series: String): LiveFilterState {
         val cleaned = series.trim()
         if (cleaned.isEmpty()) return LiveFilterState()
@@ -151,6 +163,7 @@ data class LiveFilterState(
             LiveFilterState(selectedSeries = cleaned)
         }
     }
+
 
     /**
      * Allows combining at most 1 Category + 1 Tag.
@@ -170,6 +183,7 @@ data class LiveFilterState(
         )
     }
 
+
     /** Text kept visible in the top search bar matching the active chip or query. */
     fun displayInputText(): String = when {
         !selectedCategory.isNullOrBlank() && selectedTags.isNotEmpty() ->
@@ -181,6 +195,7 @@ data class LiveFilterState(
         else -> ""
     }
 
+
     /** Human-readable summary for ActiveFilterStatusBar, e.g. "Games · #dark", "Zenless Zone Zero". */
     fun summaryLabel(): String = buildList {
         selectedCategory?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -188,6 +203,7 @@ data class LiveFilterState(
         selectedTags.forEach { add("#$it") }
         query.trim().takeIf { it.isNotEmpty() }?.let { add("\"$it\"") }
     }.joinToString(" · ")
+
 
     /** Deterministic key for Room caching and pagination identity. */
     fun cacheKey(): String {
@@ -199,6 +215,7 @@ data class LiveFilterState(
         return "cat=catPart|ser=seriesPart|tags=tagsPart|q=qPart|color=$isColorSearch"
     }
 }
+
 
 /**
  * Faceted filter state for Static 4K Artworks supporting:
@@ -215,12 +232,15 @@ data class StaticFilterState(
     val isHome: Boolean
         get() = selectedCategory == null && selectedTag == null && searchQuery.isBlank()
 
+
     /** True whenever filtering via Category and/or Tag chips (hides "X matches" bar). */
     val isChipFilterActive: Boolean
         get() = selectedCategory != null || selectedTag != null
 
+
     val isSearchQueryOnly: Boolean
         get() = searchQuery.isNotBlank() && selectedCategory == null && selectedTag == null
+
 
     /**
      * Toggles a Category chip:
@@ -252,6 +272,7 @@ data class StaticFilterState(
         }
     }
 
+
     /**
      * Toggles a single Tag chip while keeping [selectedCategory] intact:
      * - Re-tapping the active Tag clears ONLY the Tag.
@@ -267,12 +288,14 @@ data class StaticFilterState(
         )
     }
 
+
     /** Human-readable display label (e.g., "Anime · #Kawaii", "Anime", "#Cyberpunk"). */
     fun summaryLabel(): String = buildList {
         selectedCategory?.takeIf { it.isNotBlank() }?.let { add(it) }
         selectedTag?.takeIf { it.isNotBlank() }?.let { add("#$it") }
         searchQuery.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
     }.joinToString(" · ")
+
 
     /** Combined query identifier passed into WallpaperRepository / cache keys. */
     fun toQueryKey(homeTrendingKey: String = "Home_Trending"): String = when {
@@ -283,6 +306,7 @@ data class StaticFilterState(
         else -> homeTrendingKey
     }
 
+
     /** Deterministic cache key discriminator so Category+Tag never collides with plain text searches. */
     fun cacheKeyPart(): String? {
         if (selectedCategory == null && selectedTag == null) return null
@@ -292,12 +316,14 @@ data class StaticFilterState(
     }
 }
 
+
 @Immutable
 data class CategoryCoverCandidate(
     val imageUrl: String,
     val isLive: Boolean,
     val liveKeyword: String? = null,
 )
+
 
 @Immutable
 data class SyncedTabFilters(
@@ -308,6 +334,7 @@ data class SyncedTabFilters(
     val activeQueryForStatic: String,
 )
 
+
 /**
  * Single Source of Truth helper that synchronizes search state across both Live Wallpapers
  * and 4K Artworks tabs whenever the user triggers a search from SearchScreen, HomeScreen search bar,
@@ -315,6 +342,7 @@ data class SyncedTabFilters(
  */
 object CrossTabSearchSync {
     const val DEFAULT_HOME_KEY = "Home_Trending"
+
 
     fun syncFromSearch(
         rawQuery: String,
@@ -338,12 +366,14 @@ object CrossTabSearchSync {
             )
         }
 
+
         val liveFilter = when {
             facetType == FacetType.CATEGORY -> LiveFilterState(selectedCategory = cleaned)
             facetType == FacetType.SERIES -> LiveFilterState(selectedSeries = cleaned)
             facetType == FacetType.TAG -> LiveFilterState(selectedTags = setOf(cleaned.lowercase()))
             else -> LiveFilterState(query = cleaned, isColorSearch = isColorSearch)
         }
+
 
         val staticFilter = when {
             matchedExploreCategoryTitle != null && facetType == FacetType.CATEGORY ->
@@ -354,11 +384,13 @@ object CrossTabSearchSync {
             else -> StaticFilterState(searchQuery = cleaned)
         }
 
+
         val displaySearchInput = when {
             facetType == FacetType.CATEGORY -> ""
             facetType == FacetType.TAG -> "#$cleaned"
             else -> cleaned
         }
+
 
         return SyncedTabFilters(
             liveFilter = liveFilter,
@@ -368,6 +400,7 @@ object CrossTabSearchSync {
             activeQueryForStatic = staticFilter.toQueryKey(homeTrendingKey),
         )
     }
+
 
     fun syncOnTabSwitch(
         targetIsLive: Boolean,
@@ -380,6 +413,7 @@ object CrossTabSearchSync {
     ): SyncedTabFilters {
         val cleanedInput = searchInput.trim().removePrefix("#").trim()
         val isTagInput = searchInput.trim().startsWith("#")
+
 
         val resolvedLive = if (targetIsLive) {
             when {
@@ -417,6 +451,7 @@ object CrossTabSearchSync {
         } else {
             currentLiveFilter
         }
+
 
         val resolvedStatic = if (!targetIsLive) {
             when {
@@ -458,6 +493,7 @@ object CrossTabSearchSync {
         } else {
             currentStaticFilter
         }
+
 
         return SyncedTabFilters(
             liveFilter = resolvedLive,

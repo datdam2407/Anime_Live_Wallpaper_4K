@@ -296,7 +296,7 @@ fun SpatialDetailScreen(
                 val nextX = smoothedX + (targetX - smoothedX) * alpha
                 val nextY = smoothedY + (targetY - smoothedY) * alpha
                 val moved = kotlin.math.abs(nextX - smoothedX) > 0.001f ||
-                        kotlin.math.abs(nextY - smoothedY) > 0.001f
+                    kotlin.math.abs(nextY - smoothedY) > 0.001f
                 smoothedX = nextX
                 smoothedY = nextY
                 if (moved) {

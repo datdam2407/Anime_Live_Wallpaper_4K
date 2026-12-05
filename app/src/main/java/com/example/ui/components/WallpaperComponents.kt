@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+
 import android.util.Log
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -101,13 +102,16 @@ import com.example.ui.theme.SilverDeep
 import com.example.ui.theme.SilverLight
 import com.example.ui.theme.SilverMetallic
 
+
 val PremiumGoldBorderBrush: Brush = Brush.linearGradient(
     colors = listOf(PremiumGoldLight, PremiumGold, PremiumGoldDeep, PremiumGold),
 )
 
+
 val SilverBorderBrush: Brush = Brush.linearGradient(
     colors = listOf(SilverLight, SilverMetallic, SilverDeep, SilverMetallic),
 )
+
 
 private val CardRoundedShape = RoundedCornerShape(14.dp)
 private val BadgePillShape = RoundedCornerShape(50)
@@ -117,6 +121,7 @@ private val ShimmerGradientColors = listOf(
     ObsidianSurfaceHighest,
     ObsidianSurfaceElevated,
 )
+
 
 @Composable
 fun PremiumGoldBadge(
@@ -163,6 +168,7 @@ fun PremiumGoldBadge(
     }
 }
 
+
 /**
  * Builds the ordered image load candidate list (`url to bypassDiskCache`) for a Home grid card:
  * - Static 4K Artworks (`!isLive`): prioritizes lightweight [AppWallpaper.thumbnailUrl] first for
@@ -179,6 +185,7 @@ internal fun resolveCardImageCandidates(
     val isFullStaticImage = fullUrl.isNotBlank() &&
             !fullUrl.substringBefore('?').lowercase().endsWith(".mp4")
     val allowFullFallback = !compactMode || thumbUrl.isBlank()
+
 
     if (!wallpaper.isLive) {
         if (thumbUrl.isNotBlank()) {
@@ -205,6 +212,7 @@ internal fun resolveCardImageCandidates(
     }
 }
 
+
 /**
  * Uniform 9:16 portrait grid card used across Discover, Artworks, Live, AI Art, Rating,
  * Collection, and Favorites. Avoids SubcomposeLayout (`BoxWithConstraints`) and uses fixed
@@ -223,9 +231,11 @@ fun WallpaperStaggeredCard(
 ) {
     val context = LocalContext.current
 
+
     var isLoading by remember(wallpaper.id, wallpaper.imageUrl, wallpaper.thumbnailUrl) { mutableStateOf(true) }
     var fallbackStage by remember(wallpaper.id, wallpaper.imageUrl, wallpaper.thumbnailUrl) { mutableIntStateOf(0) }
     var fallbackFailed by remember(wallpaper.id, wallpaper.imageUrl, wallpaper.thumbnailUrl) { mutableStateOf(false) }
+
 
     val loadCandidates = remember(
         wallpaper.id,
@@ -240,8 +250,10 @@ fun WallpaperStaggeredCard(
     val activeUrl = currentCandidate?.first.orEmpty()
     val bypassDiskCache = currentCandidate?.second == true
 
+
     val targetWidthPx = if (compactMode) 360 else 540
     val targetHeightPx = if (compactMode) 640 else 960
+
 
     Box(
         modifier = modifier
@@ -276,12 +288,14 @@ fun WallpaperStaggeredCard(
                 .build()
         }
 
+
         if (isLoading && !fallbackFailed && activeUrl.isNotBlank()) {
             ShimmerBox(
                 sharedOffsetState = sharedShimmerOffset,
                 modifier = Modifier.fillMaxSize(),
             )
         }
+
 
         if (fallbackFailed || activeUrl.isBlank()) {
             Box(
@@ -339,6 +353,7 @@ fun WallpaperStaggeredCard(
             )
         }
 
+
         // Compact red-dot "Live" pill badge at top-left for Live wallpapers
         if (wallpaper.isLive) {
             Surface(
@@ -377,6 +392,7 @@ fun WallpaperStaggeredCard(
                 }
             }
         }
+
 
         // Compact "3D", "Double", or "Matching" pill badge at top-right when applicable
         val badgeType = remember(wallpaper.id, wallpaper.isLive, wallpaper.category, wallpaper.tags) {
@@ -458,6 +474,7 @@ fun WallpaperStaggeredCard(
             }
         }
 
+
         if (compactMode) {
             Box(
                 contentAlignment = Alignment.BottomEnd,
@@ -521,6 +538,7 @@ fun WallpaperStaggeredCard(
     }
 }
 
+
 @Composable
 fun rememberSharedShimmerOffset(): State<Float> {
     val transition = rememberInfiniteTransition(label = "shared_shimmer")
@@ -534,6 +552,7 @@ fun rememberSharedShimmerOffset(): State<Float> {
         label = "shared_shimmer_offset",
     )
 }
+
 
 @Composable
 fun ShimmerBox(
@@ -566,6 +585,7 @@ fun ShimmerBox(
     )
 }
 
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun FilterBottomSheet(
@@ -577,6 +597,7 @@ fun FilterBottomSheet(
     var selectedResolution by remember(currentFilter) { mutableStateOf(currentFilter.resolution) }
     var selectedSort by remember(currentFilter) { mutableStateOf(currentFilter.sort) }
     var selectedRatio by remember(currentFilter) { mutableStateOf(currentFilter.ratio) }
+
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -620,7 +641,9 @@ fun FilterBottomSheet(
                 }
             }
 
+
             Spacer(modifier = Modifier.height(18.dp))
+
 
             Text(
                 text = "MINIMUM RESOLUTION",
@@ -647,7 +670,9 @@ fun FilterBottomSheet(
                 }
             }
 
+
             Spacer(modifier = Modifier.height(18.dp))
+
 
             Text(
                 text = "SORTING",
@@ -674,7 +699,9 @@ fun FilterBottomSheet(
                 }
             }
 
+
             Spacer(modifier = Modifier.height(18.dp))
+
 
             Text(
                 text = "PORTRAIT ASPECT RATIO",
@@ -701,7 +728,9 @@ fun FilterBottomSheet(
                 }
             }
 
+
             Spacer(modifier = Modifier.height(24.dp))
+
 
             Button(
                 onClick = {

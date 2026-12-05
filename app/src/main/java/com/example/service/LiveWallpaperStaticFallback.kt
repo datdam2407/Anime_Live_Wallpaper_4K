@@ -1,5 +1,6 @@
 package com.example.service
 
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -30,6 +31,7 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.max
 
+
 /**
  * Guarantees users NEVER see a blank black screen on low-RAM (<= 2GB), slow-buffering, or
  * codec-incompatible devices:
@@ -43,8 +45,10 @@ import kotlin.math.max
  */
 object LiveWallpaperStaticFallback {
 
+
     const val ACTIVE_POSTER_FILENAME = "active_live_poster.jpg"
     private const val POSTER_SUFFIX = "_poster.jpg"
+
 
     fun getActivePosterFile(context: Context): File {
         val dir = File(context.applicationContext.filesDir, LiveWallpaperDownloader.LIVE_WALLPAPERS_DIR)
@@ -52,12 +56,14 @@ object LiveWallpaperStaticFallback {
         return File(dir, ACTIVE_POSTER_FILENAME)
     }
 
+
     fun getPosterFileForVideo(videoFile: File): File {
         val parent = videoFile.parentFile ?: File(".")
         if (!parent.exists()) parent.mkdirs()
         val base = videoFile.nameWithoutExtension.removeSuffix("_compat")
         return File(parent, "basePOSTER_SUFFIX")
     }
+
 
     /**
      * Extracts and saves a static preview frame to `context.filesDir/live_wallpapers/` (with
@@ -73,8 +79,10 @@ object LiveWallpaperStaticFallback {
         val perVideoPoster = getPosterFileForVideo(videoFile)
         val activePoster = getActivePosterFile(context)
 
+
         val maxWidth = if (isLowRam) 540 else 1080
         val maxHeight = if (isLowRam) 960 else 1920
+
 
         var savedPoster: File? = null
         if (perVideoPoster.exists() && perVideoPoster.length() > 256L) {
@@ -89,11 +97,13 @@ object LiveWallpaperStaticFallback {
             }
         }
 
+
         if (savedPoster == null && !thumbnailUrl.isNullOrBlank() && okHttpClient != null) {
             if (downloadThumbnailToPoster(thumbnailUrl, perVideoPoster, okHttpClient)) {
                 savedPoster = perVideoPoster
             }
         }
+
 
         if (savedPoster != null && savedPoster.exists() && savedPoster.length() > 0L) {
             runCatching {
@@ -111,6 +121,7 @@ object LiveWallpaperStaticFallback {
         return null
     }
 
+
     /**
      * Loads a downsampled static preview [Bitmap] strictly within safe heap limits
      * (`RGB_565` ~1 MB on <= 2GB RAM devices). Never performs network I/O.
@@ -126,15 +137,18 @@ object LiveWallpaperStaticFallback {
         val capH = if (isLowRam) targetHeight.coerceIn(480, 960) else targetHeight.coerceIn(800, 1920)
         val preferredConfig = if (isLowRam) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
 
+
         // 1. Per-wallpaper poster in filesDir
         if (videoFile != null) {
             val videoPoster = getPosterFileForVideo(videoFile)
             decodeSampledFile(videoPoster, capW, capH, preferredConfig)?.let { return it }
         }
 
+
         // 2. Active poster in filesDir
         val activePoster = getActivePosterFile(context)
         decodeSampledFile(activePoster, capW, capH, preferredConfig)?.let { return it }
+
 
         // 3. Extract directly from local MP4 if available, and persist for future boots
         if (videoFile != null && videoFile.exists() && videoFile.length() > 0L) {
@@ -147,10 +161,12 @@ object LiveWallpaperStaticFallback {
             }
         }
 
+
         // 4. Bundled offline anime splash artwork fallback
         return decodeSampledResource(context, R.drawable.img_splash_bg, capW, capH, preferredConfig)
             ?: decodeSampledResource(context, R.drawable.img_launcher_emblem, capW, capH, preferredConfig)
     }
+
 
     /**
      * Loads a downsampled static preview [Bitmap] strictly from disk-cached JPEG posters or bundled
@@ -168,17 +184,21 @@ object LiveWallpaperStaticFallback {
         val capH = if (isLowRam) targetHeight.coerceIn(480, 960) else targetHeight.coerceIn(800, 1920)
         val preferredConfig = if (isLowRam) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
 
+
         if (videoFile != null) {
             val videoPoster = getPosterFileForVideo(videoFile)
             decodeSampledFile(videoPoster, capW, capH, preferredConfig)?.let { return it }
         }
 
+
         val activePoster = getActivePosterFile(context)
         decodeSampledFile(activePoster, capW, capH, preferredConfig)?.let { return it }
+
 
         return decodeSampledResource(context, R.drawable.img_splash_bg, capW, capH, preferredConfig)
             ?: decodeSampledResource(context, R.drawable.img_launcher_emblem, capW, capH, preferredConfig)
     }
+
 
     /**
      * Draws a static preview frame directly onto [holder]'s [Canvas].
@@ -206,9 +226,11 @@ object LiveWallpaperStaticFallback {
         }
     }
 
+
     internal fun drawBitmapOrGradientOnCanvas(canvas: Canvas, bitmap: Bitmap?) {
         val dstW = canvas.width.toFloat().coerceAtLeast(1f)
         val dstH = canvas.height.toFloat().coerceAtLeast(1f)
+
 
         if (bitmap != null && !bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
             val srcW = bitmap.width.toFloat()
@@ -243,6 +265,7 @@ object LiveWallpaperStaticFallback {
         }
     }
 
+
     /**
      * Pushes a single center-cropped static preview frame onto [surface] using pure OpenGL ES 2.0
      * (compatible with all 969 OpenGL ES 2.0-only devices and all 5,184 PowerVR GPUs using NPOT
@@ -267,22 +290,27 @@ object LiveWallpaperStaticFallback {
         var program = 0
         val texIds = IntArray(1)
 
+
         return try {
             display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
             if (display == EGL14.EGL_NO_DISPLAY) return false
             val version = IntArray(2)
             if (!EGL14.eglInitialize(display, version, 0, version, 1)) return false
 
+
             val config = chooseGles20Config(display) ?: return false
             val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
             context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
             if (context == EGL14.EGL_NO_CONTEXT) return false
 
+
             val surfAttribs = intArrayOf(EGL14.EGL_NONE)
             eglSurface = EGL14.eglCreateWindowSurface(display, config, surface, surfAttribs, 0)
             if (eglSurface == EGL14.EGL_NO_SURFACE) return false
 
+
             if (!EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) return false
+
 
             val vpW = surfaceWidth.coerceAtLeast(1)
             val vpH = surfaceHeight.coerceAtLeast(1)
@@ -290,30 +318,32 @@ object LiveWallpaperStaticFallback {
             GLES20.glClearColor(0.05f, 0.04f, 0.08f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
+
             val vertexShader = compileShader(
                 GLES20.GL_VERTEX_SHADER,
                 """
-                attribute vec2 aPos;
-                attribute vec2 aUv;
-                varying vec2 vUv;
-                void main() {
-                    gl_Position = vec4(aPos, 0.0, 1.0);
-                    vUv = aUv;
-                }
-                """.trimIndent(),
+               attribute vec2 aPos;
+               attribute vec2 aUv;
+               varying vec2 vUv;
+               void main() {
+                   gl_Position = vec4(aPos, 0.0, 1.0);
+                   vUv = aUv;
+               }
+               """.trimIndent(),
             )
             val fragmentShader = compileShader(
                 GLES20.GL_FRAGMENT_SHADER,
                 """
-                precision mediump float;
-                uniform sampler2D uTex;
-                varying vec2 vUv;
-                void main() {
-                    gl_FragColor = texture2D(uTex, vUv);
-                }
-                """.trimIndent(),
+               precision mediump float;
+               uniform sampler2D uTex;
+               varying vec2 vUv;
+               void main() {
+                   gl_FragColor = texture2D(uTex, vUv);
+               }
+               """.trimIndent(),
             )
             if (vertexShader == 0 || fragmentShader == 0) return false
+
 
             program = GLES20.glCreateProgram()
             GLES20.glAttachShader(program, vertexShader)
@@ -322,11 +352,14 @@ object LiveWallpaperStaticFallback {
             GLES20.glDeleteShader(vertexShader)
             GLES20.glDeleteShader(fragmentShader)
 
+
             val linkStatus = IntArray(1)
             GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linkStatus, 0)
             if (linkStatus[0] == 0) return false
 
+
             GLES20.glUseProgram(program)
+
 
             // Center-crop UV calculation
             val viewAspect = vpW.toFloat() / vpH.toFloat()
@@ -340,6 +373,7 @@ object LiveWallpaperStaticFallback {
                 val padV = (1f - visibleV) * 0.5f
                 floatArrayOf(0f, 1f, padV, 1f - padV)
             }
+
 
             val posData = floatArrayOf(
                 -1f, -1f,
@@ -355,8 +389,10 @@ object LiveWallpaperStaticFallback {
                 uMax, vMin,
             )
 
+
             val posBuf = toFloatBuffer(posData)
             val uvBuf = toFloatBuffer(uvData)
+
 
             GLES20.glGenTextures(1, texIds, 0)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -368,15 +404,18 @@ object LiveWallpaperStaticFallback {
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
 
+
             val aPos = GLES20.glGetAttribLocation(program, "aPos")
             val aUv = GLES20.glGetAttribLocation(program, "aUv")
             val uTex = GLES20.glGetUniformLocation(program, "uTex")
+
 
             GLES20.glEnableVertexAttribArray(aPos)
             GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, posBuf)
             GLES20.glEnableVertexAttribArray(aUv)
             GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 0, uvBuf)
             GLES20.glUniform1i(uTex, 0)
+
 
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             EGL14.eglSwapBuffers(display, eglSurface)
@@ -408,6 +447,7 @@ object LiveWallpaperStaticFallback {
         }
     }
 
+
     private fun chooseGles20Config(display: EGLDisplay): EGLConfig? {
         val configs = arrayOfNulls<EGLConfig>(1)
         val numConfigs = IntArray(1)
@@ -436,6 +476,7 @@ object LiveWallpaperStaticFallback {
         return null
     }
 
+
     private fun compileShader(type: Int, source: String): Int {
         val shader = GLES20.glCreateShader(type)
         if (shader == 0) return 0
@@ -450,6 +491,7 @@ object LiveWallpaperStaticFallback {
         return shader
     }
 
+
     private fun toFloatBuffer(values: FloatArray): FloatBuffer {
         return ByteBuffer.allocateDirect(values.size * 4)
             .order(ByteOrder.nativeOrder())
@@ -459,6 +501,7 @@ object LiveWallpaperStaticFallback {
                 position(0)
             }
     }
+
 
     private fun extractVideoFirstFrame(
         videoFile: File,
@@ -481,6 +524,7 @@ object LiveWallpaperStaticFallback {
                 retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             } ?: return null
 
+
             val raw = if (unscaledOrScaled.width > maxW || unscaledOrScaled.height > maxH) {
                 val scale = minOf(
                     maxW.toFloat() / unscaledOrScaled.width.coerceAtLeast(1).toFloat(),
@@ -501,6 +545,7 @@ object LiveWallpaperStaticFallback {
                 unscaledOrScaled
             }
 
+
             if (isLowRam && raw.config != Bitmap.Config.RGB_565) {
                 val compact = raw.copy(Bitmap.Config.RGB_565, false)
                 if (compact != null) {
@@ -518,6 +563,7 @@ object LiveWallpaperStaticFallback {
             runCatching { retriever.release() }
         }
     }
+
 
     private fun writeBitmapAtomically(bitmap: Bitmap, targetFile: File): Boolean {
         val tempFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
@@ -544,6 +590,7 @@ object LiveWallpaperStaticFallback {
             false
         }
     }
+
 
     private fun downloadThumbnailToPoster(
         thumbnailUrl: String,
@@ -581,6 +628,7 @@ object LiveWallpaperStaticFallback {
         }
     }
 
+
     private fun decodeSampledFile(
         file: File,
         reqW: Int,
@@ -604,6 +652,7 @@ object LiveWallpaperStaticFallback {
         }
     }
 
+
     private fun decodeSampledResource(
         context: Context,
         resId: Int,
@@ -626,6 +675,7 @@ object LiveWallpaperStaticFallback {
             null
         }
     }
+
 
     internal fun computeInSampleSize(srcW: Int, srcH: Int, reqW: Int, reqH: Int): Int {
         var sample = 1

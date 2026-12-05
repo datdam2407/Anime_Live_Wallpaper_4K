@@ -1,5 +1,6 @@
 package com.example.data.local
 
+
 import android.content.Context
 import android.util.Log
 import com.example.service.DeviceHardwareProfile
@@ -20,6 +21,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+
 
 /**
  * Zero-Egress Offline Video Downloader for Cloudflare R2 Live Wallpaper MP4 files.
@@ -44,6 +46,7 @@ class LiveWallpaperDownloader(
         downloadClient = downloadClient,
     )
 
+
     companion object {
         private const val TAG = "LiveWallpaperDownloader"
         const val LIVE_WALLPAPERS_DIR = "live_wallpapers"
@@ -52,6 +55,7 @@ class LiveWallpaperDownloader(
         private val SAFE_ID_REGEX = Regex("[^A-Za-z0-9_-]")
         private val APP_USER_AGENT =
             "android:com.kuroanimelivewallpapers.app:v${BuildConfig.VERSION_NAME} (by /u/kurowall_engine)"
+
 
         fun defaultDownloadClient(): OkHttpClient = OkHttpClient.Builder()
             .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
@@ -67,12 +71,15 @@ class LiveWallpaperDownloader(
             .build()
     }
 
+
     private val downloadMutex = Mutex()
+
 
     private val storageDir: File
         get() = storageRootDir.apply {
             if (!exists()) mkdirs()
         }
+
 
     fun sanitizeId(wallpaperId: String): String {
         return wallpaperId.trim()
@@ -82,10 +89,13 @@ class LiveWallpaperDownloader(
             .ifEmpty { "live_wallpaper" }
     }
 
+
     fun getLocalFile(wallpaperId: String): File = File(storageDir, "${sanitizeId(wallpaperId)}.mp4")
+
 
     fun getCompatLocalFile(wallpaperId: String): File =
         File(storageDir, "sanitizeId(wallpaperId)COMPAT_SUFFIX.mp4")
+
 
     fun isDownloaded(wallpaperId: String): Boolean {
         val compat = getCompatLocalFile(wallpaperId)
@@ -95,6 +105,7 @@ class LiveWallpaperDownloader(
         val primary = getLocalFile(wallpaperId)
         return VideoCompatibilityInspector.isReliableLocalVideoFile(primary)
     }
+
 
     suspend fun downloadIfNeeded(
         wallpaperId: String,
@@ -112,6 +123,7 @@ class LiveWallpaperDownloader(
             return@withContext Result.success(existing)
         }
 
+
         downloadMutex.withLock {
             val targetFile = File(storageDir, "$safeId.mp4")
             if (VideoCompatibilityInspector.isReliableLocalVideoFile(targetFile)) {
@@ -128,6 +140,7 @@ class LiveWallpaperDownloader(
             )
         }
     }
+
 
     /**
      * Downloads and validates a device-compatible local MP4 inside `context.filesDir/live_wallpapers/`,
@@ -148,6 +161,7 @@ class LiveWallpaperDownloader(
         val safeId = sanitizeId(wallpaperId)
         val compatTarget = File(storageDir, "safeIdCOMPAT_SUFFIX.mp4")
 
+
         // Fast path: previously verified compatibility stream already cached on disk
         if (VideoCompatibilityInspector.isReliableLocalVideoFile(compatTarget, appContext.cacheDir, appContext.externalCacheDir)) {
             runCatching { compatTarget.setLastModified(System.currentTimeMillis()) }
@@ -161,6 +175,7 @@ class LiveWallpaperDownloader(
             onProgress(100)
             return@withContext Result.success(compatTarget)
         }
+
 
         val primaryResult = downloadIfNeeded(
             wallpaperId = wallpaperId,
@@ -192,6 +207,7 @@ class LiveWallpaperDownloader(
             return@withContext Result.failure(primaryErr)
         }
 
+
         val chosenFile = maybeSelectCompatStream(
             deviceProfile = deviceProfile,
             primaryFile = primaryFile,
@@ -199,6 +215,7 @@ class LiveWallpaperDownloader(
             fullUrl = fullUrl,
             previewUrl = previewUrl,
         )
+
 
         LiveWallpaperStaticFallback.persistPosterForVideo(
             context = appContext,
@@ -216,6 +233,7 @@ class LiveWallpaperDownloader(
         Result.success(chosenFile)
     }
 
+
     private suspend fun maybeSelectCompatStream(
         deviceProfile: DeviceHardwareProfile,
         primaryFile: File,
@@ -232,6 +250,7 @@ class LiveWallpaperDownloader(
             return primaryFile
         }
 
+
         if (BuildConfig.DEBUG) {
             runCatching {
                 Log.w(
@@ -242,6 +261,7 @@ class LiveWallpaperDownloader(
                 )
             }
         }
+
 
         val compatResult = downloadMutex.withLock {
             if (VideoCompatibilityInspector.isReliableLocalVideoFile(compatTarget)) {
@@ -262,6 +282,7 @@ class LiveWallpaperDownloader(
         }
         return primaryFile
     }
+
 
     private fun downloadUrlToFileLocked(
         rawUrl: String,
@@ -290,6 +311,7 @@ class LiveWallpaperDownloader(
                 val totalBytes = body.contentLength()
                 var copied = 0L
 
+
                 body.byteStream().use { input ->
                     FileOutputStream(tempFile).use { output ->
                         val buffer = ByteArray(16 * 1024)
@@ -313,6 +335,7 @@ class LiveWallpaperDownloader(
                     }
                 }
 
+
                 if (totalBytes > 0L && copied != totalBytes) {
                     tempFile.delete()
                     return Result.failure(
@@ -321,12 +344,14 @@ class LiveWallpaperDownloader(
                 }
             }
 
+
             if (!tempFile.exists() || tempFile.length() <= 0L ||
                 VideoCompatibilityInspector.looksLikeTextErrorPayload(tempFile)
             ) {
                 tempFile.delete()
                 return Result.failure(IOException("Downloaded video file is invalid or empty"))
             }
+
 
             if (targetFile.exists()) targetFile.delete()
             if (!tempFile.renameTo(targetFile)) {
@@ -346,6 +371,7 @@ class LiveWallpaperDownloader(
             Result.failure(e)
         }
     }
+
 
     /**
      * Frees downloaded MP4 files in [storageDir], preserving all currently active wallpapers
@@ -385,6 +411,7 @@ class LiveWallpaperDownloader(
             }
         }
 
+
         var deletedMp4Count = 0
         synchronized(this) {
             storageDir.listFiles()?.forEach { file ->
@@ -399,6 +426,7 @@ class LiveWallpaperDownloader(
         }
         return deletedMp4Count
     }
+
 
     /**
      * Enforces an automatic LRU size cap ([maxBytes], default 150 MB) on `filesDir/live_wallpapers/`,
@@ -435,9 +463,11 @@ class LiveWallpaperDownloader(
             var totalBytes = mp4Files.sumOf { it.length() }
             if (totalBytes <= maxBytes) return 0
 
+
             val candidates = mp4Files
                 .filter { it.name !in keepNames }
                 .sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name })
+
 
             for (file in candidates) {
                 if (totalBytes <= maxBytes) break
@@ -458,12 +488,14 @@ class LiveWallpaperDownloader(
         return evictedCount
     }
 
+
     fun getDownloadedStorageBytes(): Long {
         return storageDir.listFiles()
             ?.filter { it.isFile && it.name.endsWith(".mp4") }
             ?.sumOf { it.length() }
             ?: 0L
     }
+
 
     private fun validateHttpsUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()

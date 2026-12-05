@@ -1,5 +1,6 @@
 package com.example.service
 
+
 import android.app.ActivityManager
 import android.content.Context
 import android.media.MediaCodecInfo
@@ -14,6 +15,7 @@ import java.io.File
 import java.io.FileInputStream
 import kotlin.math.max
 import kotlin.math.min
+
 
 /**
  * Hardware capability profile across the 19,547-device Play Console matrix (SDK 24–36):
@@ -33,23 +35,28 @@ data class DeviceHardwareProfile(
     val supportsGles30: Boolean
         get() = glEsVersionMajor >= 3
 
+
     companion object {
         const val LOW_RAM_THRESHOLD_BYTES: Long = 2_250L * 1024L * 1024L // ~2.2 GB
         const val CONSTRAINED_RAM_THRESHOLD_BYTES: Long = 4_300L * 1024L * 1024L // ~4.2 GB
+
 
         fun detect(context: Context): DeviceHardwareProfile {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val memInfo = ActivityManager.MemoryInfo()
             runCatching { am?.getMemoryInfo(memInfo) }
 
+
             val totalRam = memInfo.totalMem.takeIf { it > 0L } ?: (3_000L * 1024L * 1024L)
             val lowRamFlag = runCatching { am?.isLowRamDevice == true }.getOrDefault(false)
             val isLowRam = lowRamFlag || totalRam <= LOW_RAM_THRESHOLD_BYTES
             val isConstrainedRam = isLowRam || totalRam <= CONSTRAINED_RAM_THRESHOLD_BYTES
 
+
             val rawGlEs = runCatching { am?.deviceConfigurationInfo?.reqGlEsVersion ?: 0x00020000 }
                 .getOrDefault(0x00020000)
             val glMajor = ((rawGlEs and -0x10000) ushr 16).coerceAtLeast(2)
+
 
             val socManufacturer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 Build.SOC_MANUFACTURER.orEmpty()
@@ -68,8 +75,10 @@ data class DeviceHardwareProfile(
                 socModel = socModel,
             )
 
+
             val abis = Build.SUPPORTED_64_BIT_ABIS
             val is32BitOnly = abis == null || abis.isEmpty()
+
 
             return DeviceHardwareProfile(
                 isLowRamDevice = isLowRam,
@@ -80,6 +89,7 @@ data class DeviceHardwareProfile(
                 is32BitOnlyAbi = is32BitOnly,
             )
         }
+
 
         private val MTK_MODEL_TOKEN_REGEX = Regex("\\bmt\\d{4}[a-z0-9]*\\b")
         private val ALLWINNER_SUNXI_REGEX = Regex("\\bsun\\d+i\\b")
@@ -93,6 +103,7 @@ data class DeviceHardwareProfile(
             "rockchip",
         )
 
+
         internal fun isHighRiskDecoderHardware(
             hardware: String,
             board: String,
@@ -102,12 +113,14 @@ data class DeviceHardwareProfile(
             val vendorLower = socManufacturer.trim().lowercase()
             if (vendorLower in HIGH_RISK_SOC_VENDORS) return true
 
+
             val combinedHw = buildString {
                 append(hardware).append(' ')
                 append(board).append(' ')
                 append(socManufacturer).append(' ')
                 append(socModel)
             }.lowercase()
+
 
             return combinedHw.contains("mediatek") ||
                     combinedHw.contains("unisoc") ||
@@ -122,6 +135,7 @@ data class DeviceHardwareProfile(
         }
     }
 }
+
 
 /**
  * Metadata and decoder-compatibility verdict for a local MP4 file.
@@ -140,17 +154,22 @@ data class VideoCompatibilityReport(
     val shortSide: Int
         get() = min(width, height)
 
+
     val longSide: Int
         get() = max(width, height)
+
 
     val isAvcH264: Boolean
         get() = mimeType.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true)
 
+
     val isWithin1080p: Boolean
         get() = shortSide in 1..1088 && longSide in 1..1920
 
+
     val isPreferredBaselineOrMainAvc1080p: Boolean
         get() = isAvcH264 && !isTenBitOrHdr && isWithin1080p
+
 
     /**
      * Returns true when downloading/playing the lightweight <=1080p H.264 `previewUrl` variant
@@ -173,6 +192,7 @@ data class VideoCompatibilityReport(
         return false
     }
 
+
     /**
      * Returns true when ExoPlayer should prioritize software decoding (`c2.android.*` / `OMX.google.*`)
      * immediately rather than risking a silent black-frame hardware decoder stall.
@@ -185,7 +205,9 @@ data class VideoCompatibilityReport(
     }
 }
 
+
 object VideoCompatibilityInspector {
+
 
     private val KNOWN_MP4_BOX_TYPES = setOf(
         "ftyp",
@@ -198,7 +220,9 @@ object VideoCompatibilityInspector {
         "pdin",
     )
 
+
     private val reportCache = LruCache<String, VideoCompatibilityReport>(16)
+
 
     /**
      * Ensures [file] exists, is non-empty, is NOT stored inside OS-purgeable `cacheDir` or
@@ -218,6 +242,7 @@ object VideoCompatibilityInspector {
         return !looksLikeTextErrorPayload(file)
     }
 
+
     internal fun isInsideDirectory(file: File, dir: File?): Boolean {
         if (dir == null) return false
         val filePath = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
@@ -225,6 +250,7 @@ object VideoCompatibilityInspector {
             .trimEnd(File.separatorChar)
         return filePath == dirPath || filePath.startsWith("dirPath{File.separatorChar}")
     }
+
 
     /**
      * Rejects HTTP 200 captive-portal HTML / XML / JSON error bodies that would otherwise get
@@ -247,6 +273,7 @@ object VideoCompatibilityInspector {
         }.getOrDefault(false)
     }
 
+
     fun hasValidMp4Signature(file: File): Boolean {
         if (!file.exists() || file.length() < 12L) return false
         return runCatching {
@@ -258,6 +285,7 @@ object VideoCompatibilityInspector {
             boxType in KNOWN_MP4_BOX_TYPES
         }.getOrDefault(false)
     }
+
 
     /**
      * Inspects the video track of a local MP4 file via [MediaExtractor] and matches it against
@@ -290,6 +318,7 @@ object VideoCompatibilityInspector {
             val profile = format.getIntegerSafe(MediaFormat.KEY_PROFILE, -1)
             val colorTransfer = format.getIntegerSafe(MediaFormat.KEY_COLOR_TRANSFER, -1)
 
+
             val isHdrTransfer = colorTransfer == MediaFormat.COLOR_TRANSFER_ST2084 ||
                     colorTransfer == MediaFormat.COLOR_TRANSFER_HLG
             val isTenBitProfile = (mime == MediaFormat.MIMETYPE_VIDEO_AVC &&
@@ -298,6 +327,7 @@ object VideoCompatibilityInspector {
                             (profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
                                     profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 ||
                                     profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus))
+
 
             val (hwSupported, anySupported) = queryDecoderSupport(mime, width, height, fps)
             VideoCompatibilityReport(
@@ -320,6 +350,7 @@ object VideoCompatibilityInspector {
             runCatching { extractor.release() }
         }
     }
+
 
     private fun queryDecoderSupport(
         mime: String,
@@ -356,6 +387,7 @@ object VideoCompatibilityInspector {
         }.getOrDefault(true to true)
     }
 
+
     internal fun isSoftwareCodecName(name: String, platformInfo: MediaCodecInfo? = null): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && platformInfo != null) {
             if (platformInfo.isSoftwareOnly) return true
@@ -367,6 +399,7 @@ object VideoCompatibilityInspector {
                 lower.endsWith(".sw")
     }
 
+
     private fun MediaFormat.getIntegerSafe(key: String, defaultValue: Int): Int {
         return try {
             if (containsKey(key)) getInteger(key) else defaultValue
@@ -375,6 +408,7 @@ object VideoCompatibilityInspector {
         }
     }
 }
+
 
 /**
  * Media3 [MediaCodecSelector] that promotes Google/AOSP software decoders (`c2.android.*`,
@@ -395,6 +429,7 @@ object SoftwarePreferredMediaCodecSelector : MediaCodecSelector {
         )
         return rankSoftwareDecodersFirst(defaultList).toMutableList()
     }
+
 
     internal fun rankSoftwareDecodersFirst(
         decoders: List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo>,

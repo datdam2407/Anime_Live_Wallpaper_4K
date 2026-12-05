@@ -1,6 +1,8 @@
 package com.example.domain.model
 
+
 import androidx.compose.runtime.Immutable
+
 
 @Immutable
 data class AnimeCategory(
@@ -10,6 +12,7 @@ data class AnimeCategory(
     val genreTag: String,
     val accentHex: Long,
 )
+
 
 @Immutable
 data class AnimeSeriesPreview(
@@ -22,6 +25,7 @@ data class AnimeSeriesPreview(
     val remainingCount: Int
         get() = (totalCount - thumbnailUrls.size.coerceAtMost(4)).coerceAtLeast(0)
 
+
     fun formatRemainingBadge(): String? {
         val remaining = remainingCount
         if (remaining <= 0) return null
@@ -30,10 +34,11 @@ data class AnimeSeriesPreview(
         } else {
             val thousands = remaining / 1000
             val tenths = (remaining % 1000) / 100
-            if (tenths == 0) "+thousandsK"else"+{thousands}.${tenths}K"
+            if (tenths == 0) "+${thousands}K" else "+thousands.{tenths}K"
         }
     }
 }
+
 
 @Immutable
 data class TrendingAnimeTopic(
@@ -65,6 +70,7 @@ data class TrendingAnimeTopic(
     }
 }
 
+
 object AnimeCatalog {
     val animeSearchKeywords: List<String> = listOf(
         // 50 Original
@@ -78,6 +84,7 @@ object AnimeCatalog {
         "Pokemon", "Detective Conan", "Sailor Moon", "Inuyasha", "Fate/Stay Night",
         "Gurren Lagann", "Psycho-Pass", "Akame ga Kill", "Seven Deadly Sins", "Vinland Saga",
         "Violet Evergarden", "Frieren", "Solo Leveling", "Cyberpunk Edgerunners", "Oshi no Ko",
+
 
         // 150 Curated Additions
         "Kaguya-sama: Love is War", "Blue Lock", "Mushoku Tensei", "That Time I Got Reincarnated as a Slime",
@@ -120,6 +127,7 @@ object AnimeCatalog {
         "Kill la Kill", "Little Witch Academia",
     )
 
+
     private val paletteAccents = listOf(
         0xFFFF2E54,
         0xFF8C52FF,
@@ -132,6 +140,7 @@ object AnimeCatalog {
         0xFFFF4081,
         0xFF651FFF,
     )
+
 
     private fun cleanSearchQuery(title: String): String = when (title) {
         "Demon Slayer" -> "Kimetsu no Yaiba"
@@ -147,6 +156,7 @@ object AnimeCatalog {
         else -> title.replace(":", "").replace("!", "")
     }
 
+
     private fun resolveTag(index: Int): String = when {
         index < 50 -> "Top Classic & Iconic"
         index in 50..69 -> "Trending & Romance"
@@ -158,6 +168,7 @@ object AnimeCatalog {
         index in 170..181 -> "Isekai & Academy"
         else -> "Anime Film & Cult Classic"
     }
+
 
     val allTwoHundred: List<AnimeCategory> = animeSearchKeywords.mapIndexed { index, title ->
         val slug = title.lowercase()
@@ -171,6 +182,7 @@ object AnimeCatalog {
             accentHex = paletteAccents[index % paletteAccents.size],
         )
     }
+
 
     val trendingTopics: List<TrendingAnimeTopic> = listOf(
         TrendingAnimeTopic(
@@ -264,6 +276,7 @@ object AnimeCatalog {
             initialPage = 1,
         ),
     )
+
 
     /**
      * 12 primary wallpaper domains shown in HomeScreen category chips and SearchScreen Trending Categories grid.
@@ -392,7 +405,9 @@ object AnimeCatalog {
         ),
     )
 
+
     val trendingQueries: List<String> = trendingTopics.map { it.title }
+
 
     fun findTrendingTopic(queryOrTitle: String): TrendingAnimeTopic? {
         val normalized = queryOrTitle.trim()

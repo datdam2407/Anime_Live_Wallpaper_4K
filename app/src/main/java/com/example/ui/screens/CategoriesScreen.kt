@@ -643,7 +643,7 @@ fun SeriesCollectionStripRow(
                     ) {
                         AsyncImage(
                             model = request,
-                            contentDescription = "series.displayName#{slotIndex + 1}",
+                            contentDescription = "${series.displayName} #${slotIndex + 1}",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )

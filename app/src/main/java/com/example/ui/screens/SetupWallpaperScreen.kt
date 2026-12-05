@@ -622,7 +622,7 @@ fun SetupWallpaperScreen(
                         icon = KuroIcons.StayCurrentPortrait,
                         iconTint = CyberCyan,
                         title = stringResource(id = R.string.setup_wallpaper_portrait),
-                        subtitle = "$portraitQualityLabel, portraitWidthx{portraitHeight}px",
+                        subtitle = "$portraitQualityLabel, ${portraitWidth}x${portraitHeight}px",
                         showAdBadge = true,
                         onClick = {
                             showDownloadSheet = false
@@ -1252,7 +1252,7 @@ private fun resolveDevicePortraitResolution(context: Context): Pair<Int, Int> {
 private fun buildOriginalResolutionSubtitle(wallpaper: AppWallpaper): String {
     val w = wallpaper.width.coerceAtLeast(1)
     val h = wallpaper.height.coerceAtLeast(1)
-    val base = "Original, wx{h}px"
+    val base = "Original, ${w}x${h}px"
     val sizeMb = wallpaper.sizeMb
     return if (sizeMb != null && sizeMb > 0.0) {
         "$base · ${String.format(Locale.US, "%.1f MB", sizeMb)}"

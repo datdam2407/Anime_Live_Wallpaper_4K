@@ -456,7 +456,7 @@ internal class WallpaperActionController(
         scope.launch {
             val result = mediaDownloadManager.downloadImageToShareCache(
                 imageUrl = imageUrl,
-                filePrefix = "item.idp{safeIndex + 1}",
+                filePrefix = "${item.id}_p${safeIndex + 1}",
             )
             result.fold(
                 onSuccess = { file ->
@@ -692,8 +692,8 @@ internal class WallpaperActionController(
                 val contentType = response.header("Content-Type").orEmpty().lowercase()
                 if (contentType.isNotEmpty() &&
                     (contentType.startsWith("text/") ||
-                            contentType.startsWith("application/json") ||
-                            contentType.startsWith("application/xml"))
+                        contentType.startsWith("application/json") ||
+                        contentType.startsWith("application/xml"))
                 ) {
                     throw IOException("Unexpected non-image response ($contentType)")
                 }
@@ -833,14 +833,14 @@ internal class WallpaperActionController(
                 val activePath = settings.value.activeLiveWallpaperPath
                     ?: MediaDownloadManager.getActiveLiveVideoFile(app).absolutePath
                 val keepPaths = MediaDownloadManager.getAllActiveLiveVideoPaths(app) +
-                        setOfNotNull(settings.value.activeLiveWallpaperPath)
+                    setOfNotNull(settings.value.activeLiveWallpaperPath)
                 liveWallpaperRepository.clearDownloadedVideos(
                     keepFilePath = activePath,
                     keepFilePaths = keepPaths,
                 )
             }
             val message = if (deletedCount > 0) {
-                "Cleared deletedCountdownloadedlivevideo (active wallpaper kept)."
+                "Cleared $deletedCount downloaded live video${if (deletedCount == 1) "" else "s"} (active wallpaper kept)."
             } else {
                 "No unused downloaded live videos to clear."
             }
@@ -854,7 +854,7 @@ internal class WallpaperActionController(
                 val activePath = settings.value.activeLiveWallpaperPath
                     ?: MediaDownloadManager.getActiveLiveVideoFile(app).absolutePath
                 val keepPaths = MediaDownloadManager.getAllActiveLiveVideoPaths(app) +
-                        setOfNotNull(settings.value.activeLiveWallpaperPath)
+                    setOfNotNull(settings.value.activeLiveWallpaperPath)
                 runCatching { app.imageLoader.memoryCache?.clear() }
                 runCatching { app.imageLoader.diskCache?.clear() }
                 runCatching { repository.clearCache() }
