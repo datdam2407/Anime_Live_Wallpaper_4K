@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+
 import android.util.Log
 import com.example.core.util.UserFacingErrorMapper
 import com.example.data.local.FileWallpaperLocalCache
@@ -7,12 +8,17 @@ import com.example.data.local.InMemoryWallpaperLocalCache
 import com.example.data.local.WallpaperLocalCache
 import com.example.data.remote.NetworkModule
 import com.kuroanimelivewallpapers.app.BuildConfig
+import com.example.domain.model.IndexedTitleItem
 import com.example.domain.model.LiveSearchSuggestion
 import com.example.domain.model.SearchSuggestionType
 import com.example.domain.model.SpatialCatalogResponse
 import com.example.domain.model.SpatialWallpaperDto
 import com.example.domain.model.SpatialWallpaperItem
+import com.example.domain.model.TitleIndexEntry
+import com.example.domain.model.buildTitleIndexSnapshot
 import com.example.domain.model.extractRecurringTitleKeywords
+import com.example.domain.model.filterIndexedTitlesInMemory
+import com.example.domain.model.queryFastTitleSuggestions
 import com.example.domain.model.sanitizeWallpaperDisplayTitle
 import com.example.domain.model.toSearchKey
 import com.squareup.moshi.Moshi
@@ -33,6 +39,7 @@ import okio.BufferedSource
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+
 
 /**
  * Manages the 3D Spatial Wallpapers catalog (`3d_spatial_wallpapers_v1.json`) from:
@@ -57,6 +64,7 @@ class SpatialWallpaperRepository(
         clock = clock,
     )
 
+
     companion object {
         private const val TAG = "SpatialWallpaperRepo"
         const val CDN_URL =
@@ -67,8 +75,10 @@ class SpatialWallpaperRepository(
         const val CATALOG_FRESH_TTL_MS = 6L * 60L * 60L * 1000L // 6 hours
         private val TOKEN_SPLIT_REGEX = Regex("[^a-z0-9]+")
 
+
         private val moshi: Moshi by lazy { Moshi.Builder().build() }
         private val responseAdapter by lazy { moshi.adapter(SpatialCatalogResponse::class.java) }
+
 
         fun defaultFastSpatialClient(): OkHttpClient {
             return OkHttpClient.Builder()
@@ -84,33 +94,51 @@ class SpatialWallpaperRepository(
         }
     }
 
+
     private val hydrationMutex = Mutex()
     private val fetchMutex = Mutex()
+
 
     @Volatile
     private var isDiskHydrated: Boolean = false
 
+
     @Volatile
     private var lastFetchedAtMs: Long = Long.MIN_VALUE
+
 
     @Volatile
     private var rawItems: List<SpatialWallpaperItem> = emptyList()
 
+
+    @Volatile
+    private var cachedTitleIndex: List<TitleIndexEntry> = emptyList()
+
+
+    @Volatile
+    private var cachedIndexedTitleItems: List<IndexedTitleItem<SpatialWallpaperItem>> = emptyList()
+
+
     private val _items = MutableStateFlow<List<SpatialWallpaperItem>>(emptyList())
     val items: StateFlow<List<SpatialWallpaperItem>> = _items.asStateFlow()
+
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
+
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
 
     val hasItemsInMemory: Boolean
         get() = rawItems.isNotEmpty()
 
+
     fun findById(id: String): SpatialWallpaperItem? {
         return rawItems.firstOrNull { it.id == id }
     }
+
 
     /**
      * Autocomplete suggestions strictly over the in-memory `SpatialWallpaperRepository` catalog,
@@ -126,6 +154,7 @@ class SpatialWallpaperRepository(
         val source = rawItems
         if (source.isEmpty()) return emptyList()
 
+
         val queryLower = cleaned.lowercase()
         val queryKey = cleaned.toSearchKey()
         val seenKeys = HashSet<String>()
@@ -135,6 +164,7 @@ class SpatialWallpaperRepository(
         val toneContains = ArrayList<LiveSearchSuggestion>()
         val titleStartsWith = ArrayList<LiveSearchSuggestion>()
         val titleContains = ArrayList<LiveSearchSuggestion>()
+
 
         // 1. Explicit tag suggestions + tone counts
         val tagCounts = LinkedHashMap<String, Int>()
@@ -163,6 +193,7 @@ class SpatialWallpaperRepository(
             }
         }
 
+
         val sortedTags = tagCounts.entries.sortedWith(
             compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key },
         )
@@ -185,6 +216,7 @@ class SpatialWallpaperRepository(
             if (isStartsWith) tagStartsWith.add(suggestion) else tagContains.add(suggestion)
         }
 
+
         // 2. Tone suggestions ("dark" / "light")
         for ((tone, count) in toneCounts) {
             val toneKey = tone.toSearchKey()
@@ -205,6 +237,7 @@ class SpatialWallpaperRepository(
             )
             if (isStartsWith) toneStartsWith.add(suggestion) else toneContains.add(suggestion)
         }
+
 
         // 3. Sanitized title suggestions
         for (item in source) {
@@ -230,6 +263,7 @@ class SpatialWallpaperRepository(
             if (isStartsWith) titleStartsWith.add(suggestion) else titleContains.add(suggestion)
         }
 
+
         val combined = ArrayList<LiveSearchSuggestion>(limit)
         fun appendAll(list: List<LiveSearchSuggestion>) {
             for (s in list) {
@@ -246,6 +280,32 @@ class SpatialWallpaperRepository(
         return combined
     }
 
+
+    /**
+     * Ultra-fast (<5ms) O(N) title autocomplete over the pre-built [cachedTitleIndex] in RAM
+     * with ZERO per-item Regex or Unicode normalization (used by Discover search).
+     */
+    fun getFastTitleSuggestions(
+        rawInput: String,
+        limit: Int = 8,
+    ): List<LiveSearchSuggestion> = queryFastTitleSuggestions(
+        index = cachedTitleIndex,
+        rawInput = rawInput,
+        limit = limit,
+    )
+
+
+    /**
+     * O(N) title-only filter directly over RAM [cachedIndexedTitleItems] (`exact` > `startsWith` > `contains`).
+     * Guaranteed to return `>= 1` item for every suggestion emitted by [getFastTitleSuggestions].
+     */
+    fun searchByTitleOnlyInMemory(rawQuery: String): List<SpatialWallpaperItem> =
+        filterIndexedTitlesInMemory(
+            indexedItems = cachedIndexedTitleItems,
+            rawQuery = rawQuery,
+        )
+
+
     /**
      * Filters 3D Spatial wallpapers directly in RAM by sanitized `title`, `tone`, `category`
      * (`3d`, `spatial`, `3d spatial`), explicit `tags`, and [ColorBucketMask] derived from
@@ -256,11 +316,13 @@ class SpatialWallpaperRepository(
         val source = rawItems
         if (cleaned.isEmpty() || source.isEmpty()) return source
 
+
         val fullLower = cleaned.lowercase()
         val fullColorMask = ColorBucketMask.maskForColorQuery(fullLower)
         val tokens = fullLower.split(TOKEN_SPLIT_REGEX)
             .filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return source
+
 
         return source.filter { item ->
             val cleanTitle = sanitizeWallpaperDisplayTitle(item.title)
@@ -274,9 +336,11 @@ class SpatialWallpaperRepository(
             val tagKeys = item.tags.map { it.toSearchKey() }
             val itemColorMask = ColorBucketMask.fromHexAndTone(item.dominantColor, item.tone)
 
+
             if (fullColorMask != 0 && (itemColorMask and fullColorMask) != 0) {
                 return@filter true
             }
+
 
             tokens.all { tokenLower ->
                 val tokenKey = tokenLower.toSearchKey()
@@ -299,6 +363,7 @@ class SpatialWallpaperRepository(
         }
     }
 
+
     fun prefetchCatalog(scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
             hydrateFromDiskIfNeeded()
@@ -308,6 +373,7 @@ class SpatialWallpaperRepository(
             loadSpatialWallpapers(forceRefresh = false)
         }
     }
+
 
     suspend fun hydrateFromDiskIfNeeded(): Boolean = withContext(Dispatchers.IO) {
         if (isDiskHydrated && rawItems.isNotEmpty()) return@withContext true
@@ -329,14 +395,14 @@ class SpatialWallpaperRepository(
                 emptyList()
             }
 
+
             isDiskHydrated = true
             if (parsed.isNotEmpty()) {
                 val cachedAt = runCatching { localCache.getLastUpdatedAtMs() }.getOrDefault(Long.MIN_VALUE)
                 if (cachedAt > 0L) {
                     lastFetchedAtMs = cachedAt
                 }
-                rawItems = parsed
-                _items.value = parsed
+                updateInMemoryItems(parsed)
                 _errorMessage.value = null
                 true
             } else {
@@ -344,6 +410,7 @@ class SpatialWallpaperRepository(
             }
         }
     }
+
 
     suspend fun loadSpatialWallpapers(
         forceRefresh: Boolean = false,
@@ -355,10 +422,12 @@ class SpatialWallpaperRepository(
             }
         }
 
+
         fetchMutex.withLock {
             if (!forceRefresh && rawItems.isNotEmpty() && isCacheFresh()) {
                 return@withLock rawItems
             }
+
 
             if (rawItems.isEmpty()) {
                 _isLoading.value = true
@@ -368,8 +437,7 @@ class SpatialWallpaperRepository(
                 if (!parsedRemote.isNullOrEmpty()) {
                     lastFetchedAtMs = clock()
                     isDiskHydrated = true
-                    rawItems = parsedRemote
-                    _items.value = parsedRemote
+                    updateInMemoryItems(parsedRemote)
                     _errorMessage.value = null
                     return@withLock parsedRemote
                 }
@@ -391,10 +459,12 @@ class SpatialWallpaperRepository(
         }
     }
 
+
     internal fun isCacheFresh(nowMs: Long = clock()): Boolean {
         val fetched = lastFetchedAtMs
         return fetched != Long.MIN_VALUE && (nowMs - fetched) in 0L until CATALOG_FRESH_TTL_MS
     }
+
 
     private suspend fun fetchRemoteCatalogWithError(
         forceRefresh: Boolean,
@@ -411,6 +481,7 @@ class SpatialWallpaperRepository(
         }.getOrNull()
         if (!primary.isNullOrEmpty()) return primary to null
 
+
         val fallbackUrl = if (forceRefresh) "FALLBACKURL?t={clock()}" else FALLBACK_URL
         val fallback = runCatching {
             executeStreamedCatalogRequest(url = fallbackUrl, forceNetwork = forceRefresh)
@@ -423,6 +494,7 @@ class SpatialWallpaperRepository(
         }.getOrNull()
         return if (!fallback.isNullOrEmpty()) fallback to null else null to lastErr
     }
+
 
     private suspend fun executeStreamedCatalogRequest(
         url: String,
@@ -447,6 +519,7 @@ class SpatialWallpaperRepository(
         }
     }
 
+
     private fun parseFromBufferedSource(source: BufferedSource): List<SpatialWallpaperItem> {
         val response = source.use { buffered ->
             runCatching { responseAdapter.fromJson(buffered) }.getOrNull()
@@ -454,11 +527,13 @@ class SpatialWallpaperRepository(
         return mapDtosToDeduplicatedItems(response.resolvedWallpapers)
     }
 
+
     internal fun parseJson(rawJson: String): List<SpatialWallpaperItem> {
         if (!rawJson.trimStart().startsWith("{")) return emptyList()
         val response = runCatching { responseAdapter.fromJson(rawJson) }.getOrNull() ?: return emptyList()
         return mapDtosToDeduplicatedItems(response.resolvedWallpapers)
     }
+
 
     private fun mapDtosToDeduplicatedItems(dtos: List<SpatialWallpaperDto>): List<SpatialWallpaperItem> {
         if (dtos.isEmpty()) return emptyList()
@@ -471,5 +546,14 @@ class SpatialWallpaperRepository(
             }
         }
         return result
+    }
+
+
+    private fun updateInMemoryItems(items: List<SpatialWallpaperItem>) {
+        val (titleIndex, indexedTitleItems) = buildTitleIndexSnapshot(items) { it.title }
+        rawItems = items
+        cachedTitleIndex = titleIndex
+        cachedIndexedTitleItems = indexedTitleItems
+        _items.value = items
     }
 }

@@ -92,6 +92,7 @@ import coil.request.SuccessResult
 import coil.size.Precision
 import coil.size.Scale
 import com.example.domain.model.SpatialWallpaperItem
+import com.example.service.DeviceHardwareProfile
 import com.example.spatial.SpatialDepthGlProgram
 import com.example.spatial.SpatialDepthGlRenderer
 import com.example.ui.theme.CrimsonBlade
@@ -295,7 +296,7 @@ fun SpatialDetailScreen(
                 val nextX = smoothedX + (targetX - smoothedX) * alpha
                 val nextY = smoothedY + (targetY - smoothedY) * alpha
                 val moved = kotlin.math.abs(nextX - smoothedX) > 0.001f ||
-                    kotlin.math.abs(nextY - smoothedY) > 0.001f
+                        kotlin.math.abs(nextY - smoothedY) > 0.001f
                 smoothedX = nextX
                 smoothedY = nextY
                 if (moved) {
@@ -405,12 +406,14 @@ fun SpatialDetailScreen(
         var loadedDepth: LoadedSoftwareBitmap? = null
         try {
             val loadedPair = withContext(Dispatchers.IO) {
+                val isLowRam = DeviceHardwareProfile.detect(context).isLowRamDevice
+                val colorMaxEdge = if (isLowRam) 1024 else SpatialDepthGlProgram.MAX_UPLOAD_TEXTURE_EDGE
                 coroutineScope {
                     val colorDeferred = async {
                         loadSoftwareBitmap(
                             context = context,
                             url = item.fullUrl.ifBlank { item.thumbUrl },
-                            maxEdge = SpatialDepthGlProgram.MAX_UPLOAD_TEXTURE_EDGE,
+                            maxEdge = colorMaxEdge,
                         )
                     }
                     val depthDeferred = async {

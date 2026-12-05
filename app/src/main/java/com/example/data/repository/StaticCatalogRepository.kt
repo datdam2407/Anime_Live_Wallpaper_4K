@@ -14,6 +14,7 @@ import com.example.data.remote.StaticPopularSeriesDto
 import com.example.domain.model.AppWallpaper
 import com.example.domain.model.DynamicCategoryItem
 import com.example.domain.model.HomeTab
+import com.example.domain.model.IndexedTitleItem
 import com.example.domain.model.LiveSearchSuggestion
 import com.example.domain.model.PopularSeriesItem
 import com.example.domain.model.PopularTagItem
@@ -22,10 +23,14 @@ import com.example.domain.model.SearchSuggestionType
 import com.example.domain.model.SeriesCollectionItem
 import com.example.domain.model.SeriesDetailState
 import com.example.domain.model.StaticCatalogFacets
+import com.example.domain.model.TitleIndexEntry
 import com.example.domain.model.WallpaperFilter
+import com.example.domain.model.buildTitleIndexSnapshot
 import com.example.domain.model.currentLocalEpochDay
+import com.example.domain.model.filterIndexedTitlesInMemory
 import com.example.domain.model.findExactAnimeSynonymAliases
 import com.example.domain.model.findLooseAnimeSynonymAliases
+import com.example.domain.model.queryFastTitleSuggestions
 import com.example.domain.model.sanitizeWallpaperDisplayTitle
 import com.example.domain.model.toSearchKey
 import com.squareup.moshi.Moshi
@@ -255,6 +260,12 @@ class StaticCatalogRepository(
 
     @Volatile
     private var memoryItems: List<AppWallpaper> = emptyList()
+
+    @Volatile
+    private var cachedTitleIndex: List<TitleIndexEntry> = emptyList()
+
+    @Volatile
+    private var cachedIndexedTitleItems: List<IndexedTitleItem<AppWallpaper>> = emptyList()
 
     @Volatile
     private var dailyInterleavedItems: List<AppWallpaper> = emptyList()
@@ -1015,6 +1026,29 @@ class StaticCatalogRepository(
         return merged.values.toList()
     }
 
+    /**
+     * Ultra-fast (<5ms) O(N) title autocomplete over the pre-built [cachedTitleIndex] in RAM
+     * with ZERO per-item Regex or Unicode normalization (used by Discover search).
+     */
+    fun getFastTitleSuggestions(
+        rawInput: String,
+        limit: Int = 8,
+    ): List<LiveSearchSuggestion> = queryFastTitleSuggestions(
+        index = cachedTitleIndex,
+        rawInput = rawInput,
+        limit = limit,
+    )
+
+    /**
+     * O(N) title-only filter directly over RAM [cachedIndexedTitleItems] (`exact` > `startsWith` > `contains`).
+     * Guaranteed to return `>= 1` wallpaper for every suggestion emitted by [getFastTitleSuggestions].
+     */
+    fun searchByTitleOnlyInMemory(rawQuery: String): List<AppWallpaper> =
+        filterIndexedTitlesInMemory(
+            indexedItems = cachedIndexedTitleItems,
+            rawQuery = rawQuery,
+        )
+
     private fun startsWithAlnumNormalized(source: String, normalizedNeedle: String): Boolean {
         if (normalizedNeedle.isEmpty()) return true
         var ni = 0
@@ -1422,8 +1456,11 @@ class StaticCatalogRepository(
     ) = withContext(Dispatchers.Default) {
         val seed = seedOverride ?: currentLocalEpochDay()
         val interleaved = interleaveBySeriesRoundRobin(parsed, seed)
+        val (titleIndex, indexedTitleItems) = buildTitleIndexSnapshot(parsed) { it.title }
         // Publish HomeScreen Page 1 immediately before computing facets or HSV colorMasks.
         memoryItems = parsed
+        cachedTitleIndex = titleIndex
+        cachedIndexedTitleItems = indexedTitleItems
         dailyInterleavedItems = interleaved
         lastPopularSeriesDtos = responsePopularSeries
         lastPopularTagsRaw = responsePopularTags
@@ -1454,6 +1491,10 @@ class StaticCatalogRepository(
             }
             if (memoryItems === parsed) {
                 memoryItems = withColorMasks
+                cachedIndexedTitleItems = indexedTitleItems.map { entry ->
+                    val updated = updatedById[entry.item.id]
+                    if (updated != null && updated !== entry.item) entry.copy(item = updated) else entry
+                }
                 if (dailyInterleavedItems === interleaved) {
                     val updatedInterleaved = interleaved.map { wp ->
                         updatedById[wp.id] ?: wp

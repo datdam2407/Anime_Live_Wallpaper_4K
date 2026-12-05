@@ -154,7 +154,6 @@ android {
       buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", "\"\"")
       buildConfigField("boolean", "UMP_DEBUG_GEOGRAPHY_EEA", "false")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
@@ -167,8 +166,7 @@ android {
       buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", "\"$adMobTestDeviceIds\"")
       buildConfigField("boolean", "UMP_DEBUG_GEOGRAPHY_EEA", "$umpDebugGeographyEea")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      // AI Studio.
-     // signingConfig = signingConfigs.getByName("debugConfig")
+      //signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
   compileOptions {

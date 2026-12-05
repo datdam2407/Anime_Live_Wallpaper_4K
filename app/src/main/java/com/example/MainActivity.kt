@@ -1,7 +1,9 @@
 package com.example
 
+import android.app.WallpaperManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -359,12 +361,13 @@ private fun KuroWallAppRoot(
     }
 
     fun launchAlternatingLiveWallpaperPicker(target: WallpaperTarget = WallpaperTarget.BOTH) {
-        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_LIVE_WALLPAPER)) {
+        val unsupportedReason = resolveLiveWallpaperUnsupportedReason(context)
+        if (unsupportedReason != null) {
             com.example.util.MediaDownloadManager.rollbackStagedServiceSlot(context, null)
             coroutineScope.launch {
                 snackbarHostState.currentSnackbarData?.dismiss()
                 snackbarHostState.showSnackbar(
-                    message = "This device does not support Live Wallpapers",
+                    message = unsupportedReason,
                     duration = SnackbarDuration.Short,
                 )
             }
@@ -413,14 +416,15 @@ private fun KuroWallAppRoot(
     }
 
     fun launchSpatialLiveWallpaperPicker(targetServiceClassName: String? = null) {
-        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_LIVE_WALLPAPER)) {
+        val unsupportedReason = resolveLiveWallpaperUnsupportedReason(context)
+        if (unsupportedReason != null) {
             coroutineScope.launch(Dispatchers.IO) {
                 SpatialWallpaperStorage.rollbackStaged(context, targetServiceClassName)
             }
             coroutineScope.launch {
                 snackbarHostState.currentSnackbarData?.dismiss()
                 snackbarHostState.showSnackbar(
-                    message = "This device does not support Live Wallpapers",
+                    message = unsupportedReason,
                     duration = SnackbarDuration.Short,
                 )
             }
@@ -2088,4 +2092,32 @@ private fun KuroWallAppRoot(
             },
         )
     }
+}
+
+/**
+ * Checks whether the current device/profile supports and permits setting Live Wallpapers.
+ * Wraps [WallpaperManager] queries in `runCatching` so Robolectric and exotic OEM ROMs never crash.
+ * Returns `null` when setting is allowed, or a user-facing message explaining why it cannot proceed.
+ */
+internal fun resolveLiveWallpaperUnsupportedReason(context: Context): String? {
+    val hasLiveFeature = runCatching {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_LIVE_WALLPAPER)
+    }.getOrDefault(false)
+    if (!hasLiveFeature) {
+        return "This device does not support Live Wallpapers"
+    }
+    val wm = runCatching { WallpaperManager.getInstance(context) }.getOrNull() ?: return null
+    val isSupported = runCatching { wm.isWallpaperSupported }.getOrDefault(true)
+    if (!isSupported) {
+        return "This device does not support changing wallpapers"
+    }
+    val isAllowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        runCatching { wm.isSetWallpaperAllowed }.getOrDefault(true)
+    } else {
+        true
+    }
+    if (!isAllowed) {
+        return "Setting wallpapers is restricted on this device"
+    }
+    return null
 }

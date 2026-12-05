@@ -1,6 +1,5 @@
 package com.example.service
 
-import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -102,7 +101,7 @@ open class SpatialLiveWallpaperService : WallpaperService() {
         private var isLowRamDevice: Boolean = false
         private var isReloadReceiverRegistered: Boolean = false
         private var isPowerSaveReceiverRegistered: Boolean = false
-        private var isScreenOffReceiverRegistered: Boolean = false
+        private var isScreenStateReceiverRegistered: Boolean = false
         private var thermalListener: Any? = null
 
         @Volatile
@@ -182,18 +181,46 @@ open class SpatialLiveWallpaperService : WallpaperService() {
             }
         }
 
-        private val screenOffReceiver = object : BroadcastReceiver() {
+        private val screenStateReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action != Intent.ACTION_SCREEN_OFF) return
-                isVisibleEngine = false
-                val handler = renderHandler
-                if (handler != null) {
-                    handler.post {
-                        unregisterSensorOnRenderThread()
-                        stopFrameLoopOnRenderThread()
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        isVisibleEngine = false
+                        val handler = renderHandler
+                        if (handler != null) {
+                            handler.post {
+                                unregisterSensorOnRenderThread()
+                                stopFrameLoopOnRenderThread()
+                            }
+                        } else {
+                            runCatching { sensorManager?.unregisterListener(this@SpatialGlEngine) }
+                        }
                     }
-                } else {
-                    runCatching { sensorManager?.unregisterListener(this@SpatialGlEngine) }
+
+                    Intent.ACTION_SCREEN_ON -> {
+                        val engineStillVisible = runCatching { isVisible }.getOrDefault(false)
+                        if (!engineStillVisible) return
+                        isVisibleEngine = true
+                        isPowerSaveActive = powerManager?.isPowerSaveMode == true
+                        renderHandler?.post {
+                            if (!isVisibleEngine) return@post
+                            baselinePitch = null
+                            baselineRoll = null
+                            registerSensorOnRenderThread()
+                            if (eglInitFailed) {
+                                surfaceHolder?.let { requestStaticFallbackDrawOnRenderThread(it) }
+                                return@post
+                            }
+                            val program = glProgram
+                            if (program != null && program.hasColorTexture && !texturesDirty) {
+                                if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                                    renderSingleFrame()
+                                }
+                            } else if (program != null) {
+                                requestAsyncTextureUpload(force = !program.hasColorTexture)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -228,7 +255,7 @@ open class SpatialLiveWallpaperService : WallpaperService() {
             }
             sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            isLowRamDevice = (getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
+            isLowRamDevice = DeviceHardwareProfile.detect(applicationContext).isLowRamDevice
             isPowerSaveActive = powerManager?.isPowerSaveMode == true
             activeSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
                 ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
@@ -263,13 +290,17 @@ open class SpatialLiveWallpaperService : WallpaperService() {
             }
 
             runCatching {
+                val screenFilter = IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                    addAction(Intent.ACTION_SCREEN_ON)
+                }
                 ContextCompat.registerReceiver(
                     applicationContext,
-                    screenOffReceiver,
-                    IntentFilter(Intent.ACTION_SCREEN_OFF),
+                    screenStateReceiver,
+                    screenFilter,
                     ContextCompat.RECEIVER_NOT_EXPORTED,
                 )
-                isScreenOffReceiverRegistered = true
+                isScreenStateReceiverRegistered = true
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -452,9 +483,9 @@ open class SpatialLiveWallpaperService : WallpaperService() {
                 runCatching { applicationContext.unregisterReceiver(powerSaveReceiver) }
                 isPowerSaveReceiverRegistered = false
             }
-            if (isScreenOffReceiverRegistered) {
-                runCatching { applicationContext.unregisterReceiver(screenOffReceiver) }
-                isScreenOffReceiverRegistered = false
+            if (isScreenStateReceiverRegistered) {
+                runCatching { applicationContext.unregisterReceiver(screenStateReceiver) }
+                isScreenStateReceiverRegistered = false
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val listener = thermalListener as? PowerManager.OnThermalStatusChangedListener
