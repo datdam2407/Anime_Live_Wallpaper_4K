@@ -588,7 +588,7 @@ private fun KuroWallAppRoot(
                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                 type = "image/*"
                                 putExtra(Intent.EXTRA_STREAM, contentUri)
-                                putExtra(Intent.EXTRA_SUBJECT, "event.title({event.partLabel})")
+                                putExtra(Intent.EXTRA_SUBJECT, event.title + " (" + event.partLabel + ")")
                                 putExtra(Intent.EXTRA_TEXT, "${event.title} — ${event.partLabel}")
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }

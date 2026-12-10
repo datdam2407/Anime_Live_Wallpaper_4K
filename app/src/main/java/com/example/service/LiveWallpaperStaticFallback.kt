@@ -71,7 +71,7 @@ object LiveWallpaperStaticFallback {
         val parent = videoFile.parentFile ?: File(".")
         if (!parent.exists()) parent.mkdirs()
         val base = videoFile.nameWithoutExtension.removeSuffix("_compat")
-        return File(parent, "basePOSTER_SUFFIX")
+        return File(parent, base + POSTER_SUFFIX)
     }
 
 
@@ -773,6 +773,8 @@ object LiveWallpaperStaticFallback {
             null
         }
     }
+
+
 
 
     internal fun computeInSampleSize(srcW: Int, srcH: Int, reqW: Int, reqH: Int): Int {

@@ -215,7 +215,7 @@ data class LiveFilterState(
     /** Text kept visible in the top search bar matching the active chip or query. */
     fun displayInputText(): String = when {
         !selectedCategory.isNullOrBlank() && selectedTags.isNotEmpty() ->
-            "selectedCategory.trim()#{selectedTags.first()}"
+            selectedCategory.trim() + " #" + selectedTags.first()
         !selectedCategory.isNullOrBlank() -> selectedCategory.trim()
         !selectedSeries.isNullOrBlank() -> selectedSeries.trim()
         selectedTags.isNotEmpty() -> "#${selectedTags.first()}"
@@ -244,7 +244,7 @@ data class LiveFilterState(
         val seriesPart = selectedSeries?.trim()?.lowercase().orEmpty()
         val tagsPart = selectedTags.sorted().joinToString(",")
         val qPart = query.trim().lowercase()
-        return "cat=catPart|ser=seriesPart|tags=tagsPart|q=qPart|color=$isColorSearch"
+        return "cat=" + catPart + "|ser=" + seriesPart + "|tags=" + tagsPart + "|q=" + qPart + "|color=" + isColorSearch
     }
 }
 

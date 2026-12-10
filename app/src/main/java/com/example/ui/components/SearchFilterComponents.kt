@@ -228,7 +228,7 @@ fun SearchSuggestionStrip(
     modifier: Modifier = Modifier,
 ) {
     val uniqueSuggestions = remember(suggestions) {
-        suggestions.distinctBy { "it.type.name:{it.query.lowercase()}" }
+        suggestions.distinctBy { it.type.name + ":" + it.query.lowercase() }
     }
 
 
@@ -249,7 +249,7 @@ fun SearchSuggestionStrip(
         ) {
             itemsIndexed(
                 items = uniqueSuggestions,
-                key = { _, item -> "item.type.name:{item.query.lowercase()}" },
+                key = { _, item -> item.type.name + ":" + item.query.lowercase() },
             ) { index, suggestion ->
                 val (icon, accentColor, containerColor) = when (suggestion.type) {
                     SearchSuggestionType.CATEGORY -> Triple(

@@ -234,7 +234,7 @@ internal fun queryFastPrebuiltSuggestions(
 
 
 
-        val dedupKey = "entry.type.name:{entry.query.lowercase()}"
+        val dedupKey = entry.type.name + ":" + entry.query.lowercase()
         if (!seenDedupKeys.add(dedupKey)) continue
         matched.add(
             MatchedEntry(

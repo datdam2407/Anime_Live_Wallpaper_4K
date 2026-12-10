@@ -42,7 +42,7 @@ data class AnimeSeriesPreview(
         } else {
             val thousands = remaining / 1000
             val tenths = (remaining % 1000) / 100
-            if (tenths == 0) "+${thousands}K" else "+thousands.{tenths}K"
+            if (tenths == 0) ("+" + thousands + "K") else ("+" + thousands + "." + tenths + "K")
         }
     }
 }

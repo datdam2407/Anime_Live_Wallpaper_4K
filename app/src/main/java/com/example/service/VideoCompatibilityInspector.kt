@@ -298,7 +298,7 @@ object VideoCompatibilityInspector {
         val filePath = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
         val dirPath = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
             .trimEnd(File.separatorChar)
-        return filePath == dirPath || filePath.startsWith("dirPath{File.separatorChar}")
+        return filePath == dirPath || filePath.startsWith(dirPath + File.separatorChar)
     }
 
 
@@ -350,7 +350,7 @@ object VideoCompatibilityInspector {
      */
     fun inspectVideoFile(file: File): VideoCompatibilityReport? {
         if (!file.exists() || file.length() <= 0L) return null
-        val cacheKey = "file.absolutePath:{file.lastModified()}:${file.length()}"
+        val cacheKey = file.absolutePath + ":" + file.lastModified() + ":" + file.length()
         synchronized(reportCache) {
             reportCache.get(cacheKey)?.let { return it }
         }

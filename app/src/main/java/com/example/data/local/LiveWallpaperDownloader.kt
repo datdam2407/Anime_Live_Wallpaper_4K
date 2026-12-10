@@ -112,7 +112,7 @@ class LiveWallpaperDownloader(
 
 
     fun getCompatLocalFile(wallpaperId: String): File =
-        File(storageDir, "sanitizeId(wallpaperId)COMPAT_SUFFIX.mp4")
+        File(storageDir, sanitizeId(wallpaperId) + COMPAT_SUFFIX + ".mp4")
 
 
 
@@ -185,7 +185,7 @@ class LiveWallpaperDownloader(
         val appContext = context.applicationContext
         val deviceProfile = DeviceHardwareProfile.detect(appContext)
         val safeId = sanitizeId(wallpaperId)
-        val compatTarget = File(storageDir, "safeIdCOMPAT_SUFFIX.mp4")
+        val compatTarget = File(storageDir, safeId + COMPAT_SUFFIX + ".mp4")
 
 
 
@@ -446,7 +446,7 @@ class LiveWallpaperDownloader(
             add(LiveWallpaperStaticFallback.ACTIVE_POSTER_FILENAME)
             if (keepBaseById != null) {
                 add("$keepBaseById.mp4")
-                add("keepBaseByIdCOMPAT_SUFFIX.mp4")
+                add(keepBaseById + COMPAT_SUFFIX + ".mp4")
                 add("${keepBaseById}_poster.jpg")
             }
             for (path in allKeepPaths) {
@@ -457,7 +457,7 @@ class LiveWallpaperDownloader(
                 val base = f.nameWithoutExtension.removeSuffix(COMPAT_SUFFIX).trim()
                 if (base.isNotEmpty()) {
                     add("$base.mp4")
-                    add("baseCOMPAT_SUFFIX.mp4")
+                    add(base + COMPAT_SUFFIX + ".mp4")
                     add("${base}_poster.jpg")
                 }
             }
@@ -506,7 +506,7 @@ class LiveWallpaperDownloader(
                 val base = f.nameWithoutExtension.removeSuffix(COMPAT_SUFFIX).trim()
                 if (base.isNotEmpty()) {
                     add("$base.mp4")
-                    add("baseCOMPAT_SUFFIX.mp4")
+                    add(base + COMPAT_SUFFIX + ".mp4")
                     add("${base}_poster.jpg")
                 }
             }

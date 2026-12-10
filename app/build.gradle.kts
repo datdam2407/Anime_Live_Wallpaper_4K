@@ -67,6 +67,8 @@ val prodAdMobNativeId = readEnvConfig("ADMOB_PROD_NATIVE_AD_UNIT_ID").orEmpty()
 val prodAdMobRewardedId = readEnvConfig("ADMOB_PROD_REWARDED_AD_UNIT_ID").orEmpty()
 
 
+
+
 val prodAdMobIdsSnapshot: Map<String, String> = linkedMapOf(
   "ADMOB_PROD_APP_ID" to prodAdMobAppId,
   "ADMOB_PROD_BANNER_AD_UNIT_ID" to prodAdMobBannerId,
@@ -74,6 +76,8 @@ val prodAdMobIdsSnapshot: Map<String, String> = linkedMapOf(
   "ADMOB_PROD_NATIVE_AD_UNIT_ID" to prodAdMobNativeId,
   "ADMOB_PROD_REWARDED_AD_UNIT_ID" to prodAdMobRewardedId,
 )
+
+
 
 
 tasks.matching { task ->
@@ -105,7 +109,7 @@ tasks.matching { task ->
       }
       if (value.contains(testPublisherPrefix)) {
         throw GradleException(
-          "Production AdMob key 'key'mustnotuseGoogle'stestpublisherprefix(testPublisherPrefix)."
+          "Production AdMob key '" + key + "' must not use Google's test publisher prefix (" + testPublisherPrefix + ")."
         )
       }
       val expectedRegex = if (key == "ADMOB_PROD_APP_ID") appIdRegex else unitIdRegex
@@ -116,7 +120,7 @@ tasks.matching { task ->
           "ca-app-pub-<16 digits>/<10 digits>"
         }
         throw GradleException(
-          "Production AdMob key 'key'hasinvalidformat'value' (expected $expectedFormat)."
+          "Production AdMob key '" + key + "' has invalid format '" + value + "' (expected " + expectedFormat + ")."
         )
       }
     }
@@ -124,11 +128,15 @@ tasks.matching { task ->
 }
 
 
+
+
 val releaseAdMobAppId = if (useProductionAdMob) prodAdMobAppId else testAdMobAppId
 val releaseAdMobBannerId = if (useProductionAdMob) prodAdMobBannerId else testAdMobBannerId
 val releaseAdMobInterstitialId = if (useProductionAdMob) prodAdMobInterstitialId else testAdMobInterstitialId
 val releaseAdMobNativeId = if (useProductionAdMob) prodAdMobNativeId else testAdMobNativeId
 val releaseAdMobRewardedId = if (useProductionAdMob) prodAdMobRewardedId else testAdMobRewardedId
+
+
 
 
 plugins {
@@ -141,9 +149,13 @@ plugins {
 }
 
 
+
+
 android {
   namespace = "com.kuroanimelivewallpapers.app"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
+
+
 
 
   defaultConfig {
@@ -154,8 +166,12 @@ android {
     versionName = "2.2.0"
 
 
+
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
+
+
 
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -175,6 +191,8 @@ android {
       keyPassword = "android"
     }
   }
+
+
 
 
   buildTypes {
@@ -234,9 +252,13 @@ android {
 }
 
 
+
+
 ksp {
   arg("room.schemaLocation", "$projectDir/schemas")
 }
+
+
 
 
 composeCompiler {
@@ -244,6 +266,8 @@ composeCompiler {
     layout.projectDirectory.file("compose_compiler_config.conf")
   )
 }
+
+
 
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
@@ -256,7 +280,11 @@ secrets {
 }
 
 
+
+
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+
+
 
 
 // Some unused dependencies are commented out below instead of being removed.
@@ -293,6 +321,8 @@ dependencies {
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:
   // implementation(libs.firebase.firestore)
+
+
 
 
   // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google

@@ -354,7 +354,7 @@ class StaticCatalogRepository(
                 runCatching {
                     Log.w(TAG, "jsDelivr CDN fetch failed (${cdnErr.message}), failing over to GitHub Raw")
                 }
-                val fallback = if (forceRefresh) "FALLBACKURL?t={clock()}" else FALLBACK_URL
+                val fallback = if (forceRefresh) (FALLBACK_URL + "?t=" + clock()) else FALLBACK_URL
                 executeRequest(url = fallback, forceNetwork = forceRefresh)
             }
         }
@@ -1265,7 +1265,7 @@ class StaticCatalogRepository(
             runCatching {
                 Log.w(TAG, "jsDelivr CDN stream failed (${cdnErr.message}), failing over to GitHub Raw")
             }
-            val fallback = if (forceNetwork) "FALLBACKURL?t={clock()}" else FALLBACK_URL
+            val fallback = if (forceNetwork) (FALLBACK_URL + "?t=" + clock()) else FALLBACK_URL
             executeStreamToCache(url = fallback, forceNetwork = forceNetwork, fileCache = fileCache)
         }
 

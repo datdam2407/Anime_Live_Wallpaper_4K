@@ -1076,7 +1076,7 @@ class WallpaperRepository(
         page: Int,
     ): String {
         val type = if (isLive) "live" else "static_v3"
-        return "type:{query.lowercase()}:filter.resolution.name:{filter.sort.name}:filter.ratio.name:ppage"
+        return listOf(type, query.lowercase(), filter.resolution.name, filter.sort.name, filter.ratio.name, "p" + page).joinToString(":")
     }
 
 

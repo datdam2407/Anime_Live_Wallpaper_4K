@@ -544,7 +544,7 @@ class AiWallpaperRepository(
 
 
 
-        val fallbackUrl = if (forceRefresh) "FALLBACKURL?t={clock()}" else FALLBACK_URL
+        val fallbackUrl = if (forceRefresh) (FALLBACK_URL + "?t=" + clock()) else FALLBACK_URL
         val fallback = runCatching {
             executeStreamedCatalogRequest(url = fallbackUrl, forceNetwork = forceRefresh)
         }.onFailure { err ->
