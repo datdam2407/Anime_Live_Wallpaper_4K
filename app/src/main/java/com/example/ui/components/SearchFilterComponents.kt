@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 
+
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -70,6 +72,8 @@ import com.example.ui.theme.PremiumGoldSurface
 import com.kuroanimelivewallpapers.app.R
 
 
+
+
 private val FALLBACK_LIVE_CATEGORIES = listOf(
     LiveTagChip(label = "Anime", query = "Anime", count = 0, type = FacetType.CATEGORY),
     LiveTagChip(label = "Games", query = "Games", count = 0, type = FacetType.CATEGORY),
@@ -78,6 +82,8 @@ private val FALLBACK_LIVE_CATEGORIES = listOf(
     LiveTagChip(label = "Sci-Fi", query = "Sci-Fi", count = 0, type = FacetType.CATEGORY),
     LiveTagChip(label = "Cars", query = "Cars", count = 0, type = FacetType.CATEGORY),
 )
+
+
 
 
 val STATIC_TAG_POOL = listOf(
@@ -114,8 +120,12 @@ val STATIC_TAG_POOL = listOf(
 )
 
 
+
+
 private fun staticTagChips(vararg names: String): List<LiveTagChip> =
     names.map { name -> LiveTagChip(label = "#$name", query = name, count = 0, type = FacetType.TAG) }
+
+
 
 
 /**
@@ -176,7 +186,11 @@ val STATIC_TAGS_BY_CATEGORY: Map<String, List<LiveTagChip>> = mapOf(
 )
 
 
+
+
 val CURATED_STATIC_TAGS = STATIC_TAG_POOL.take(10)
+
+
 
 
 fun getStaticTagCandidatePool(selectedCategory: String? = null): List<LiveTagChip> {
@@ -185,6 +199,8 @@ fun getStaticTagCandidatePool(selectedCategory: String? = null): List<LiveTagChi
         ?.takeIf { it.isNotEmpty() }
         ?: STATIC_TAG_POOL
 }
+
+
 
 
 fun rotateVerifiedTagChips(
@@ -203,6 +219,8 @@ fun rotateVerifiedTagChips(
 }
 
 
+
+
 @Composable
 fun SearchSuggestionStrip(
     suggestions: List<LiveSearchSuggestion>,
@@ -212,6 +230,8 @@ fun SearchSuggestionStrip(
     val uniqueSuggestions = remember(suggestions) {
         suggestions.distinctBy { "it.type.name:{it.query.lowercase()}" }
     }
+
+
 
 
     AnimatedVisibility(
@@ -255,6 +275,8 @@ fun SearchSuggestionStrip(
                 }
 
 
+
+
                 Surface(
                     onClick = { onSelectSuggestion(suggestion) },
                     color = containerColor,
@@ -293,6 +315,8 @@ fun SearchSuggestionStrip(
 }
 
 
+
+
 @Composable
 fun LiveCatalogFilterSection(
     filterState: LiveFilterState,
@@ -305,6 +329,8 @@ fun LiveCatalogFilterSection(
     modifier: Modifier = Modifier,
 ) {
     val isHome = filterState.isHome
+
+
 
 
     val categoryChips = remember(facets.categories, facets.totalWallpapers) {
@@ -329,6 +355,8 @@ fun LiveCatalogFilterSection(
         }
     }
     val liveTagsCd = stringResource(id = R.string.live_tags_section_cd)
+
+
 
 
     Column(
@@ -379,6 +407,8 @@ fun LiveCatalogFilterSection(
                 }
 
 
+
+
                 items(
                     items = categoryChips,
                     key = { "cat_${it.query.lowercase()}" },
@@ -414,6 +444,8 @@ fun LiveCatalogFilterSection(
             }
 
 
+
+
             Spacer(modifier = Modifier.width(6.dp))
             IconButton(
                 onClick = onRefresh,
@@ -428,6 +460,8 @@ fun LiveCatalogFilterSection(
                 )
             }
         }
+
+
 
 
         // Row 2: Contextual #Tags Chips (strictly verified count > 0 for selected Category / catalog)
@@ -469,6 +503,8 @@ fun LiveCatalogFilterSection(
         }
 
 
+
+
         // Hide the "X matches" bar when filtering by Category or Tag chips to avoid
         // conflicting counts during paginated scrolling; keep it only for free-text / series searches.
         if (!isHome && !filterState.isChipFilterActive && resultCount != null) {
@@ -481,6 +517,8 @@ fun LiveCatalogFilterSection(
         }
     }
 }
+
+
 
 
 @Composable
@@ -530,6 +568,8 @@ fun StaticCatalogFilterSection(
         }
     }
     val staticTagsCd = stringResource(id = R.string.static_tags_section_cd)
+
+
 
 
     Column(
@@ -618,6 +658,8 @@ fun StaticCatalogFilterSection(
         }
 
 
+
+
         // Row 2: Strictly API-verified Category-Contextual #Tags for Static 4K Artworks (count > 0 only)
         if (staticTags.isNotEmpty()) {
             Row(
@@ -657,6 +699,8 @@ fun StaticCatalogFilterSection(
         }
 
 
+
+
         // Completely hide the "X matches" count bar whenever filtering by Category or Tag chips.
         // Only show a clean non-counted Clear bar for typed free-text searches.
         if (filterState.isSearchQueryOnly) {
@@ -669,6 +713,8 @@ fun StaticCatalogFilterSection(
         }
     }
 }
+
+
 
 
 @Composable
@@ -704,6 +750,8 @@ private fun ClickableTagPill(
         }
     }
 }
+
+
 
 
 @Composable

@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 
+
+
 import android.util.Log
 import com.example.core.util.UserFacingErrorMapper
 import com.example.data.local.FileWallpaperLocalCache
@@ -43,6 +45,8 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 
+
+
 /**
  * Manages the dedicated AI Art Wallpapers catalog (`ai_wallpapers_v1.json`) from:
  * - Primary CDN: jsDelivr
@@ -67,6 +71,8 @@ class AiWallpaperRepository(
     )
 
 
+
+
     companion object {
         private const val TAG = "AiWallpaperRepo"
         const val CDN_URL =
@@ -78,8 +84,12 @@ class AiWallpaperRepository(
         private val TOKEN_SPLIT_REGEX = Regex("[^a-z0-9]+")
 
 
+
+
         private val moshi: Moshi by lazy { Moshi.Builder().build() }
         private val responseAdapter by lazy { moshi.adapter(AiCatalogResponse::class.java) }
+
+
 
 
         fun defaultFastAiClient(): OkHttpClient {
@@ -96,6 +106,8 @@ class AiWallpaperRepository(
         }
 
 
+
+
         internal fun extractUrlFileHashKey(url: String?): String? {
             val clean = url?.trim()?.substringBefore('?')?.substringBefore('#')?.trimEnd('/') ?: return null
             if (clean.isEmpty()) return null
@@ -107,54 +119,82 @@ class AiWallpaperRepository(
     }
 
 
+
+
     private val hydrationMutex = Mutex()
     private val fetchMutex = Mutex()
+
+
 
 
     @Volatile
     private var isDiskHydrated: Boolean = false
 
 
+
+
     @Volatile
     private var lastFetchedAtMs: Long = Long.MIN_VALUE
+
+
 
 
     @Volatile
     private var rawItems: List<AppWallpaper> = emptyList()
 
 
+
+
     @Volatile
     private var cachedTitleIndex: List<TitleIndexEntry> = emptyList()
+
+
 
 
     @Volatile
     private var cachedFullSuggestionIndex: List<PrebuiltSuggestionEntry> = emptyList()
 
 
+
+
     @Volatile
     private var cachedIndexedTitleItems: List<IndexedTitleItem<AppWallpaper>> = emptyList()
+
+
 
 
     private val _items = MutableStateFlow<List<AppWallpaper>>(emptyList())
     val items: StateFlow<List<AppWallpaper>> = _items.asStateFlow()
 
 
+
+
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+
+
 
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
 
+
+
     val hasItemsInMemory: Boolean
         get() = rawItems.isNotEmpty()
+
+
 
 
     fun getCachedWallpapers(): List<AppWallpaper> = rawItems
 
 
+
+
     fun findById(id: String): AppWallpaper? = rawItems.firstOrNull { it.id == id }
+
+
 
 
     /**
@@ -175,10 +215,14 @@ class AiWallpaperRepository(
         }
 
 
+
+
         fetchMutex.withLock {
             if (!forceRefresh && rawItems.isNotEmpty() && isCacheFresh()) {
                 return@withLock rawItems
             }
+
+
 
 
             _isLoading.value = true
@@ -208,6 +252,8 @@ class AiWallpaperRepository(
     }
 
 
+
+
     /**
      * Ultra-fast (<5ms) title-only autocomplete over the pre-built RAM Title Index
      * (`ai_wallpapers_v1.json`), used by unified SearchScreen suggestions.
@@ -224,6 +270,8 @@ class AiWallpaperRepository(
     }
 
 
+
+
     /**
      * Ultra-fast O(N) title-only search directly over the pre-computed RAM index
      * without running Regex/Normalizer per item.
@@ -234,6 +282,8 @@ class AiWallpaperRepository(
             rawQuery = rawQuery,
         )
     }
+
+
 
 
     /**
@@ -253,6 +303,8 @@ class AiWallpaperRepository(
     }
 
 
+
+
     private fun updateInMemoryItems(items: List<AppWallpaper>) {
         val (titleIndex, indexedItems) = buildTitleIndexSnapshot(items) { it.title }
         val fullIndex = buildFullSuggestionIndex(items, titleIndex)
@@ -264,6 +316,8 @@ class AiWallpaperRepository(
     }
 
 
+
+
     private fun buildFullSuggestionIndex(
         items: List<AppWallpaper>,
         titleIndex: List<TitleIndexEntry>,
@@ -271,6 +325,8 @@ class AiWallpaperRepository(
         if (items.isEmpty()) return emptyList()
         val entries = ArrayList<PrebuiltSuggestionEntry>(titleIndex.size + 64)
         val seenTagKeys = HashSet<String>()
+
+
 
 
         for (titleEntry in titleIndex) {
@@ -285,6 +341,8 @@ class AiWallpaperRepository(
                 ),
             )
         }
+
+
 
 
         val recurringKeywords = extractRecurringTitleKeywords(
@@ -305,6 +363,8 @@ class AiWallpaperRepository(
                 ),
             )
         }
+
+
 
 
         val toneCounts = LinkedHashMap<String, Int>()
@@ -332,6 +392,8 @@ class AiWallpaperRepository(
     }
 
 
+
+
     /**
      * Filters in-memory AI Art wallpapers by sanitized `title`, `tone`, `category` (`ai`, `ai art`),
      * `precomputedSearchKey`, and [ColorBucketMask] derived from `dominantColor` + `tone`
@@ -343,11 +405,15 @@ class AiWallpaperRepository(
         if (cleaned.isEmpty() || source.isEmpty()) return source
 
 
+
+
         val fullLower = cleaned.lowercase()
         val fullColorMask = ColorBucketMask.maskForColorQuery(fullLower)
         val tokens = fullLower.split(TOKEN_SPLIT_REGEX)
             .filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return source
+
+
 
 
         return source.filter { item ->
@@ -366,9 +432,13 @@ class AiWallpaperRepository(
             }
 
 
+
+
             if (fullColorMask != 0 && (itemColorMask and fullColorMask) != 0) {
                 return@filter true
             }
+
+
 
 
             tokens.all { tokenLower ->
@@ -392,6 +462,8 @@ class AiWallpaperRepository(
     }
 
 
+
+
     fun prefetchCatalog(scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
             hydrateFromDiskIfNeeded()
@@ -401,6 +473,8 @@ class AiWallpaperRepository(
             getAiWallpapers(forceRefresh = false)
         }
     }
+
+
 
 
     suspend fun hydrateFromDiskIfNeeded(): Boolean = withContext(Dispatchers.IO) {
@@ -424,6 +498,8 @@ class AiWallpaperRepository(
             }
 
 
+
+
             isDiskHydrated = true
             if (parsed.isNotEmpty()) {
                 val cachedAt = runCatching { localCache.getLastUpdatedAtMs() }.getOrDefault(Long.MIN_VALUE)
@@ -440,10 +516,14 @@ class AiWallpaperRepository(
     }
 
 
+
+
     internal fun isCacheFresh(nowMs: Long = clock()): Boolean {
         val fetched = lastFetchedAtMs
         return fetched != Long.MIN_VALUE && (nowMs - fetched) in 0L until CATALOG_FRESH_TTL_MS
     }
+
+
 
 
     private suspend fun fetchRemoteCatalogWithError(
@@ -462,6 +542,8 @@ class AiWallpaperRepository(
         if (!primary.isNullOrEmpty()) return primary to null
 
 
+
+
         val fallbackUrl = if (forceRefresh) "FALLBACKURL?t={clock()}" else FALLBACK_URL
         val fallback = runCatching {
             executeStreamedCatalogRequest(url = fallbackUrl, forceNetwork = forceRefresh)
@@ -474,6 +556,8 @@ class AiWallpaperRepository(
         }.getOrNull()
         return if (!fallback.isNullOrEmpty()) fallback to null else null to lastErr
     }
+
+
 
 
     private suspend fun executeStreamedCatalogRequest(
@@ -500,6 +584,8 @@ class AiWallpaperRepository(
     }
 
 
+
+
     private fun parseFromBufferedSource(source: BufferedSource): List<AppWallpaper> {
         val response = source.use { buffered ->
             runCatching { responseAdapter.fromJson(buffered) }.getOrNull()
@@ -508,11 +594,15 @@ class AiWallpaperRepository(
     }
 
 
+
+
     internal fun parseJson(rawJson: String): List<AppWallpaper> {
         if (!rawJson.trimStart().startsWith("{")) return emptyList()
         val response = runCatching { responseAdapter.fromJson(rawJson) }.getOrNull() ?: return emptyList()
         return mapDtosToDeduplicatedItems(response.resolvedWallpapers)
     }
+
+
 
 
     private fun mapDtosToDeduplicatedItems(dtos: List<AiWallpaperDto>): List<AppWallpaper> {

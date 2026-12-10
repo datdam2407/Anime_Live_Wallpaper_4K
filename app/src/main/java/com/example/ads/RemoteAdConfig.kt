@@ -1,6 +1,8 @@
 package com.example.ads
 
 
+
+
 import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.Immutable
@@ -17,6 +19,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
+
+
 
 
 /**
@@ -43,10 +47,14 @@ data class RemoteInterstitialTriggers(
                 -> applyStatic
 
 
+
+
             "apply_live",
             "apply_live_wallpaper",
             "apply_spatial_3d_wallpaper",
                 -> applyLive
+
+
 
 
             "spatial_3d",
@@ -54,14 +62,20 @@ data class RemoteInterstitialTriggers(
                 -> spatial3d
 
 
+
+
             "matching",
             "open_matching_tab",
                 -> matching
 
 
+
+
             "rating",
             "open_rating_tab",
                 -> rating
+
+
 
 
             "discover_3d",
@@ -70,9 +84,13 @@ data class RemoteInterstitialTriggers(
                 -> discover3d
 
 
+
+
             "collection_matching",
             "open_collection_matching",
                 -> collectionMatching
+
+
 
 
             else -> true
@@ -80,8 +98,12 @@ data class RemoteInterstitialTriggers(
     }
 
 
+
+
     companion object {
         val ALL_ENABLED = RemoteInterstitialTriggers()
+
+
 
 
         fun fromJson(rawJson: String?): RemoteInterstitialTriggers {
@@ -101,6 +123,8 @@ data class RemoteInterstitialTriggers(
         }
 
 
+
+
         private fun JSONObject.optBooleanSafe(key: String, defaultValue: Boolean): Boolean {
             if (!has(key) || isNull(key)) return defaultValue
             return when (val value = opt(key)) {
@@ -115,6 +139,8 @@ data class RemoteInterstitialTriggers(
         }
     }
 }
+
+
 
 
 /**
@@ -144,37 +170,55 @@ data class RemoteAdConfig(
         get() = adsMasterEnabled && bannerEnabled
 
 
+
+
     val isNativeActive: Boolean
         get() = adsMasterEnabled && nativeEnabled
+
+
 
 
     val isRewardedActive: Boolean
         get() = adsMasterEnabled && rewardedEnabled
 
 
+
+
     val isInterstitialActive: Boolean
         get() = adsMasterEnabled && interstitialEnabled
+
+
 
 
     val interstitialCooldownMs: Long
         get() = interstitialCooldownSec * 1_000L
 
 
+
+
     val afterRewardedGapMs: Long
         get() = interstitialAfterRewardedSec * 1_000L
+
+
 
 
     val firstInstallGraceMs: Long
         get() = interstitialFirstInstallGraceSec * 1_000L
 
 
+
+
     val sessionWarmupMs: Long
         get() = interstitialSessionWarmupSec * 1_000L
+
+
 
 
     fun isTriggerEnabled(triggerName: String): Boolean {
         return isInterstitialActive && interstitialTriggers.isTriggerEnabled(triggerName)
     }
+
+
 
 
     companion object {
@@ -193,6 +237,8 @@ data class RemoteAdConfig(
         const val KEY_INTERSTITIAL_TRIGGERS_JSON = "interstitial_triggers_json"
         const val KEY_NATIVE_GRID_INTERVAL = "native_grid_interval"
         const val KEY_DETAIL_PAGER_NATIVE_INTERVAL = "detail_pager_native_interval"
+
+
 
 
         const val MIN_INTERSTITIAL_COOLDOWN_SEC = 60L
@@ -215,7 +261,11 @@ data class RemoteAdConfig(
         const val MAX_DETAIL_PAGER_NATIVE_INTERVAL = 20L
 
 
+
+
         val DEFAULT = RemoteAdConfig()
+
+
 
 
         /**
@@ -259,6 +309,8 @@ data class RemoteAdConfig(
                     .toInt(),
             )
         }
+
+
 
 
         /**
@@ -308,6 +360,8 @@ data class RemoteAdConfig(
 }
 
 
+
+
 /**
  * Manages Firebase Remote Config lifecycle for AdMob flags & thresholds.
  *
@@ -324,16 +378,24 @@ class RemoteAdConfigManager(
     private val initLock = Any()
 
 
+
+
     @Volatile
     private var remoteConfigInstance: FirebaseRemoteConfig? = null
+
+
 
 
     private val _config = MutableStateFlow(RemoteAdConfig.DEFAULT)
     val config: StateFlow<RemoteAdConfig> = _config.asStateFlow()
 
 
+
+
     val current: RemoteAdConfig
         get() = _config.value
+
+
 
 
     private fun resolveRemoteConfig(): FirebaseRemoteConfig? {
@@ -362,6 +424,8 @@ class RemoteAdConfigManager(
             }.getOrNull()
         }
     }
+
+
 
 
     /**
@@ -399,6 +463,8 @@ class RemoteAdConfigManager(
     }
 
 
+
+
     private fun refreshFromSnapshot(rc: FirebaseRemoteConfig): RemoteAdConfig {
         val parsed = runCatching {
             RemoteAdConfig.parseWithDefaults(
@@ -433,9 +499,13 @@ class RemoteAdConfigManager(
     }
 
 
+
+
     internal fun setConfigForTest(newConfig: RemoteAdConfig) {
         _config.value = newConfig
     }
+
+
 
 
     companion object {

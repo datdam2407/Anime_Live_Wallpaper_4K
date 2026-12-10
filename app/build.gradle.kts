@@ -3,6 +3,8 @@ import java.io.StringReader
 import java.util.Properties
 
 
+
+
 fun parsePropertiesText(content: String?): Map<String, String> {
   if (content.isNullOrBlank()) return emptyMap()
   val props = Properties()
@@ -13,12 +15,16 @@ fun parsePropertiesText(content: String?): Map<String, String> {
 }
 
 
+
+
 val envFileProps: Map<String, String> = parsePropertiesText(
   providers.fileContents(rootProject.layout.projectDirectory.file(".env")).asText.orNull
 )
 val localProps: Map<String, String> = parsePropertiesText(
   providers.fileContents(rootProject.layout.projectDirectory.file("local.properties")).asText.orNull
 )
+
+
 
 
 fun readEnvConfig(key: String): String? {
@@ -32,6 +38,8 @@ fun readEnvConfig(key: String): String? {
 }
 
 
+
+
 val googleTestAdMobPublisherId = "3940256099942544"
 val testAdMobAppId = "ca-app-pub-$googleTestAdMobPublisherId~3347511713"
 val testAdMobBannerId = "ca-app-pub-$googleTestAdMobPublisherId/9214589741"
@@ -40,12 +48,16 @@ val testAdMobNativeId = "ca-app-pub-$googleTestAdMobPublisherId/2247696110"
 val testAdMobRewardedId = "ca-app-pub-$googleTestAdMobPublisherId/5224354917"
 
 
+
+
 val useProductionAdMob =
   readEnvConfig("ADMOB_USE_PRODUCTION_IDS").equals("true", ignoreCase = true) ||
           readEnvConfig("ADMOB_USE_PROD").equals("true", ignoreCase = true)
 val allowTestIdsForClosedTest = readEnvConfig("ADMOB_ALLOW_TEST_IDS_FOR_CLOSED_TEST").equals("true", ignoreCase = true)
 val adMobTestDeviceIds = readEnvConfig("ADMOB_TEST_DEVICE_IDS").orEmpty()
 val umpDebugGeographyEea = readEnvConfig("UMP_DEBUG_GEOGRAPHY_EEA").equals("true", ignoreCase = true)
+
+
 
 
 val prodAdMobAppId = readEnvConfig("ADMOB_PROD_APP_ID").orEmpty()
@@ -191,7 +203,8 @@ android {
       buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", "\"$adMobTestDeviceIds\"")
       buildConfigField("boolean", "UMP_DEBUG_GEOGRAPHY_EEA", "$umpDebugGeographyEea")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-     // signingConfig = signingConfigs.getByName("debugConfig")
+      // AI Studio.
+      //signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
   compileOptions {

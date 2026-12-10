@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 
+
+
 import android.util.Log
 import com.example.core.util.UserFacingErrorMapper
 import com.example.data.local.FileWallpaperLocalCache
@@ -41,6 +43,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 
+
+
 /**
  * Manages the real Double Wallpapers catalog (`double_wallpapers_v1.json`, 204+ pairs) from:
  * - Primary CDN: jsDelivr
@@ -67,6 +71,8 @@ class DoubleWallpaperRepository(
     )
 
 
+
+
     companion object {
         private const val TAG = "DoubleWallpaperRepo"
         const val CDN_URL =
@@ -78,8 +84,12 @@ class DoubleWallpaperRepository(
         private val TOKEN_SPLIT_REGEX = Regex("\\s+")
 
 
+
+
         private val moshi: Moshi by lazy { Moshi.Builder().build() }
         private val responseAdapter by lazy { moshi.adapter(DoubleCatalogResponse::class.java) }
+
+
 
 
         fun defaultFastDoubleClient(): OkHttpClient {
@@ -96,6 +106,8 @@ class DoubleWallpaperRepository(
         }
 
 
+
+
         private fun normalizedMediaFileKey(url: String): String {
             return url.trim()
                 .substringBefore('?')
@@ -105,14 +117,20 @@ class DoubleWallpaperRepository(
         }
 
 
+
+
         private val bestComparator = Comparator<DoubleWallpaperItem> { a, b ->
             val aDark = if (a.tone.equals("dark", ignoreCase = true)) 0 else 1
             val bDark = if (b.tone.equals("dark", ignoreCase = true)) 0 else 1
             if (aDark != bDark) return@Comparator aDark - bDark
 
 
+
+
             val sizeCmp = b.sizeMb.compareTo(a.sizeMb)
             if (sizeCmp != 0) return@Comparator sizeCmp
+
+
 
 
             val aPixels = a.width.toLong() * a.height.toLong()
@@ -121,53 +139,79 @@ class DoubleWallpaperRepository(
             if (pixelCmp != 0) return@Comparator pixelCmp
 
 
+
+
             a.id.compareTo(b.id)
         }
     }
+
+
 
 
     private val hydrationMutex = Mutex()
     private val fetchMutex = Mutex()
 
 
+
+
     @Volatile
     private var isDiskHydrated: Boolean = false
+
+
 
 
     @Volatile
     private var lastFetchedAtMs: Long = Long.MIN_VALUE
 
 
+
+
     @Volatile
     private var rawItems: List<DoubleWallpaperItem> = emptyList()
+
+
 
 
     @Volatile
     private var cachedTitleIndex: List<TitleIndexEntry> = emptyList()
 
 
+
+
     @Volatile
     private var cachedIndexedTitleItems: List<IndexedTitleItem<DoubleWallpaperItem>> = emptyList()
+
+
 
 
     private val _popularItems = MutableStateFlow<List<DoubleWallpaperItem>>(emptyList())
     val popularItems: StateFlow<List<DoubleWallpaperItem>> = _popularItems.asStateFlow()
 
 
+
+
     private val _bestItems = MutableStateFlow<List<DoubleWallpaperItem>>(emptyList())
     val bestItems: StateFlow<List<DoubleWallpaperItem>> = _bestItems.asStateFlow()
+
+
 
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
 
+
+
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
 
+
+
     val hasItemsInMemory: Boolean
         get() = rawItems.isNotEmpty()
+
+
 
 
     fun getItemsForMode(mode: DoubleFilterMode): List<DoubleWallpaperItem> = when (mode) {
@@ -176,9 +220,13 @@ class DoubleWallpaperRepository(
     }
 
 
+
+
     fun findById(id: String): DoubleWallpaperItem? {
         return rawItems.firstOrNull { it.id == id }
     }
+
+
 
 
     /**
@@ -197,6 +245,8 @@ class DoubleWallpaperRepository(
     }
 
 
+
+
     /**
      * Filters the precomputed [popularItems] or [bestItems] directly in RAM by `title`
      * (supporting multi-token AND + [toSearchKey]). When [titleOnly] is true (used by
@@ -212,10 +262,14 @@ class DoubleWallpaperRepository(
         if (cleaned.isEmpty() || source.isEmpty()) return source
 
 
+
+
         val tokens = cleaned.split(TOKEN_SPLIT_REGEX)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return source
+
+
 
 
         return source.filter { item ->
@@ -234,6 +288,8 @@ class DoubleWallpaperRepository(
     }
 
 
+
+
     fun prefetchCatalog(scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
             hydrateFromDiskIfNeeded()
@@ -243,6 +299,8 @@ class DoubleWallpaperRepository(
             loadDoubleWallpapers(forceRefresh = false)
         }
     }
+
+
 
 
     /**
@@ -271,6 +329,8 @@ class DoubleWallpaperRepository(
             }
 
 
+
+
             isDiskHydrated = true
             if (parsed.isNotEmpty()) {
                 val cachedAt = runCatching { localCache.getLastUpdatedAtMs() }.getOrDefault(Long.MIN_VALUE)
@@ -285,6 +345,8 @@ class DoubleWallpaperRepository(
             }
         }
     }
+
+
 
 
     /**
@@ -302,10 +364,14 @@ class DoubleWallpaperRepository(
         }
 
 
+
+
         fetchMutex.withLock {
             if (!forceRefresh && rawItems.isNotEmpty() && isCacheFresh()) {
                 return@withLock _popularItems.value
             }
+
+
 
 
             if (rawItems.isEmpty()) {
@@ -339,10 +405,14 @@ class DoubleWallpaperRepository(
     }
 
 
+
+
     internal fun isCacheFresh(nowMs: Long = clock()): Boolean {
         val fetched = lastFetchedAtMs
         return fetched != Long.MIN_VALUE && (nowMs - fetched) in 0L until CATALOG_FRESH_TTL_MS
     }
+
+
 
 
     private suspend fun publishComputedLists(
@@ -365,6 +435,8 @@ class DoubleWallpaperRepository(
     }
 
 
+
+
     private suspend fun fetchRemoteCatalogWithError(
         forceRefresh: Boolean,
     ): Pair<List<DoubleWallpaperItem>?, Throwable?> {
@@ -381,6 +453,8 @@ class DoubleWallpaperRepository(
         if (!primary.isNullOrEmpty()) return primary to null
 
 
+
+
         val fallbackUrl = if (forceRefresh) "FALLBACKURL?t={clock()}" else FALLBACK_URL
         val fallback = runCatching {
             executeStreamedCatalogRequest(url = fallbackUrl, forceNetwork = forceRefresh)
@@ -393,6 +467,8 @@ class DoubleWallpaperRepository(
         }.getOrNull()
         return if (!fallback.isNullOrEmpty()) fallback to null else null to lastErr
     }
+
+
 
 
     private suspend fun executeStreamedCatalogRequest(
@@ -419,12 +495,16 @@ class DoubleWallpaperRepository(
     }
 
 
+
+
     private fun parseFromBufferedSource(source: BufferedSource): List<DoubleWallpaperItem> {
         val response = source.use { buffered ->
             runCatching { responseAdapter.fromJson(buffered) }.getOrNull()
         } ?: return emptyList()
         return mapDtosToDeduplicatedItems(response.resolvedItems)
     }
+
+
 
 
     internal fun parseJson(rawJson: String): List<DoubleWallpaperItem> {
@@ -434,11 +514,15 @@ class DoubleWallpaperRepository(
     }
 
 
+
+
     private fun mapDtosToDeduplicatedItems(dtos: List<DoubleWallpaperDto>): List<DoubleWallpaperItem> {
         if (dtos.isEmpty()) return emptyList()
         val seenIds = HashSet<String>(dtos.size)
         val seenLockFiles = HashSet<String>(dtos.size)
         val result = ArrayList<DoubleWallpaperItem>(dtos.size)
+
+
 
 
         dtos.forEachIndexed { index, dto ->

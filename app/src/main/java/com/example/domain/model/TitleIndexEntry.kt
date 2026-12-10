@@ -1,7 +1,11 @@
 package com.example.domain.model
 
 
+
+
 import androidx.compose.runtime.Immutable
+
+
 
 
 /**
@@ -16,6 +20,8 @@ data class TitleIndexEntry(
     val searchKey: String,
     val count: Int,
 )
+
+
 
 
 /**
@@ -34,6 +40,8 @@ data class PrebuiltSuggestionEntry(
 )
 
 
+
+
 /**
  * Per-item pre-computed clean title fields stored alongside [TitleIndexEntry] so title-only
  * in-memory search executes in O(N) without calling Regex/Normalizer per item.
@@ -43,6 +51,8 @@ internal data class IndexedTitleItem<T>(
     val lowerTitle: String,
     val searchKey: String,
 )
+
+
 
 
 /**
@@ -56,9 +66,13 @@ internal fun <T> buildTitleIndexSnapshot(
     if (items.isEmpty()) return emptyList<TitleIndexEntry>() to emptyList()
 
 
+
+
     val indexedItems = ArrayList<IndexedTitleItem<T>>(items.size)
     // Map lowerTitle -> (canonical cleanTitle, searchKey, count)
     val grouped = LinkedHashMap<String, Triple<String, String, Int>>()
+
+
 
 
     for (item in items) {
@@ -85,6 +99,8 @@ internal fun <T> buildTitleIndexSnapshot(
     }
 
 
+
+
     val entries = ArrayList<TitleIndexEntry>(grouped.size)
     for ((lowerTitle, triple) in grouped) {
         entries.add(
@@ -102,6 +118,8 @@ internal fun <T> buildTitleIndexSnapshot(
     )
     return entries to indexedItems
 }
+
+
 
 
 /**
@@ -129,12 +147,16 @@ internal fun splitQueryTokensFast(lowerQuery: String): List<String> {
 }
 
 
+
+
 internal fun defaultPrebuiltTypePriority(type: SearchSuggestionType): Int = when (type) {
     SearchSuggestionType.SERIES -> 4
     SearchSuggestionType.CATEGORY -> 3
     SearchSuggestionType.TAG -> 2
     SearchSuggestionType.TITLE -> 1
 }
+
+
 
 
 /**
@@ -156,6 +178,8 @@ internal fun queryFastPrebuiltSuggestions(
     if (cleaned.isEmpty()) return emptyList()
 
 
+
+
     val queryLower = cleaned.lowercase()
     val queryKey = cleaned.toSearchKey()
     val tokens = splitQueryTokensFast(queryLower)
@@ -167,6 +191,8 @@ internal fun queryFastPrebuiltSuggestions(
     }
 
 
+
+
     data class MatchedEntry(
         val entry: PrebuiltSuggestionEntry,
         val matchTier: Int,
@@ -174,8 +200,12 @@ internal fun queryFastPrebuiltSuggestions(
     )
 
 
+
+
     val matched = ArrayList<MatchedEntry>(minOf(limit * 4, 64))
     val seenDedupKeys = HashSet<String>(minOf(limit * 4, 64))
+
+
 
 
     for (entry in index) {
@@ -183,6 +213,8 @@ internal fun queryFastPrebuiltSuggestions(
         val lower = entry.lowerLabel
         if (lower.isEmpty()) continue
         val key = entry.searchKey
+
+
 
 
         val matchTier = when {
@@ -200,6 +232,8 @@ internal fun queryFastPrebuiltSuggestions(
         }
 
 
+
+
         val dedupKey = "entry.type.name:{entry.query.lowercase()}"
         if (!seenDedupKeys.add(dedupKey)) continue
         matched.add(
@@ -212,7 +246,11 @@ internal fun queryFastPrebuiltSuggestions(
     }
 
 
+
+
     if (matched.isEmpty()) return emptyList()
+
+
 
 
     matched.sortWith(
@@ -221,6 +259,8 @@ internal fun queryFastPrebuiltSuggestions(
             .thenByDescending { it.entry.count }
             .thenBy { it.entry.lowerLabel },
     )
+
+
 
 
     val result = ArrayList<LiveSearchSuggestion>(minOf(limit, matched.size))
@@ -240,6 +280,8 @@ internal fun queryFastPrebuiltSuggestions(
 }
 
 
+
+
 /**
  * O(N) autocomplete over a pre-built [TitleIndexEntry] list with ZERO per-item Regex/Normalizer.
  * Prioritizes `exact` > `startsWith` > `contains` while preserving pre-sorted popularity order.
@@ -254,6 +296,8 @@ internal fun queryFastTitleSuggestions(
     if (cleaned.isEmpty()) return emptyList()
 
 
+
+
     val queryLower = cleaned.lowercase()
     val queryKey = cleaned.toSearchKey()
     val tokens = splitQueryTokensFast(queryLower)
@@ -265,9 +309,13 @@ internal fun queryFastTitleSuggestions(
     }
 
 
+
+
     val exact = ArrayList<LiveSearchSuggestion>(4)
     val startsWith = ArrayList<LiveSearchSuggestion>(limit)
     val contains = ArrayList<LiveSearchSuggestion>(limit)
+
+
 
 
     for (entry in index) {
@@ -319,6 +367,8 @@ internal fun queryFastTitleSuggestions(
     }
 
 
+
+
     val result = ArrayList<LiveSearchSuggestion>(limit)
     for (s in exact) {
         if (result.size >= limit) return result
@@ -336,6 +386,8 @@ internal fun queryFastTitleSuggestions(
 }
 
 
+
+
 /**
  * O(N) title-only filtering directly in RAM over pre-computed [IndexedTitleItem] entries.
  * Supports exact cleanTitle matches, prefix matches, substring matches, and multi-token AND.
@@ -350,6 +402,8 @@ internal fun <T> filterIndexedTitlesInMemory(
     if (cleaned.isEmpty()) return emptyList()
 
 
+
+
     val queryLower = cleaned.lowercase()
     val queryKey = cleaned.toSearchKey()
     val tokens = splitQueryTokensFast(queryLower)
@@ -361,15 +415,21 @@ internal fun <T> filterIndexedTitlesInMemory(
     }
 
 
+
+
     val exactMatches = ArrayList<T>()
     val startsWithMatches = ArrayList<T>()
     val containsMatches = ArrayList<T>()
+
+
 
 
     for (entry in indexedItems) {
         val lower = entry.lowerTitle
         if (lower.isEmpty()) continue
         val key = entry.searchKey
+
+
 
 
         when {
@@ -387,6 +447,8 @@ internal fun <T> filterIndexedTitlesInMemory(
             }
         }
     }
+
+
 
 
     if (exactMatches.isEmpty() && startsWithMatches.isEmpty() && containsMatches.isEmpty()) {

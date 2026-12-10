@@ -1,10 +1,14 @@
 package com.example.domain.model
 
 
+
+
 import androidx.compose.runtime.Immutable
 import com.example.data.remote.StaticCatalogItemDto
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
+
+
 
 
 enum class MatchingFilterTab(
@@ -16,6 +20,8 @@ enum class MatchingFilterTab(
     COUPLE("Couple", "couple"),
     TWO_FRIENDS("2 Friends", "2_friends"),
     THREE_FRIENDS("3 Friends", "3_friends");
+
+
 
 
     companion object {
@@ -31,12 +37,16 @@ enum class MatchingFilterTab(
 }
 
 
+
+
 @Immutable
 data class MatchingPart(
     val label: String,
     val thumbUrl: String,
     val fullUrl: String,
 )
+
+
 
 
 @Immutable
@@ -63,8 +73,12 @@ data class MatchingWallpaperItem(
         }
 
 
+
+
     val groupDisplayLabel: String
         get() = MatchingFilterTab.displayLabelForGroupType(groupType)
+
+
 
 
     fun hasTag(tagKey: String): Boolean {
@@ -74,10 +88,14 @@ data class MatchingWallpaperItem(
     }
 
 
+
+
     fun isFavoritedIn(favoriteIds: Set<String>): Boolean {
         if ("matching_$id" in favoriteIds || id in favoriteIds) return true
         return parts.indices.any { idx -> "matching_idp{idx + 1}" in favoriteIds }
     }
+
+
 
 
     /**
@@ -116,6 +134,8 @@ data class MatchingWallpaperItem(
     }
 
 
+
+
     /**
      * Converts a single part of this Matching set into an [AppWallpaper] so it can open
      * directly inside `SetupWallpaperScreen`, be saved via `MediaDownloadManager`, or
@@ -152,6 +172,8 @@ data class MatchingWallpaperItem(
     }
 
 
+
+
     companion object {
         fun encodeExtraParts(extraParts: List<MatchingPart>): String {
             return extraParts.mapNotNull { p ->
@@ -160,6 +182,8 @@ data class MatchingWallpaperItem(
                 if (thumb.isBlank() && full.isBlank()) null else "thumb::full"
             }.joinToString("|")
         }
+
+
 
 
         /**
@@ -198,11 +222,15 @@ data class MatchingWallpaperItem(
         }
 
 
+
+
         fun extractRawMatchingId(favoriteId: String): String {
             return favoriteId
                 .removePrefix("matching_")
                 .substringBeforeLast("_p")
         }
+
+
 
 
         /**
@@ -241,6 +269,8 @@ data class MatchingWallpaperItem(
 }
 
 
+
+
 @JsonClass(generateAdapter = true)
 data class MatchingCatalogResponse(
     @Json(name = "version") val version: Int? = null,
@@ -253,9 +283,13 @@ data class MatchingCatalogResponse(
         get() = version ?: 1
 
 
+
+
     val resolvedWallpapers: List<MatchingWallpaperDto>
         get() = wallpapers.orEmpty()
 }
+
+
 
 
 @JsonClass(generateAdapter = true)
@@ -275,6 +309,8 @@ data class MatchingImageDto(
         )
     }
 }
+
+
 
 
 @JsonClass(generateAdapter = true)
@@ -303,10 +339,14 @@ data class MatchingWallpaperDto(
         if (mappedParts.size < 2) return null
 
 
+
+
         val normalizedTags = tags.orEmpty()
             .map { it.trim().lowercase() }
             .filter { it.isNotEmpty() }
             .distinct()
+
+
 
 
         val resolvedPhoneCount = phoneCount?.takeIf { it >= 2 } ?: mappedParts.size
@@ -322,11 +362,15 @@ data class MatchingWallpaperDto(
         }
 
 
+
+
         val resolvedId = id?.trim()?.takeIf { it.isNotEmpty() } ?: "matching_$fallbackIndex"
         val resolvedTitle = title?.trim()?.takeIf { it.isNotEmpty() }
             ?: "MatchingFilterTab.displayLabelForGroupType(resolvedGroupType)Set#fallbackIndex"
         val resolvedCategory = category?.trim()?.takeIf { it.isNotEmpty() } ?: "Matching"
         val resolvedAddedAt = addedAt?.trim().orEmpty()
+
+
 
 
         return MatchingWallpaperItem(

@@ -1,12 +1,16 @@
 package com.example.core.util
 
 
+
+
 import android.util.Log
 import com.kuroanimelivewallpapers.app.BuildConfig
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+
+
 
 
 /**
@@ -22,6 +26,8 @@ object UserFacingErrorMapper {
         "Unable to load wallpaper right now. Please try again."
 
 
+
+
     private val OFFLINE_KEYWORDS = listOf(
         "unable to resolve host",
         "no address associated",
@@ -35,11 +41,15 @@ object UserFacingErrorMapper {
     )
 
 
+
+
     private val TIMEOUT_KEYWORDS = listOf(
         "timeout",
         "timed out",
         "sockettimeoutexception",
     )
+
+
 
 
     private val TECHNICAL_OR_URL_TOKENS = listOf(
@@ -66,6 +76,8 @@ object UserFacingErrorMapper {
     )
 
 
+
+
     fun mapThrowable(
         throwable: Throwable?,
         tag: String = "KuroError",
@@ -80,7 +92,11 @@ object UserFacingErrorMapper {
         }
 
 
+
+
         if (throwable == null) return fallbackMessage
+
+
 
 
         var current: Throwable? = throwable
@@ -91,6 +107,8 @@ object UserFacingErrorMapper {
                 is ConnectException,
                 is NoRouteToHostException,
                     -> return NO_INTERNET_MESSAGE
+
+
 
 
                 is SocketTimeoutException -> return TIMEOUT_MESSAGE
@@ -107,8 +125,12 @@ object UserFacingErrorMapper {
         }
 
 
+
+
         return fallbackMessage
     }
+
+
 
 
     fun sanitizeMessage(
@@ -117,6 +139,8 @@ object UserFacingErrorMapper {
     ): String {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty()) return fallbackMessage
+
+
 
 
         val lower = trimmed.lowercase()

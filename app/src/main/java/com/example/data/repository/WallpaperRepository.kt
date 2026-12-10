@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 
+
+
 import android.util.Log
 import com.example.core.util.UserFacingErrorMapper
 import com.example.data.local.CacheExpiryPolicy
@@ -30,6 +32,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import retrofit2.Response
 
 
+
+
 data class WallpaperFetchResult(
     val wallpapers: List<AppWallpaper>,
     val isFromCache: Boolean = false,
@@ -40,11 +44,15 @@ data class WallpaperFetchResult(
 )
 
 
+
+
 data class CollectionPageResult(
     val wallpapers: List<AppWallpaper>,
     val totalCount: Int,
     val hasMore: Boolean,
 )
+
+
 
 
 private sealed interface ApiCallOutcome<out T> {
@@ -55,6 +63,8 @@ private sealed interface ApiCallOutcome<out T> {
     ) : ApiCallOutcome<Nothing>
     data class NetworkFailure(val throwable: Throwable) : ApiCallOutcome<Nothing>
 }
+
+
 
 
 class WallpaperRepository(
@@ -71,7 +81,11 @@ class WallpaperRepository(
     }
 
 
+
+
     private val lastKnownFavoriteSavedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+
 
 
     fun observeFavorites(): Flow<List<AppWallpaper>> {
@@ -107,12 +121,18 @@ class WallpaperRepository(
     }
 
 
+
+
     fun observeFavoriteIds(): Flow<Set<String>> {
         return wallpaperDao.observeFavoriteIds().map { it.toSet() }
     }
 
 
+
+
     fun observeCacheCount(): Flow<Int> = wallpaperDao.observeCacheCount()
+
+
 
 
     private fun AppWallpaper.toFavoriteEntity(savedAt: Long): FavoriteWallpaperEntity {
@@ -140,6 +160,8 @@ class WallpaperRepository(
     }
 
 
+
+
     suspend fun toggleFavorite(wallpaper: AppWallpaper): Boolean = withContext(Dispatchers.IO) {
         val exists = wallpaperDao.isFavorite(wallpaper.id)
         if (exists) {
@@ -154,6 +176,8 @@ class WallpaperRepository(
     }
 
 
+
+
     suspend fun removeFavorites(ids: Collection<String>) = withContext(Dispatchers.IO) {
         val cleanIds = ids
             .map { it.trim() }
@@ -162,6 +186,8 @@ class WallpaperRepository(
         if (cleanIds.isEmpty()) return@withContext
         wallpaperDao.deleteFavoritesInTransaction(cleanIds)
     }
+
+
 
 
     suspend fun restoreFavorites(wallpapers: List<AppWallpaper>) = withContext(Dispatchers.IO) {
@@ -176,9 +202,13 @@ class WallpaperRepository(
     }
 
 
+
+
     suspend fun clearCache() = withContext(Dispatchers.IO) {
         wallpaperDao.clearAllCache()
     }
+
+
 
 
     suspend fun clearCategoryCache(
@@ -191,6 +221,8 @@ class WallpaperRepository(
     }
 
 
+
+
     suspend fun pruneExpiredCache(nowMillis: Long = clock()) = withContext(Dispatchers.IO) {
         try {
             val cutoffMillis = nowMillis - CacheExpiryPolicy.MAX_RETENTION_MILLIS
@@ -201,6 +233,8 @@ class WallpaperRepository(
             runCatching { Log.w(TAG, "Failed to prune expired cache: ${e.message}", e) }
         }
     }
+
+
 
 
     /**
@@ -241,6 +275,8 @@ class WallpaperRepository(
         }
 
 
+
+
         val repo = staticCatalogRepository ?: return@withContext emptyList()
         val (effectiveQuery, effectiveCategory, effectiveTag) = resolveStaticQueryParams(
             normalizedQuery = normalizedQuery,
@@ -256,6 +292,8 @@ class WallpaperRepository(
             pageSize = STATIC_PAGE_SIZE,
         ).items
     }
+
+
 
 
     /**
@@ -298,6 +336,8 @@ class WallpaperRepository(
         }
 
 
+
+
         val repo = staticCatalogRepository ?: return@withContext false
         if (!repo.isCacheFresh()) return@withContext false
         val (effectiveQuery, effectiveCategory, effectiveTag) = resolveStaticQueryParams(
@@ -314,6 +354,8 @@ class WallpaperRepository(
             pageSize = STATIC_PAGE_SIZE,
         ).items.isNotEmpty()
     }
+
+
 
 
     suspend fun refreshWallpapersIfNeeded(
@@ -337,14 +379,20 @@ class WallpaperRepository(
     )
 
 
+
+
     suspend fun warmupLiveCatalog() = withContext(Dispatchers.IO) {
         liveWallpaperRepository?.fetchLiveWallpapers(forceRefresh = false)
     }
 
 
+
+
     suspend fun warmupStaticCatalog() = withContext(Dispatchers.IO) {
         staticCatalogRepository?.warmup()
     }
+
+
 
 
     suspend fun fetchWallpapersJson(forceRefresh: Boolean = false): String {
@@ -354,9 +402,13 @@ class WallpaperRepository(
     }
 
 
+
+
     fun observeStaticCatalogUpdates(): Flow<List<AppWallpaper>> {
         return staticCatalogRepository?.catalogUpdates ?: flowOf(emptyList())
     }
+
+
 
 
     /**
@@ -385,6 +437,8 @@ class WallpaperRepository(
     }
 
 
+
+
     /**
      * Instant local count from the static JSON catalog for a static hashtag within optional [selectedCategory].
      */
@@ -399,6 +453,8 @@ class WallpaperRepository(
             filter = filter,
         ) ?: 0
     }
+
+
 
 
     /**
@@ -427,8 +483,12 @@ class WallpaperRepository(
         if (combinedWallpapers.isEmpty()) return@withContext null
 
 
+
+
         val liveTotal = liveWallpaperRepository?.getCachedCatalogSnapshot(category.title)?.totalCount ?: 0
         val estimatedTotal = maxOf((staticPage?.totalCount ?: 0) + liveTotal, combinedWallpapers.size)
+
+
 
 
         AnimeSeriesPreview(
@@ -439,6 +499,8 @@ class WallpaperRepository(
             isLoading = false,
         )
     }
+
+
 
 
     /**
@@ -479,6 +541,8 @@ class WallpaperRepository(
         val resolvedTotal = maxOf((staticPage?.totalCount ?: 0) + (liveSnapshot?.totalCount ?: 0), orderedWallpapers.size)
 
 
+
+
         AnimeSeriesPreview(
             categoryId = category.id,
             thumbnailUrls = orderedWallpapers.take(4).map { it.thumbnailUrl },
@@ -487,6 +551,8 @@ class WallpaperRepository(
             isLoading = false,
         )
     }
+
+
 
 
     /**
@@ -529,6 +595,8 @@ class WallpaperRepository(
     }
 
 
+
+
     suspend fun getWallpapers(
         query: String,
         isLive: Boolean,
@@ -556,6 +624,8 @@ class WallpaperRepository(
         }
 
 
+
+
         val repo = staticCatalogRepository
             ?: return@withContext WallpaperFetchResult(
                 wallpapers = emptyList(),
@@ -563,6 +633,8 @@ class WallpaperRepository(
                 hasMore = false,
                 warningMessage = "Static wallpaper catalog is not configured.",
             )
+
+
 
 
         val (effectiveQuery, effectiveCategory, effectiveTag) = resolveStaticQueryParams(
@@ -596,6 +668,8 @@ class WallpaperRepository(
     }
 
 
+
+
     private fun resolveStaticQueryParams(
         normalizedQuery: String,
         staticFilter: StaticFilterState?,
@@ -615,6 +689,8 @@ class WallpaperRepository(
     }
 
 
+
+
     private suspend fun isCacheFreshAndEligible(
         cacheKey: String,
         query: String,
@@ -631,6 +707,8 @@ class WallpaperRepository(
         val ttlMillis = CacheExpiryPolicy.ttlMillisFor(query = query, sort = sort, isLive = isLive)
         return (now - meta.fetchedAtMillis) in 0L until ttlMillis
     }
+
+
 
 
     private suspend fun <T> safeApiCall(
@@ -653,6 +731,8 @@ class WallpaperRepository(
             ApiCallOutcome.NetworkFailure(e)
         }
     }
+
+
 
 
     private suspend fun fetchLiveWallpapers(
@@ -746,6 +826,8 @@ class WallpaperRepository(
         }
 
 
+
+
         val isHomeTrending = query == HOME_TRENDING_KEY
         if (page > 1 || isHomeTrending) {
             return@coroutineScope WallpaperFetchResult(
@@ -754,6 +836,8 @@ class WallpaperRepository(
                 hasMore = false,
             )
         }
+
+
 
 
         if (isCacheFreshAndEligible(
@@ -772,12 +856,16 @@ class WallpaperRepository(
         }
 
 
+
+
         val baseQuery = query
         val searchTerm = if (baseQuery.equals("anime", ignoreCase = true)) {
             "anime"
         } else {
             "$baseQuery anime"
         }
+
+
 
 
         val animeWallpaperTask = async {
@@ -822,6 +910,8 @@ class WallpaperRepository(
         }
 
 
+
+
         val outcomes = listOf(
             animeWallpaperTask.await(),
             wallpaperEngineTask.await(),
@@ -832,7 +922,11 @@ class WallpaperRepository(
         val allFailed = outcomes.all { it is ApiCallOutcome.NetworkFailure || it is ApiCallOutcome.HttpFailure }
 
 
+
+
         val liveWallpapers = mutableListOf<AppWallpaper>()
+
+
 
 
         results.forEach { response ->
@@ -840,6 +934,8 @@ class WallpaperRepository(
                 val post = child.data ?: return@forEach
                 val postId = post.id?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
                 if (post.over18 == true) return@forEach
+
+
 
 
                 val mp4Url = extractMp4Url(post) ?: return@forEach
@@ -850,6 +946,8 @@ class WallpaperRepository(
                 val previewSource = post.preview?.images.orEmpty().firstOrNull()?.source
                 val w = (videoMeta?.width ?: previewSource?.width ?: 1080).coerceAtLeast(480)
                 val h = (videoMeta?.height ?: previewSource?.height ?: 1920).coerceAtLeast(640)
+
+
 
 
                 val postTitle = post.title.orEmpty()
@@ -870,6 +968,8 @@ class WallpaperRepository(
                 )
             }
         }
+
+
 
 
         val distinctLive = liveWallpapers.distinctBy { it.id }.shuffled()
@@ -918,6 +1018,8 @@ class WallpaperRepository(
     }
 
 
+
+
     private fun sanitizeHttpsUrl(rawUrl: String?): String? {
         val cleaned = rawUrl?.replace("&amp;", "&")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val upgraded = if (cleaned.startsWith("http://", ignoreCase = true)) {
@@ -928,6 +1030,8 @@ class WallpaperRepository(
         val parsed = upgraded.toHttpUrlOrNull() ?: return null
         return if (parsed.isHttps) parsed.toString() else null
     }
+
+
 
 
     private fun extractMp4Url(post: RedditPost): String? {
@@ -952,6 +1056,8 @@ class WallpaperRepository(
     }
 
 
+
+
     private fun resolveRedditThumbnail(post: RedditPost): String? {
         val resolutions = post.preview?.images.orEmpty().firstOrNull()?.resolutions.orEmpty()
         val medium = resolutions.firstOrNull { (it.width ?: 0) in 320..720 } ?: resolutions.lastOrNull()
@@ -959,6 +1065,8 @@ class WallpaperRepository(
         sanitizeHttpsUrl(post.thumbnail)?.let { return it }
         return sanitizeHttpsUrl(post.preview?.images.orEmpty().firstOrNull()?.source?.url)
     }
+
+
 
 
     private fun buildCacheKey(
@@ -970,6 +1078,8 @@ class WallpaperRepository(
         val type = if (isLive) "live" else "static_v3"
         return "type:{query.lowercase()}:filter.resolution.name:{filter.sort.name}:filter.ratio.name:ppage"
     }
+
+
 
 
     private fun CachedWallpaperEntity.toDomain(): AppWallpaper = AppWallpaper(
@@ -984,6 +1094,8 @@ class WallpaperRepository(
         height = height,
         source = source,
     )
+
+
 
 
     private fun AppWallpaper.toCacheEntity(

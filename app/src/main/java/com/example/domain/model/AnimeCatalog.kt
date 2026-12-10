@@ -1,7 +1,11 @@
 package com.example.domain.model
 
 
+
+
 import androidx.compose.runtime.Immutable
+
+
 
 
 @Immutable
@@ -12,6 +16,8 @@ data class AnimeCategory(
     val genreTag: String,
     val accentHex: Long,
 )
+
+
 
 
 @Immutable
@@ -26,6 +32,8 @@ data class AnimeSeriesPreview(
         get() = (totalCount - thumbnailUrls.size.coerceAtMost(4)).coerceAtLeast(0)
 
 
+
+
     fun formatRemainingBadge(): String? {
         val remaining = remainingCount
         if (remaining <= 0) return null
@@ -38,6 +46,8 @@ data class AnimeSeriesPreview(
         }
     }
 }
+
+
 
 
 @Immutable
@@ -71,6 +81,8 @@ data class TrendingAnimeTopic(
 }
 
 
+
+
 object AnimeCatalog {
     val animeSearchKeywords: List<String> = listOf(
         // 50 Original
@@ -84,6 +96,8 @@ object AnimeCatalog {
         "Pokemon", "Detective Conan", "Sailor Moon", "Inuyasha", "Fate/Stay Night",
         "Gurren Lagann", "Psycho-Pass", "Akame ga Kill", "Seven Deadly Sins", "Vinland Saga",
         "Violet Evergarden", "Frieren", "Solo Leveling", "Cyberpunk Edgerunners", "Oshi no Ko",
+
+
 
 
         // 150 Curated Additions
@@ -128,6 +142,8 @@ object AnimeCatalog {
     )
 
 
+
+
     private val paletteAccents = listOf(
         0xFFFF2E54,
         0xFF8C52FF,
@@ -140,6 +156,8 @@ object AnimeCatalog {
         0xFFFF4081,
         0xFF651FFF,
     )
+
+
 
 
     private fun cleanSearchQuery(title: String): String = when (title) {
@@ -157,6 +175,8 @@ object AnimeCatalog {
     }
 
 
+
+
     private fun resolveTag(index: Int): String = when {
         index < 50 -> "Top Classic & Iconic"
         index in 50..69 -> "Trending & Romance"
@@ -168,6 +188,8 @@ object AnimeCatalog {
         index in 170..181 -> "Isekai & Academy"
         else -> "Anime Film & Cult Classic"
     }
+
+
 
 
     val allTwoHundred: List<AnimeCategory> = animeSearchKeywords.mapIndexed { index, title ->
@@ -182,6 +204,8 @@ object AnimeCatalog {
             accentHex = paletteAccents[index % paletteAccents.size],
         )
     }
+
+
 
 
     val trendingTopics: List<TrendingAnimeTopic> = listOf(
@@ -276,6 +300,8 @@ object AnimeCatalog {
             initialPage = 1,
         ),
     )
+
+
 
 
     /**
@@ -406,7 +432,11 @@ object AnimeCatalog {
     )
 
 
+
+
     val trendingQueries: List<String> = trendingTopics.map { it.title }
+
+
 
 
     fun findTrendingTopic(queryOrTitle: String): TrendingAnimeTopic? {

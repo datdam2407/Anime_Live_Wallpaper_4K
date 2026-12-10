@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 
+
+
 import android.util.Log
 import com.example.core.util.UserFacingErrorMapper
 import com.example.data.local.FileWallpaperLocalCache
@@ -41,6 +43,8 @@ import java.util.EnumMap
 import java.util.concurrent.TimeUnit
 
 
+
+
 /**
  * Manages the real Matching Wallpapers catalog (`matching_wallpapers_v1.json`) from:
  * - Primary CDN: jsDelivr
@@ -67,6 +71,8 @@ class MatchingWallpaperRepository(
     )
 
 
+
+
     companion object {
         private const val TAG = "MatchingWallpaperRepo"
         const val CDN_URL =
@@ -78,8 +84,12 @@ class MatchingWallpaperRepository(
         private val TOKEN_SPLIT_REGEX = Regex("\\s+")
 
 
+
+
         private val moshi: Moshi by lazy { Moshi.Builder().build() }
         private val responseAdapter by lazy { moshi.adapter(MatchingCatalogResponse::class.java) }
+
+
 
 
         fun defaultFastMatchingClient(): OkHttpClient {
@@ -96,11 +106,15 @@ class MatchingWallpaperRepository(
         }
 
 
+
+
         private val newestComparator = Comparator<MatchingWallpaperItem> { a, b ->
             val dateCmp = b.addedAt.compareTo(a.addedAt)
             if (dateCmp != 0) return@Comparator dateCmp
             a.id.compareTo(b.id)
         }
+
+
 
 
         private fun matchesTwoFriends(item: MatchingWallpaperItem): Boolean {
@@ -121,6 +135,8 @@ class MatchingWallpaperRepository(
         }
 
 
+
+
         private fun matchesThreeFriends(item: MatchingWallpaperItem): Boolean {
             if (item.hasTag("3_friends") ||
                 item.hasTag("3-friends") ||
@@ -134,57 +150,85 @@ class MatchingWallpaperRepository(
     }
 
 
+
+
     private val hydrationMutex = Mutex()
     private val fetchMutex = Mutex()
+
+
 
 
     @Volatile
     private var isDiskHydrated: Boolean = false
 
 
+
+
     @Volatile
     private var lastFetchedAtMs: Long = Long.MIN_VALUE
+
+
 
 
     @Volatile
     private var rawItems: List<MatchingWallpaperItem> = emptyList()
 
 
+
+
     @Volatile
     private var precomputedTabs: Map<MatchingFilterTab, List<MatchingWallpaperItem>> = emptyMap()
+
+
 
 
     @Volatile
     private var cachedTitleIndex: List<TitleIndexEntry> = emptyList()
 
 
+
+
     @Volatile
     private var cachedFullSuggestionIndex: List<PrebuiltSuggestionEntry> = emptyList()
+
+
 
 
     @Volatile
     private var cachedIndexedTitleItems: List<IndexedTitleItem<MatchingWallpaperItem>> = emptyList()
 
 
+
+
     private val _allItems = MutableStateFlow<List<MatchingWallpaperItem>>(emptyList())
     val allItems: StateFlow<List<MatchingWallpaperItem>> = _allItems.asStateFlow()
+
+
 
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
 
+
+
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
+
 
 
     val hasItemsInMemory: Boolean
         get() = rawItems.isNotEmpty()
 
 
+
+
     fun findById(id: String): MatchingWallpaperItem? {
         return rawItems.firstOrNull { it.id == id }
     }
+
+
 
 
     /**
@@ -193,6 +237,8 @@ class MatchingWallpaperRepository(
     fun getItemsForFilter(tab: MatchingFilterTab): List<MatchingWallpaperItem> {
         return precomputedTabs[tab].orEmpty()
     }
+
+
 
 
     /**
@@ -220,6 +266,8 @@ class MatchingWallpaperRepository(
     }
 
 
+
+
     /**
      * Filters matching sets directly in RAM by `title`, `groupType`, `tags`, and `tone`
      * (multi-token AND + [toSearchKey]). When [rawQuery] is blank, returns [getItemsForFilter].
@@ -234,10 +282,14 @@ class MatchingWallpaperRepository(
         if (source.isEmpty()) return emptyList()
 
 
+
+
         val tokens = cleaned.split(TOKEN_SPLIT_REGEX)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return getItemsForFilter(filterTab)
+
+
 
 
         val matched = source.filter { item ->
@@ -250,6 +302,8 @@ class MatchingWallpaperRepository(
             val toneLower = item.tone?.lowercase().orEmpty()
             val tagsLower = item.tags.map { it.lowercase() }
             val tagKeys = item.tags.map { it.toSearchKey() }
+
+
 
 
             tokens.all { token ->
@@ -270,6 +324,8 @@ class MatchingWallpaperRepository(
         }
 
 
+
+
         val tabPriorityIds = getItemsForFilter(filterTab).mapTo(HashSet()) { it.id }
         return matched
             .distinctBy { it.id }
@@ -281,6 +337,8 @@ class MatchingWallpaperRepository(
     }
 
 
+
+
     fun prefetchCatalog(scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
             hydrateFromDiskIfNeeded()
@@ -290,6 +348,8 @@ class MatchingWallpaperRepository(
             loadMatchingWallpapers(forceRefresh = false)
         }
     }
+
+
 
 
     /**
@@ -317,6 +377,8 @@ class MatchingWallpaperRepository(
             }
 
 
+
+
             isDiskHydrated = true
             if (parsed.isNotEmpty()) {
                 val cachedAt = runCatching { localCache.getLastUpdatedAtMs() }.getOrDefault(Long.MIN_VALUE)
@@ -331,6 +393,8 @@ class MatchingWallpaperRepository(
             }
         }
     }
+
+
 
 
     /**
@@ -348,10 +412,14 @@ class MatchingWallpaperRepository(
         }
 
 
+
+
         fetchMutex.withLock {
             if (!forceRefresh && rawItems.isNotEmpty() && isCacheFresh()) {
                 return@withLock rawItems
             }
+
+
 
 
             if (rawItems.isEmpty()) {
@@ -385,10 +453,14 @@ class MatchingWallpaperRepository(
     }
 
 
+
+
     internal fun isCacheFresh(nowMs: Long = clock()): Boolean {
         val fetched = lastFetchedAtMs
         return fetched != Long.MIN_VALUE && (nowMs - fetched) in 0L until CATALOG_FRESH_TTL_MS
     }
+
+
 
 
     /**
@@ -405,6 +477,8 @@ class MatchingWallpaperRepository(
                 .distinctBy { it.id }
 
 
+
+
             val map = EnumMap<MatchingFilterTab, List<MatchingWallpaperItem>>(MatchingFilterTab::class.java)
             val hotItems = deduped
                 .filter { it.hasTag(MatchingFilterTab.HOT.tagKey) || it.isHot }
@@ -415,6 +489,8 @@ class MatchingWallpaperRepository(
             val newItems = (if (taggedNewItems.isNotEmpty()) taggedNewItems else deduped)
                 .distinctBy { it.id }
                 .sortedWith(newestComparator)
+
+
 
 
             map[MatchingFilterTab.HOT] = (if (hotItems.isNotEmpty()) hotItems else deduped).distinctBy { it.id }
@@ -430,6 +506,8 @@ class MatchingWallpaperRepository(
                 .distinctBy { it.id }
 
 
+
+
             val (titleIndex, indexedItems) = buildTitleIndexSnapshot(deduped) { it.title }
             val fullSuggestionIndex = buildFullSuggestionIndex(deduped, map, titleIndex)
             Triple(deduped to map, titleIndex to indexedItems, fullSuggestionIndex)
@@ -443,6 +521,8 @@ class MatchingWallpaperRepository(
         cachedFullSuggestionIndex = computed.third
         _allItems.value = cleanItems
     }
+
+
 
 
     private fun buildFullSuggestionIndex(
@@ -476,6 +556,8 @@ class MatchingWallpaperRepository(
         }
 
 
+
+
         val tagCounts = LinkedHashMap<String, Int>()
         for (item in items) {
             for (rawTag in item.tags) {
@@ -502,6 +584,8 @@ class MatchingWallpaperRepository(
         }
 
 
+
+
         for (titleEntry in titleIndex) {
             entries.add(
                 PrebuiltSuggestionEntry(
@@ -516,6 +600,8 @@ class MatchingWallpaperRepository(
         }
         return entries
     }
+
+
 
 
     private suspend fun fetchRemoteCatalogWithError(
@@ -534,6 +620,8 @@ class MatchingWallpaperRepository(
         if (!primary.isNullOrEmpty()) return primary to null
 
 
+
+
         val fallbackUrl = if (forceRefresh) "FALLBACKURL?t={clock()}" else FALLBACK_URL
         val fallback = runCatching {
             executeStreamedCatalogRequest(url = fallbackUrl, forceNetwork = forceRefresh)
@@ -546,6 +634,8 @@ class MatchingWallpaperRepository(
         }.getOrNull()
         return if (!fallback.isNullOrEmpty()) fallback to null else null to lastErr
     }
+
+
 
 
     private suspend fun executeStreamedCatalogRequest(
@@ -572,6 +662,8 @@ class MatchingWallpaperRepository(
     }
 
 
+
+
     private fun parseFromBufferedSource(source: BufferedSource): List<MatchingWallpaperItem> {
         val response = source.use { buffered ->
             runCatching { responseAdapter.fromJson(buffered) }.getOrNull()
@@ -580,11 +672,15 @@ class MatchingWallpaperRepository(
     }
 
 
+
+
     internal fun parseJson(rawJson: String): List<MatchingWallpaperItem> {
         if (!rawJson.trimStart().startsWith("{")) return emptyList()
         val response = runCatching { responseAdapter.fromJson(rawJson) }.getOrNull() ?: return emptyList()
         return mapDtosToDeduplicatedItems(response.resolvedWallpapers)
     }
+
+
 
 
     private fun mapDtosToDeduplicatedItems(dtos: List<MatchingWallpaperDto>): List<MatchingWallpaperItem> {

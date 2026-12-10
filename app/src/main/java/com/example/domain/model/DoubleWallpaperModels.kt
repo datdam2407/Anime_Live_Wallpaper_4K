@@ -1,16 +1,22 @@
 package com.example.domain.model
 
 
+
+
 import androidx.compose.runtime.Immutable
 import com.example.data.remote.StaticCatalogItemDto
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 
 
+
+
 enum class DoubleFilterMode(val label: String) {
     POPULAR("Popular"),
     BEST("Best"),
 }
+
+
 
 
 @Immutable
@@ -64,6 +70,8 @@ data class DoubleWallpaperItem(
     }
 
 
+
+
     companion object {
         /**
          * Parses `extraUrlsCsv` encoded as `"homeThumbUrl|homeFullUrl"` into `(homeThumbUrl, homeFullUrl)`.
@@ -77,6 +85,8 @@ data class DoubleWallpaperItem(
             if (resolvedThumb.isBlank() && homeFull.isBlank()) return null
             return resolvedThumb to homeFull
         }
+
+
 
 
         /**
@@ -109,6 +119,8 @@ data class DoubleWallpaperItem(
 }
 
 
+
+
 @JsonClass(generateAdapter = true)
 data class DoubleCatalogResponse(
     @Json(name = "version") val version: Int? = null,
@@ -121,9 +133,13 @@ data class DoubleCatalogResponse(
         get() = version ?: 1
 
 
+
+
     val resolvedItems: List<DoubleWallpaperDto>
         get() = items.orEmpty().ifEmpty { wallpapers.orEmpty() }
 }
+
+
 
 
 @JsonClass(generateAdapter = true)
@@ -155,6 +171,8 @@ data class DoubleWallpaperDto(
             ?: resolvedHomeFull
 
 
+
+
         val resolvedId = id?.trim()?.takeIf { it.isNotEmpty() } ?: "double_$fallbackIndex"
         val resolvedCategory = category?.trim()?.takeIf { it.isNotEmpty() } ?: "Double"
         val resolvedTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: "resolvedCategory#fallbackIndex"
@@ -164,6 +182,8 @@ data class DoubleWallpaperDto(
         val resolvedColor = dominantColor?.trim()?.takeIf { it.isNotEmpty() }
         val resolvedTone = tone?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         val resolvedAddedAt = addedAt?.trim()?.takeIf { it.isNotEmpty() }
+
+
 
 
         return DoubleWallpaperItem(

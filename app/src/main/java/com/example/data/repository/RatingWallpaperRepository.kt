@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 
+
+
 import android.util.Log
 import com.example.core.util.UserFacingErrorMapper
 import com.example.data.local.FileWallpaperLocalCache
@@ -40,6 +42,8 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 
+
+
 /**
  * Manages the dedicated Rating/Hot Wallpapers catalog (`hot_wallpapers_v1.json`) from:
  * - Primary CDN: jsDelivr
@@ -64,6 +68,8 @@ class RatingWallpaperRepository(
     )
 
 
+
+
     companion object {
         private const val TAG = "RatingWallpaperRepo"
         const val CDN_URL =
@@ -75,8 +81,12 @@ class RatingWallpaperRepository(
         private val TOKEN_SPLIT_REGEX = Regex("\\s+")
 
 
+
+
         private val moshi: Moshi by lazy { Moshi.Builder().build() }
         private val responseAdapter by lazy { moshi.adapter(HotCatalogResponse::class.java) }
+
+
 
 
         fun defaultFastRatingClient(): OkHttpClient {
@@ -93,6 +103,8 @@ class RatingWallpaperRepository(
         }
 
 
+
+
         internal fun extractUrlFileHashKey(url: String?): String? {
             val clean = url?.trim()?.substringBefore('?')?.substringBefore('#')?.trimEnd('/') ?: return null
             if (clean.isEmpty()) return null
@@ -104,51 +116,77 @@ class RatingWallpaperRepository(
     }
 
 
+
+
     private val hydrationMutex = Mutex()
     private val fetchMutex = Mutex()
+
+
 
 
     @Volatile
     private var isDiskHydrated: Boolean = false
 
 
+
+
     @Volatile
     private var lastFetchedAtMs: Long = Long.MIN_VALUE
+
+
 
 
     @Volatile
     private var rawItems: List<AppWallpaper> = emptyList()
 
 
+
+
     @Volatile
     private var cachedTitleIndex: List<TitleIndexEntry> = emptyList()
+
+
 
 
     @Volatile
     private var cachedFullSuggestionIndex: List<PrebuiltSuggestionEntry> = emptyList()
 
 
+
+
     @Volatile
     private var cachedIndexedTitleItems: List<IndexedTitleItem<AppWallpaper>> = emptyList()
+
+
 
 
     private val _items = MutableStateFlow<List<AppWallpaper>>(emptyList())
     val items: StateFlow<List<AppWallpaper>> = _items.asStateFlow()
 
 
+
+
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+
+
 
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
 
+
+
     val hasItemsInMemory: Boolean
         get() = rawItems.isNotEmpty()
 
 
+
+
     fun getCachedWallpapers(): List<AppWallpaper> = rawItems
+
+
 
 
     /**
@@ -169,10 +207,14 @@ class RatingWallpaperRepository(
         }
 
 
+
+
         fetchMutex.withLock {
             if (!forceRefresh && rawItems.isNotEmpty() && isCacheFresh()) {
                 return@withLock rawItems
             }
+
+
 
 
             _isLoading.value = true
@@ -202,6 +244,8 @@ class RatingWallpaperRepository(
     }
 
 
+
+
     /**
      * Instant (<5ms) autocomplete suggestions strictly by `title` and `tone` over the pre-built
      * RAM index of `hot_wallpapers_v1.json`.
@@ -219,6 +263,8 @@ class RatingWallpaperRepository(
     }
 
 
+
+
     private fun updateInMemoryItems(items: List<AppWallpaper>) {
         val (titleIndex, indexedItems) = buildTitleIndexSnapshot(items) { it.title }
         val fullIndex = buildFullSuggestionIndex(items, titleIndex)
@@ -228,6 +274,8 @@ class RatingWallpaperRepository(
         cachedFullSuggestionIndex = fullIndex
         _items.value = items
     }
+
+
 
 
     private fun buildFullSuggestionIndex(
@@ -273,6 +321,8 @@ class RatingWallpaperRepository(
     }
 
 
+
+
     /**
      * Filters in-memory Rating wallpapers by `title` (multi-token AND + [toSearchKey]) and `tone`.
      */
@@ -282,10 +332,14 @@ class RatingWallpaperRepository(
         if (cleaned.isEmpty() || source.isEmpty()) return source
 
 
+
+
         val tokens = cleaned.split(TOKEN_SPLIT_REGEX)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return source
+
+
 
 
         return source.filter { item ->
@@ -294,6 +348,8 @@ class RatingWallpaperRepository(
             val toneLower = item.tone?.lowercase().orEmpty()
             val toneKey = item.tone?.toSearchKey().orEmpty()
             val precomputed = item.precomputedSearchKey
+
+
 
 
             tokens.all { token ->
@@ -311,6 +367,8 @@ class RatingWallpaperRepository(
     }
 
 
+
+
     fun prefetchCatalog(scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
             hydrateFromDiskIfNeeded()
@@ -320,6 +378,8 @@ class RatingWallpaperRepository(
             getRatingWallpapers(forceRefresh = false)
         }
     }
+
+
 
 
     suspend fun hydrateFromDiskIfNeeded(): Boolean = withContext(Dispatchers.IO) {
@@ -343,6 +403,8 @@ class RatingWallpaperRepository(
             }
 
 
+
+
             isDiskHydrated = true
             if (parsed.isNotEmpty()) {
                 val cachedAt = runCatching { localCache.getLastUpdatedAtMs() }.getOrDefault(Long.MIN_VALUE)
@@ -359,10 +421,14 @@ class RatingWallpaperRepository(
     }
 
 
+
+
     internal fun isCacheFresh(nowMs: Long = clock()): Boolean {
         val fetched = lastFetchedAtMs
         return fetched != Long.MIN_VALUE && (nowMs - fetched) in 0L until CATALOG_FRESH_TTL_MS
     }
+
+
 
 
     private suspend fun fetchRemoteCatalogWithError(
@@ -381,6 +447,8 @@ class RatingWallpaperRepository(
         if (!primary.isNullOrEmpty()) return primary to null
 
 
+
+
         val fallbackUrl = if (forceRefresh) "FALLBACKURL?t={clock()}" else FALLBACK_URL
         val fallback = runCatching {
             executeStreamedCatalogRequest(url = fallbackUrl, forceNetwork = forceRefresh)
@@ -393,6 +461,8 @@ class RatingWallpaperRepository(
         }.getOrNull()
         return if (!fallback.isNullOrEmpty()) fallback to null else null to lastErr
     }
+
+
 
 
     private suspend fun executeStreamedCatalogRequest(
@@ -419,6 +489,8 @@ class RatingWallpaperRepository(
     }
 
 
+
+
     private fun parseFromBufferedSource(source: BufferedSource): List<AppWallpaper> {
         val response = source.use { buffered ->
             runCatching { responseAdapter.fromJson(buffered) }.getOrNull()
@@ -427,11 +499,15 @@ class RatingWallpaperRepository(
     }
 
 
+
+
     internal fun parseJson(rawJson: String): List<AppWallpaper> {
         if (!rawJson.trimStart().startsWith("{")) return emptyList()
         val response = runCatching { responseAdapter.fromJson(rawJson) }.getOrNull() ?: return emptyList()
         return mapDtosToDeduplicatedItems(response.resolvedWallpapers)
     }
+
+
 
 
     private fun mapDtosToDeduplicatedItems(dtos: List<HotWallpaperDto>): List<AppWallpaper> {

@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 
+
+
 import android.content.Context
 import android.util.Log
 import com.example.data.local.LiveWallpaperDownloader
@@ -50,11 +52,15 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
 
 
+
+
 data class LivePageResult(
     val items: List<AppWallpaper>,
     val hasMore: Boolean,
     val totalCount: Int,
 )
+
+
 
 
 /**
@@ -79,9 +85,13 @@ class LiveWallpaperRepository(
     )
 
 
+
+
     companion object {
         private const val DEBUG_TAG = "LIVE_DEBUG"
         const val DEFAULT_PAGE_SIZE = 45
+
+
 
 
         private val DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
@@ -115,6 +125,8 @@ class LiveWallpaperRepository(
             SHARED_ANIME_SYNONYM_GROUPS + LIVE_DOMAIN_SYNONYM_GROUPS
 
 
+
+
         /**
          * Color palette synonym expansion map for Trending Color pills (OR match across JSON tags/titles/slugs).
          */
@@ -132,12 +144,16 @@ class LiveWallpaperRepository(
         )
 
 
+
+
         private val GENERIC_NOISE_TAGS: Set<String> = setOf(
             "4k", "hd", "uhd", "fhd", "2k", "8k",
             "live", "slive", "livewallpaper", "wallpaper", "wallpapers",
             "video", "mp4", "loop", "animated", "animation", "moving",
             "phone", "mobile", "vertical", "portrait", "background",
         )
+
+
 
 
         /**
@@ -155,6 +171,8 @@ class LiveWallpaperRepository(
         const val DEFAULT_FALLBACK_HEAD_START_MS = 800L
 
 
+
+
         private val catalogMoshi: Moshi by lazy {
             Moshi.Builder().build()
         }
@@ -162,6 +180,8 @@ class LiveWallpaperRepository(
             catalogMoshi.adapter(LiveCatalogResponse::class.java)
         }
     }
+
+
 
 
     private class IndexedLiveItem(
@@ -175,6 +195,8 @@ class LiveWallpaperRepository(
         val fieldTokens: Set<String>,
         val combinedCollapsed: String,
     )
+
+
 
 
     private val catalogMutex = Mutex()
@@ -205,12 +227,18 @@ class LiveWallpaperRepository(
     private var activeRotationDeprioritizedKeys: Set<String> = emptySet()
 
 
+
+
     private val _catalogFacets = MutableStateFlow(LiveCatalogFacets())
     val catalogFacets: StateFlow<LiveCatalogFacets> = _catalogFacets.asStateFlow()
 
 
+
+
     val hasCatalogInMemory: Boolean
         get() = memoryCatalog.isNotEmpty()
+
+
 
 
     /**
@@ -230,6 +258,8 @@ class LiveWallpaperRepository(
             }
         }
     }
+
+
 
 
     /**
@@ -270,6 +300,8 @@ class LiveWallpaperRepository(
     }
 
 
+
+
     private fun sanitizeCatalogItems(rawList: List<LiveWallpaperItem>): List<LiveWallpaperItem> {
         return rawList.filter { item ->
             !item.id.isNullOrBlank() &&
@@ -277,6 +309,8 @@ class LiveWallpaperRepository(
                     !item.fullUrl.isNullOrBlank()
         }
     }
+
+
 
 
     private fun publishCatalogToMemory(
@@ -311,6 +345,8 @@ class LiveWallpaperRepository(
         )
         _catalogFacets.value = nextFacets
     }
+
+
 
 
     private fun buildFullSuggestionIndex(
@@ -385,6 +421,8 @@ class LiveWallpaperRepository(
     }
 
 
+
+
     private fun persistCatalogToDisk(response: LiveCatalogResponse) {
         val targetFile = catalogCacheFile ?: return
         runCatching {
@@ -407,6 +445,8 @@ class LiveWallpaperRepository(
             runCatching { Log.w(DEBUG_TAG, "Unable to persist live catalog cache: ${err.message}") }
         }
     }
+
+
 
 
     suspend fun fetchLiveWallpapers(
@@ -492,6 +532,8 @@ class LiveWallpaperRepository(
         }
 
 
+
+
     /**
      * Staggered parallel race between jsDelivr CDN and GitHub Raw mirror:
      * - jsDelivr starts immediately; if it responds within [fallbackHeadStartMs], GitHub Raw is never called.
@@ -504,6 +546,8 @@ class LiveWallpaperRepository(
         val primaryErrorRef = AtomicReference<Throwable?>(null)
         val fallbackErrorRef = AtomicReference<Throwable?>(null)
         val emptyResponseRef = AtomicReference<LiveCatalogResponse?>(null)
+
+
 
 
         val primaryJob = launch {
@@ -528,6 +572,8 @@ class LiveWallpaperRepository(
                 wakeFallback.complete(Unit)
             }
         }
+
+
 
 
         val fallbackJob = launch {
@@ -559,6 +605,8 @@ class LiveWallpaperRepository(
         }
 
 
+
+
         val completionWatcher = launch {
             primaryJob.join()
             fallbackJob.join()
@@ -576,6 +624,8 @@ class LiveWallpaperRepository(
         }
 
 
+
+
         try {
             winner.await()
         } finally {
@@ -584,6 +634,8 @@ class LiveWallpaperRepository(
             fallbackJob.cancel()
         }
     }
+
+
 
 
     suspend fun getLiveWallpapersPage(
@@ -596,6 +648,8 @@ class LiveWallpaperRepository(
         val items = catalogResult.getOrElse { error ->
             return Result.failure(error)
         }
+
+
 
 
         return withContext(Dispatchers.Default) {
@@ -611,6 +665,8 @@ class LiveWallpaperRepository(
     }
 
 
+
+
     suspend fun getLiveWallpapersPage(
         filterState: LiveFilterState,
         page: Int = 1,
@@ -623,6 +679,8 @@ class LiveWallpaperRepository(
         }
 
 
+
+
         return withContext(Dispatchers.Default) {
             val filtered = filterAndRankItems(items, filterState)
             val ordered = applyFeedShuffle(
@@ -633,6 +691,8 @@ class LiveWallpaperRepository(
             Result.success(paginateItems(ordered, page, pageSize))
         }
     }
+
+
 
 
     fun getCachedCatalogSnapshot(
@@ -653,6 +713,8 @@ class LiveWallpaperRepository(
     }
 
 
+
+
     fun getCachedCatalogSnapshot(
         filterState: LiveFilterState,
         page: Int = 1,
@@ -668,6 +730,8 @@ class LiveWallpaperRepository(
         )
         return paginateItems(ordered, page, pageSize)
     }
+
+
 
 
     /**
@@ -688,6 +752,8 @@ class LiveWallpaperRepository(
             items.shuffled(rng)
         }
     }
+
+
 
 
     private fun paginateItems(
@@ -711,6 +777,8 @@ class LiveWallpaperRepository(
     }
 
 
+
+
     /**
      * Returns distinct sanitized R2 thumbnail URLs for live wallpapers matching [query]
      * using the exact same relevance matcher as Live tab search, ensuring every LIVE-badged
@@ -730,6 +798,8 @@ class LiveWallpaperRepository(
     }
 
 
+
+
     /**
      * Instant (<5ms) O(N) autocomplete over the pre-built [cachedFullSuggestionIndex] in RAM
      * (Categories, Series, clean #Tags excluding `#slive`, and clean Titles) with ZERO per-item
@@ -742,6 +812,8 @@ class LiveWallpaperRepository(
             limit = limit,
         )
     }
+
+
 
 
     /**
@@ -758,6 +830,8 @@ class LiveWallpaperRepository(
     )
 
 
+
+
     /**
      * O(N) title-only filter directly over RAM [cachedIndexedTitleItems] (`exact` > `startsWith` > `contains`).
      * Guaranteed to return `>= 1` wallpaper for every suggestion emitted by [getFastTitleSuggestions].
@@ -769,6 +843,8 @@ class LiveWallpaperRepository(
         ).map { it.toAppWallpaper() }
 
 
+
+
     /**
      * Rotates both the displayed distinct #Tag chips AND the live video feed order immediately
      * from the in-memory catalog (0 network requests needed during the 60s CDN cooldown).
@@ -777,6 +853,8 @@ class LiveWallpaperRepository(
         feedShuffleCounter++
         rotateDisplayTags()
     }
+
+
 
 
     /**
@@ -799,6 +877,8 @@ class LiveWallpaperRepository(
     }
 
 
+
+
     internal fun extractCatalogFacets(
         items: List<LiveWallpaperItem>,
         rotationSeed: Int = 0,
@@ -807,12 +887,16 @@ class LiveWallpaperRepository(
         if (items.isEmpty()) return LiveCatalogFacets()
 
 
+
+
         val categoryCounts = LinkedHashMap<String, Triple<String, Int, String?>>()
         val seriesCounts = LinkedHashMap<String, Triple<String, Int, String?>>()
         val tagCounts = LinkedHashMap<String, Pair<String, Int>>()
         val tagItemIds = LinkedHashMap<String, LinkedHashSet<String>>()
         val categoryTagCounts = LinkedHashMap<String, LinkedHashMap<String, Pair<String, Int>>>()
         val categoryTagItemIds = LinkedHashMap<String, LinkedHashMap<String, LinkedHashSet<String>>>()
+
+
 
 
         items.forEachIndexed { idx, item ->
@@ -831,6 +915,8 @@ class LiveWallpaperRepository(
             }
 
 
+
+
             // Filter out junk series (null, blank, or duplicating the category name such as "Anime"/"City").
             val rawSeries = item.series?.trim().orEmpty()
             val seriesKey = normalize(rawSeries)
@@ -842,6 +928,8 @@ class LiveWallpaperRepository(
                     Triple(existing.first, existing.second + 1, existing.third ?: thumb)
                 }
             }
+
+
 
 
             // Deduplicate tags within a single item so counts represent distinct wallpapers
@@ -870,6 +958,8 @@ class LiveWallpaperRepository(
                     tagItemIds.getOrPut(tagKey) { LinkedHashSet() }.add(itemId)
 
 
+
+
                     if (perCategoryMap != null && perCategoryIdsMap != null) {
                         val existingCatTag = perCategoryMap[tagKey]
                         perCategoryMap[tagKey] = if (existingCatTag == null) {
@@ -884,7 +974,11 @@ class LiveWallpaperRepository(
         }
 
 
+
+
         val categoryKeysNormalized = categoryCounts.keys.toSet()
+
+
 
 
         val categoryChips = categoryCounts.values
@@ -901,6 +995,8 @@ class LiveWallpaperRepository(
             .toList()
 
 
+
+
         val seriesChips = seriesCounts.values
             .sortedWith(compareByDescending<Triple<String, Int, String?>> { it.second }.thenBy { it.first.lowercase() })
             .map { (label, count, coverUrl) ->
@@ -913,6 +1009,8 @@ class LiveWallpaperRepository(
                 )
             }
             .toList()
+
+
 
 
         fun buildSortedTagChips(source: Map<String, Pair<String, Int>>): List<LiveTagChip> =
@@ -933,6 +1031,8 @@ class LiveWallpaperRepository(
                 .toList()
 
 
+
+
         val tagChips = buildSortedTagChips(tagCounts)
         val diverseDisplayTags = buildDiverseDisplayTags(
             sourceCounts = tagCounts,
@@ -945,11 +1045,15 @@ class LiveWallpaperRepository(
         )
 
 
+
+
         val immutableTagsByCategory = categoryTagCounts.entries
             .associate { (catLower, counts) ->
                 catLower to buildSortedTagChips(counts).take(24)
             }
             .toMap()
+
+
 
 
         val immutableDisplayTagsByCategory = categoryTagCounts.entries
@@ -969,6 +1073,8 @@ class LiveWallpaperRepository(
             .toMap()
 
 
+
+
         return LiveCatalogFacets(
             categories = categoryChips,
             series = seriesChips,
@@ -980,6 +1086,8 @@ class LiveWallpaperRepository(
             tagRotationVersion = rotationSeed,
         )
     }
+
+
 
 
     /**
@@ -999,10 +1107,14 @@ class LiveWallpaperRepository(
         if (sourceCounts.isEmpty()) return emptyList()
 
 
+
+
         val cleanSourceEntries = sourceCounts.entries.filterNot { (_, pair) ->
             isSliveNoiseTag(pair.first)
         }
         if (cleanSourceEntries.isEmpty()) return emptyList()
+
+
 
 
         // Filter out category-duplicate tags (e.g. #anime when Category "Anime" is already above)
@@ -1014,10 +1126,14 @@ class LiveWallpaperRepository(
         }.ifEmpty { cleanSourceEntries }
 
 
+
+
         val popularitySorted = filteredEntries.sortedWith(
             compareByDescending<Map.Entry<String, Pair<String, Int>>> { it.value.second }
                 .thenBy { it.value.first.lowercase() },
         )
+
+
 
 
         val orderedCandidates = if (rotationSeed == 0) {
@@ -1032,15 +1148,21 @@ class LiveWallpaperRepository(
         }
 
 
+
+
         val accepted = mutableListOf<LiveTagChip>()
         val acceptedIdSets = mutableListOf<Set<String>>()
         val acceptedTopPairs = mutableListOf<List<String>>()
+
+
 
 
         for ((tagKey, pair) in orderedCandidates) {
             if (accepted.size >= limit) break
             val ids = sourceItemIds[tagKey].orEmpty()
             val topPair = ids.take(2)
+
+
 
 
             val isRedundant = acceptedIdSets.indices.any { existingIdx ->
@@ -1063,6 +1185,8 @@ class LiveWallpaperRepository(
             }
 
 
+
+
             if (!isRedundant) {
                 accepted += LiveTagChip(
                     label = "#${pair.first}",
@@ -1076,14 +1200,22 @@ class LiveWallpaperRepository(
         }
 
 
+
+
         return accepted.toList()
     }
+
+
 
 
     fun isDownloaded(id: String): Boolean = downloader.isDownloaded(id)
 
 
+
+
     fun getLocalFile(id: String): File = downloader.getLocalFile(id)
+
+
 
 
     suspend fun downloadFullVideo(
@@ -1096,11 +1228,15 @@ class LiveWallpaperRepository(
     )
 
 
+
+
     suspend fun downloadFullVideo(
         wallpaperId: String,
         fullUrl: String,
         onProgress: (Int) -> Unit = {},
     ): Result<File> = downloader.downloadIfNeeded(wallpaperId, fullUrl, onProgress)
+
+
 
 
     suspend fun prepareWallpaperForApply(
@@ -1117,6 +1253,8 @@ class LiveWallpaperRepository(
     )
 
 
+
+
     fun clearDownloadedVideos(
         keepWallpaperId: String? = null,
         keepFilePath: String? = null,
@@ -1128,7 +1266,11 @@ class LiveWallpaperRepository(
     )
 
 
+
+
     fun getDownloadedStorageBytes(): Long = downloader.getDownloadedStorageBytes()
+
+
 
 
     private fun buildIndexedItem(item: LiveWallpaperItem): IndexedLiveItem {
@@ -1140,12 +1282,16 @@ class LiveWallpaperRepository(
         val rawTags = item.tags.orEmpty().filterNot { isSliveNoiseTag(it) }
 
 
+
+
         val catCollapsed = normalize(rawCategory)
         val seriesCollapsed = normalize(rawSeries)
         val titleCollapsed = normalize(rawTitle)
         val slugCollapsed = normalize(rawSlug)
         val idCollapsed = normalize(rawId)
         val tagCollapsedList = rawTags.map { normalize(it) }.filter { it.isNotEmpty() }
+
+
 
 
         val fieldTokens = HashSet<String>().apply {
@@ -1182,6 +1328,8 @@ class LiveWallpaperRepository(
     }
 
 
+
+
     private fun resolveIndexedPool(items: List<LiveWallpaperItem>): List<IndexedLiveItem> {
         val currentIndexed = indexedCatalog
         if (items === memoryCatalog && currentIndexed.size == items.size) {
@@ -1191,6 +1339,8 @@ class LiveWallpaperRepository(
     }
 
 
+
+
     internal fun filterAndRankItems(
         items: List<LiveWallpaperItem>,
         filterState: LiveFilterState,
@@ -1198,7 +1348,11 @@ class LiveWallpaperRepository(
         if (filterState.isHome) return items
 
 
+
+
         var working = resolveIndexedPool(items)
+
+
 
 
         // 1. Category facet (exact category match first; fallback to synonym/keyword match for legacy JSONs)
@@ -1213,6 +1367,8 @@ class LiveWallpaperRepository(
             }
             if (working.isEmpty()) return emptyList()
         }
+
+
 
 
         // 2. Series facet (matches explicit series field, or category when series is absent)
@@ -1232,6 +1388,8 @@ class LiveWallpaperRepository(
         }
 
 
+
+
         // 3. Tag filter with specificity ranking (items where the tag appears in title/slug or as primary tag rank first)
         if (filterState.selectedTags.isNotEmpty()) {
             val normalizedSelectedTags = filterState.selectedTags
@@ -1249,6 +1407,8 @@ class LiveWallpaperRepository(
         }
 
 
+
+
         // 4. Free-text query or Color palette synonym OR filter
         val cleanedQuery = sanitizeWallpaperDisplayTitle(filterState.query.trim().removePrefix("#").trim())
         val collapsedQuery = normalize(cleanedQuery)
@@ -1256,6 +1416,8 @@ class LiveWallpaperRepository(
                 collapsedQuery == "hometrending" ||
                 collapsedQuery == "all"
         if (isAllText) return working.map { it.item }
+
+
 
 
         if (filterState.isColorSearch) {
@@ -1273,8 +1435,12 @@ class LiveWallpaperRepository(
         }
 
 
+
+
         return filterAndRankIndexed(working, cleanedQuery).map { it.item }
     }
+
+
 
 
     private fun scoreSelectedTags(
@@ -1313,6 +1479,8 @@ class LiveWallpaperRepository(
     }
 
 
+
+
     private fun scoreColorSynonyms(
         indexed: IndexedLiveItem,
         normalizedSynonyms: List<String>,
@@ -1334,6 +1502,8 @@ class LiveWallpaperRepository(
     }
 
 
+
+
     internal fun filterAndRankItems(
         items: List<LiveWallpaperItem>,
         rawQuery: String,
@@ -1345,9 +1515,13 @@ class LiveWallpaperRepository(
                 collapsedQuery == "all"
 
 
+
+
         if (isAllQuery) return items
         return filterAndRankIndexed(resolveIndexedPool(items), rawQuery).map { it.item }
     }
+
+
 
 
     private fun filterAndRankIndexed(
@@ -1361,7 +1535,11 @@ class LiveWallpaperRepository(
                 collapsedQuery == "all"
 
 
+
+
         if (isAllQuery) return pool
+
+
 
 
         if (collapsedQuery == "anime") {
@@ -1371,7 +1549,11 @@ class LiveWallpaperRepository(
         }
 
 
+
+
         val queryTokens = tokenize(cleaned)
+
+
 
 
         // Pass 1: Strict match (exact category/series/tag, full phrase, multi-keyword AND across title+series+tags+category+slug, or exact alias)
@@ -1383,9 +1565,13 @@ class LiveWallpaperRepository(
             .map { it.first }
 
 
+
+
         if (primaryMatches.isNotEmpty()) {
             return primaryMatches
         }
+
+
 
 
         // Pass 2: Official long series-title fallback (e.g. "Frieren: Beyond Journey's End" -> series/category "Frieren")
@@ -1399,6 +1585,8 @@ class LiveWallpaperRepository(
     }
 
 
+
+
     /**
      * Scores how well [item] strictly matches [collapsedQuery] and multi-keyword [queryTokens]
      * across title, series, tags, category, slug, and id.
@@ -1409,6 +1597,8 @@ class LiveWallpaperRepository(
         collapsedQuery: String,
         queryTokens: List<String>,
     ): Int = scoreMatchIndexed(buildIndexedItem(item), collapsedQuery, queryTokens)
+
+
 
 
     private fun scoreMatchIndexed(
@@ -1425,12 +1615,16 @@ class LiveWallpaperRepository(
         }
 
 
+
+
         // 2. Direct full-query substring match in title, series, category, tags, slug, or id
         if (indexed.titleCollapsed.contains(collapsedQuery)) return 90
         if (indexed.seriesCollapsed.contains(collapsedQuery)) return 88
         if (indexed.catCollapsed.contains(collapsedQuery)) return 85
         if (indexed.tagCollapsedList.any { it.contains(collapsedQuery) }) return 80
         if (indexed.slugCollapsed.contains(collapsedQuery) || indexed.idCollapsed.contains(collapsedQuery)) return 75
+
+
 
 
         // 3. Multi-keyword AND match across combined fields (title + series + category + tags + slug)
@@ -1452,6 +1646,8 @@ class LiveWallpaperRepository(
         }
 
 
+
+
         // 4. Exact full-phrase synonym/abbreviation match (e.g., "Attack on Titan" -> "aot", "Kimetsu no Yaiba" -> "Demon Slayer")
         if (matchesExactSynonym(
                 collapsedQuery,
@@ -1465,8 +1661,12 @@ class LiveWallpaperRepository(
         }
 
 
+
+
         return 0
     }
+
+
 
 
     private fun scoreSeriesFallbackIndexed(
@@ -1493,6 +1693,8 @@ class LiveWallpaperRepository(
     }
 
 
+
+
     private fun matchesExactSynonym(
         queryKey: String,
         catCollapsed: String,
@@ -1512,6 +1714,8 @@ class LiveWallpaperRepository(
             }
         }
     }
+
+
 
 
     private fun matchesLooseSynonym(
@@ -1537,6 +1741,8 @@ class LiveWallpaperRepository(
     }
 
 
+
+
     private fun stripDiacritics(value: String): String {
         val normalized = Normalizer.normalize(value, Normalizer.Form.NFD)
         return DIACRITICS_REGEX.replace(normalized, "")
@@ -1545,12 +1751,16 @@ class LiveWallpaperRepository(
     }
 
 
+
+
     private fun tokenize(value: String): List<String> {
         val ascii = stripDiacritics(value).lowercase()
         val rawTokens = ascii.split(TOKEN_SPLIT_REGEX).filter { it.isNotEmpty() }
         if (rawTokens.size <= 1) return rawTokens
         return rawTokens.filter { it.length >= 2 }.ifEmpty { rawTokens }
     }
+
+
 
 
     private fun normalize(value: String): String {
