@@ -62,6 +62,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,6 +78,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -162,6 +165,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         (application as? KuroWallApplication)?.container?.prefetchCatalogsOnStartup()
+        (application as? KuroWallApplication)?.container?.appOpenAdManager?.onColdAppLaunch()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -215,6 +219,7 @@ private fun KuroWallAppRoot(
     val interstitialAdManager = appContainer.interstitialAdManager
     val nativeAdManager = appContainer.nativeAdManager
     val rewardedAdManager = appContainer.rewardedAdManager
+    val appOpenAdManager = appContainer.appOpenAdManager
     val canRequestAds by consentManager.canRequestAds.collectAsStateWithLifecycle()
     val remoteAdConfig by remoteAdConfigManager.config.collectAsStateWithLifecycle()
     val isPrivacyOptionsRequired by consentManager.privacyOptionsRequired.collectAsStateWithLifecycle()
@@ -260,6 +265,7 @@ private fun KuroWallAppRoot(
             onPermitted()
         } else {
             pendingLegacyStorageAction = onPermitted
+            appOpenAdManager.suppressNextWarmResumeOnce()
             legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
     }
@@ -388,11 +394,13 @@ private fun KuroWallAppRoot(
         pendingUsedChooserFallback = false
         val changeIntent = LiveWallpaperHelper.createChangeLiveWallpaperIntent(targetComponent)
         try {
+            appOpenAdManager.suppressNextWarmResumeOnce()
             liveWallpaperLauncher.launch(changeIntent)
         } catch (_: Exception) {
             pendingUsedChooserFallback = true
             pendingPickerLaunchTimeMs = System.currentTimeMillis()
             runCatching {
+                appOpenAdManager.suppressNextWarmResumeOnce()
                 liveWallpaperLauncher.launch(LiveWallpaperHelper.createLiveWallpaperChooserIntent())
             }.onFailure {
                 com.example.util.MediaDownloadManager.rollbackStagedServiceSlot(
@@ -441,11 +449,13 @@ private fun KuroWallAppRoot(
         pendingUsedChooserFallback = false
         val changeIntent = LiveWallpaperHelper.createChangeLiveWallpaperIntent(targetComponent)
         try {
+            appOpenAdManager.suppressNextWarmResumeOnce()
             liveWallpaperLauncher.launch(changeIntent)
         } catch (_: Exception) {
             pendingUsedChooserFallback = true
             pendingPickerLaunchTimeMs = System.currentTimeMillis()
             runCatching {
+                appOpenAdManager.suppressNextWarmResumeOnce()
                 liveWallpaperLauncher.launch(LiveWallpaperHelper.createLiveWallpaperChooserIntent())
             }.onFailure {
                 pendingLiveWallpaperComponent = null
@@ -552,6 +562,7 @@ private fun KuroWallAppRoot(
                             }
                         }
                         try {
+                            appOpenAdManager.suppressNextWarmResumeOnce()
                             (activity ?: context).startActivity(emailIntent)
                         } catch (_: ActivityNotFoundException) {
                             coroutineScope.launch {
@@ -602,6 +613,7 @@ private fun KuroWallAppRoot(
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 }
                             }
+                            appOpenAdManager.suppressNextWarmResumeOnce()
                             (activity ?: context).startActivity(chooser)
                         }.onFailure {
                             coroutineScope.launch {
@@ -631,6 +643,7 @@ private fun KuroWallAppRoot(
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 }
                             }
+                            appOpenAdManager.suppressNextWarmResumeOnce()
                             (activity ?: context).startActivity(chooser)
                         }.onFailure {
                             coroutineScope.launch {
@@ -661,6 +674,14 @@ private fun KuroWallAppRoot(
     }
 
     val isSplashRoute = currentDestination == null || currentDestination.hasRoute<SplashRoute>()
+    LaunchedEffect(isSplashRoute, appOpenAdManager) {
+        appOpenAdManager.setOnSplashRoute(isSplashRoute)
+    }
+    LaunchedEffect(canRequestAds, isSplashRoute, remoteAdConfig, appOpenAdManager) {
+        if (canRequestAds && isSplashRoute) {
+            appOpenAdManager.preload(context)
+        }
+    }
     val isFavoritesRoute = currentDestination?.hasRoute<FavoritesRoute>() == true
     val isRatingDetailRoute = currentDestination?.hasRoute<RatingDetailRoute>() == true
     val isPrivacyPolicyRoute = currentDestination?.hasRoute<PrivacyPolicyRoute>() == true
@@ -855,11 +876,20 @@ private fun KuroWallAppRoot(
                                 },
                             ) {
                                 val isPreloadComplete by viewModel.isSplashPreloadComplete.collectAsStateWithLifecycle()
+                                var hasNavigatedFromSplash by remember { mutableStateOf(false) }
                                 SplashScreen(
                                     isPreloadComplete = isPreloadComplete,
                                     onFinished = {
-                                        navController.navigate(HomeRoute) {
-                                            popUpTo(SplashRoute) { inclusive = true }
+                                        if (hasNavigatedFromSplash) return@SplashScreen
+                                        hasNavigatedFromSplash = true
+                                        appOpenAdManager.showForColdLaunchIfEligible(
+                                            activity = activity,
+                                        ) {
+                                            if (navController.currentDestination?.hasRoute<SplashRoute>() != false) {
+                                                navController.navigate(HomeRoute) {
+                                                    popUpTo(SplashRoute) { inclusive = true }
+                                                }
+                                            }
                                         }
                                     },
                                 )
@@ -1487,6 +1517,7 @@ private fun KuroWallAppRoot(
                                     onOpenPrivacyOptions = {
                                         activity?.let { act ->
                                             val privacyErrorMsg = act.resources.getString(R.string.settings_ad_privacy_error)
+                                            appOpenAdManager.suppressNextWarmResumeOnce()
                                             consentManager.showPrivacyOptionsForm(act) { formError ->
                                                 if (formError != null) {
                                                     coroutineScope.launch {
@@ -1505,18 +1536,29 @@ private fun KuroWallAppRoot(
 
                             composable<PrivacyPolicyRoute> {
                                 val openWebError = stringResource(id = R.string.privacy_policy_open_web_error)
-                                PrivacyPolicyScreen(
-                                    onBack = { navController.popBackStack() },
-                                    onOpenWebFailed = {
-                                        coroutineScope.launch {
-                                            snackbarHostState.currentSnackbarData?.dismiss()
-                                            snackbarHostState.showSnackbar(
-                                                message = openWebError,
-                                                duration = SnackbarDuration.Short,
-                                            )
+                                val baseUriHandler = LocalUriHandler.current
+                                val suppressingUriHandler = remember(baseUriHandler, appOpenAdManager) {
+                                    object : UriHandler {
+                                        override fun openUri(uri: String) {
+                                            appOpenAdManager.suppressNextWarmResumeOnce()
+                                            baseUriHandler.openUri(uri)
                                         }
-                                    },
-                                )
+                                    }
+                                }
+                                CompositionLocalProvider(LocalUriHandler provides suppressingUriHandler) {
+                                    PrivacyPolicyScreen(
+                                        onBack = { navController.popBackStack() },
+                                        onOpenWebFailed = {
+                                            coroutineScope.launch {
+                                                snackbarHostState.currentSnackbarData?.dismiss()
+                                                snackbarHostState.showSnackbar(
+                                                    message = openWebError,
+                                                    duration = SnackbarDuration.Short,
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
                             }
 
                             composable<RatingDetailRoute>(

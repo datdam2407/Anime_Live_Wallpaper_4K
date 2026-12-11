@@ -3,8 +3,6 @@ import java.io.StringReader
 import java.util.Properties
 
 
-
-
 fun parsePropertiesText(content: String?): Map<String, String> {
   if (content.isNullOrBlank()) return emptyMap()
   val props = Properties()
@@ -15,16 +13,12 @@ fun parsePropertiesText(content: String?): Map<String, String> {
 }
 
 
-
-
 val envFileProps: Map<String, String> = parsePropertiesText(
   providers.fileContents(rootProject.layout.projectDirectory.file(".env")).asText.orNull
 )
 val localProps: Map<String, String> = parsePropertiesText(
   providers.fileContents(rootProject.layout.projectDirectory.file("local.properties")).asText.orNull
 )
-
-
 
 
 fun readEnvConfig(key: String): String? {
@@ -38,16 +32,13 @@ fun readEnvConfig(key: String): String? {
 }
 
 
-
-
 val googleTestAdMobPublisherId = "3940256099942544"
 val testAdMobAppId = "ca-app-pub-$googleTestAdMobPublisherId~3347511713"
 val testAdMobBannerId = "ca-app-pub-$googleTestAdMobPublisherId/9214589741"
 val testAdMobInterstitialId = "ca-app-pub-$googleTestAdMobPublisherId/1033173712"
 val testAdMobNativeId = "ca-app-pub-$googleTestAdMobPublisherId/2247696110"
 val testAdMobRewardedId = "ca-app-pub-$googleTestAdMobPublisherId/5224354917"
-
-
+val testAdMobAppOpenId = "ca-app-pub-" + googleTestAdMobPublisherId + "/9257395921"
 
 
 val useProductionAdMob =
@@ -58,15 +49,12 @@ val adMobTestDeviceIds = readEnvConfig("ADMOB_TEST_DEVICE_IDS").orEmpty()
 val umpDebugGeographyEea = readEnvConfig("UMP_DEBUG_GEOGRAPHY_EEA").equals("true", ignoreCase = true)
 
 
-
-
 val prodAdMobAppId = readEnvConfig("ADMOB_PROD_APP_ID").orEmpty()
 val prodAdMobBannerId = readEnvConfig("ADMOB_PROD_BANNER_AD_UNIT_ID").orEmpty()
 val prodAdMobInterstitialId = readEnvConfig("ADMOB_PROD_INTERSTITIAL_AD_UNIT_ID").orEmpty()
 val prodAdMobNativeId = readEnvConfig("ADMOB_PROD_NATIVE_AD_UNIT_ID").orEmpty()
 val prodAdMobRewardedId = readEnvConfig("ADMOB_PROD_REWARDED_AD_UNIT_ID").orEmpty()
-
-
+val prodAdMobAppOpenId = readEnvConfig("ADMOB_PROD_APP_OPEN_AD_UNIT_ID").orEmpty()
 
 
 val prodAdMobIdsSnapshot: Map<String, String> = linkedMapOf(
@@ -75,9 +63,8 @@ val prodAdMobIdsSnapshot: Map<String, String> = linkedMapOf(
   "ADMOB_PROD_INTERSTITIAL_AD_UNIT_ID" to prodAdMobInterstitialId,
   "ADMOB_PROD_NATIVE_AD_UNIT_ID" to prodAdMobNativeId,
   "ADMOB_PROD_REWARDED_AD_UNIT_ID" to prodAdMobRewardedId,
+  "ADMOB_PROD_APP_OPEN_AD_UNIT_ID" to prodAdMobAppOpenId,
 )
-
-
 
 
 tasks.matching { task ->
@@ -128,15 +115,12 @@ tasks.matching { task ->
 }
 
 
-
-
 val releaseAdMobAppId = if (useProductionAdMob) prodAdMobAppId else testAdMobAppId
 val releaseAdMobBannerId = if (useProductionAdMob) prodAdMobBannerId else testAdMobBannerId
 val releaseAdMobInterstitialId = if (useProductionAdMob) prodAdMobInterstitialId else testAdMobInterstitialId
 val releaseAdMobNativeId = if (useProductionAdMob) prodAdMobNativeId else testAdMobNativeId
 val releaseAdMobRewardedId = if (useProductionAdMob) prodAdMobRewardedId else testAdMobRewardedId
-
-
+val releaseAdMobAppOpenId = if (useProductionAdMob) prodAdMobAppOpenId else testAdMobAppOpenId
 
 
 plugins {
@@ -149,13 +133,9 @@ plugins {
 }
 
 
-
-
 android {
   namespace = "com.kuroanimelivewallpapers.app"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
-
-
 
 
   defaultConfig {
@@ -166,12 +146,8 @@ android {
     versionName = "2.2.1"
 
 
-
-
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
-
-
 
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -193,8 +169,6 @@ android {
   }
 
 
-
-
   buildTypes {
     release {
       isMinifyEnabled = true
@@ -206,6 +180,7 @@ android {
       buildConfigField("String", "ADMOB_INTERSTITIAL_AD_UNIT_ID", "\"$releaseAdMobInterstitialId\"")
       buildConfigField("String", "ADMOB_NATIVE_AD_UNIT_ID", "\"$releaseAdMobNativeId\"")
       buildConfigField("String", "ADMOB_REWARDED_AD_UNIT_ID", "\"$releaseAdMobRewardedId\"")
+      buildConfigField("String", "ADMOB_APP_OPEN_AD_UNIT_ID", "\"" + releaseAdMobAppOpenId + "\"")
       buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", "\"\"")
       buildConfigField("boolean", "UMP_DEBUG_GEOGRAPHY_EEA", "false")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
@@ -218,11 +193,12 @@ android {
       buildConfigField("String", "ADMOB_INTERSTITIAL_AD_UNIT_ID", "\"$testAdMobInterstitialId\"")
       buildConfigField("String", "ADMOB_NATIVE_AD_UNIT_ID", "\"$testAdMobNativeId\"")
       buildConfigField("String", "ADMOB_REWARDED_AD_UNIT_ID", "\"$testAdMobRewardedId\"")
+      buildConfigField("String", "ADMOB_APP_OPEN_AD_UNIT_ID", "\"" + testAdMobAppOpenId + "\"")
       buildConfigField("String", "ADMOB_TEST_DEVICE_IDS", "\"$adMobTestDeviceIds\"")
       buildConfigField("boolean", "UMP_DEBUG_GEOGRAPHY_EEA", "$umpDebugGeographyEea")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
-      //signingConfig = signingConfigs.getByName("debugConfig")
+      signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
   compileOptions {
@@ -252,13 +228,9 @@ android {
 }
 
 
-
-
 ksp {
   arg("room.schemaLocation", "$projectDir/schemas")
 }
-
-
 
 
 composeCompiler {
@@ -266,8 +238,6 @@ composeCompiler {
     layout.projectDirectory.file("compose_compiler_config.conf")
   )
 }
-
-
 
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
@@ -280,11 +250,7 @@ secrets {
 }
 
 
-
-
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
-
-
 
 
 // Some unused dependencies are commented out below instead of being removed.
@@ -321,8 +287,6 @@ dependencies {
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:
   // implementation(libs.firebase.firestore)
-
-
 
 
   // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google

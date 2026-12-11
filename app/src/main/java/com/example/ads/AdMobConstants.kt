@@ -11,6 +11,7 @@ object AdMobConstants {
     const val TEST_INTERSTITIAL_UNIT_ID = "ca-app-pub-3940256099942544/1033173712"
     const val TEST_NATIVE_ADVANCED_UNIT_ID = "ca-app-pub-3940256099942544/2247696110"
     const val TEST_REWARDED_UNIT_ID = "ca-app-pub-3940256099942544/5224354917"
+    const val TEST_APP_OPEN_UNIT_ID = "ca-app-pub-3940256099942544/9257395921"
 
     // Strict Frequency Capping & Placement Policy Intervals (Phase 3)
     const val INTERSTITIAL_MIN_COOLDOWN_MS = 90_000L // 90s minimum cooldown between 2 Interstitials (never < 60s)
@@ -36,4 +37,12 @@ object AdMobConstants {
     const val NATIVE_AD_BUFFER_SIZE = 1
     const val NATIVE_AD_MAX_AGE_MS = 50L * 60L * 1000L // 50 minutes (safely under 1-hour AdMob expiry)
     const val REWARDED_AD_MAX_AGE_MS = 55L * 60L * 1000L // 55 minutes (safely under 1-hour AdMob expiry)
+
+    // App Open Ad Policy Constants (4h AdMob expiry, default cold launch >= 2, cooldown, daily cap)
+    const val APP_OPEN_AD_MAX_AGE_MS = 3L * 60L * 60L * 1000L + 50L * 60L * 1000L // 3h 50m (safely under 4h expiry)
+    const val APP_OPEN_MIN_LAUNCH_COUNT = 2 // Default: skip 1st cold launch; show from 2nd cold launch onward
+    const val APP_OPEN_DEFAULT_COOLDOWN_MS = 180_000L // 180s (3 min) default cooldown between App Open ads
+    const val APP_OPEN_DEFAULT_DAILY_CAP = 6 // Max 6 App Open ads per rolling 24 hours
+    const val APP_OPEN_MIN_BACKGROUND_MS = 10_000L // Require >= 10s in background before warm-resume App Open
+    const val APP_OPEN_COLD_START_WAIT_TIMEOUT_MS = 2_500L // Max wait on Splash for cold-start App Open ad load
 }

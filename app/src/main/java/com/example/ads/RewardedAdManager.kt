@@ -45,6 +45,11 @@ class RewardedAdManager(
     @Volatile
     private var isLoading: Boolean = false
 
+    private val isShowing = AtomicBoolean(false)
+
+    val isAdShowing: Boolean
+        get() = isShowing.get()
+
     private fun isRewardedActiveByRemote(): Boolean = adConfigProvider().isRewardedActive
 
     val isAdReady: Boolean
@@ -257,6 +262,7 @@ class RewardedAdManager(
             }
 
             override fun onAdDismissedFullScreenContent() {
+                isShowing.set(false)
                 ad.fullScreenContentCallback = null
                 fullScreenAdGate?.recordFullScreenAdShown()
                 preload(appContext)
@@ -268,9 +274,10 @@ class RewardedAdManager(
             }
 
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                isShowing.set(false)
                 ad.fullScreenContentCallback = null
                 runCatching {
-                    Log.w(TAG, "Rewarded ad failed to show (code=${adError.code}): ${adError.message}")
+                    Log.w(TAG, "Rewarded ad failed to show (code=" + adError.code + "): " + adError.message)
                 }
                 preload(appContext)
                 dispatchFallbackOnce()
@@ -278,12 +285,14 @@ class RewardedAdManager(
         }
 
         try {
+            isShowing.set(true)
             ad.show(activity) {
                 rewardEarned.set(true)
             }
         } catch (err: Exception) {
+            isShowing.set(false)
             ad.fullScreenContentCallback = null
-            runCatching { Log.w(TAG, "Rewarded ad show exception: ${err.message}") }
+            runCatching { Log.w(TAG, "Rewarded ad show exception: " + err.message) }
             preload(appContext)
             dispatchFallbackOnce()
         }

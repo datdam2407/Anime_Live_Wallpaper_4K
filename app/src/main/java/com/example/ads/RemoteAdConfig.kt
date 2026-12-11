@@ -1,8 +1,6 @@
 package com.example.ads
 
 
-
-
 import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.Immutable
@@ -19,8 +17,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
-
-
 
 
 /**
@@ -47,14 +43,10 @@ data class RemoteInterstitialTriggers(
                 -> applyStatic
 
 
-
-
             "apply_live",
             "apply_live_wallpaper",
             "apply_spatial_3d_wallpaper",
                 -> applyLive
-
-
 
 
             "spatial_3d",
@@ -62,20 +54,14 @@ data class RemoteInterstitialTriggers(
                 -> spatial3d
 
 
-
-
             "matching",
             "open_matching_tab",
                 -> matching
 
 
-
-
             "rating",
             "open_rating_tab",
                 -> rating
-
-
 
 
             "discover_3d",
@@ -84,13 +70,9 @@ data class RemoteInterstitialTriggers(
                 -> discover3d
 
 
-
-
             "collection_matching",
             "open_collection_matching",
                 -> collectionMatching
-
-
 
 
             else -> true
@@ -98,12 +80,8 @@ data class RemoteInterstitialTriggers(
     }
 
 
-
-
     companion object {
         val ALL_ENABLED = RemoteInterstitialTriggers()
-
-
 
 
         fun fromJson(rawJson: String?): RemoteInterstitialTriggers {
@@ -123,8 +101,6 @@ data class RemoteInterstitialTriggers(
         }
 
 
-
-
         private fun JSONObject.optBooleanSafe(key: String, defaultValue: Boolean): Boolean {
             if (!has(key) || isNull(key)) return defaultValue
             return when (val value = opt(key)) {
@@ -139,8 +115,6 @@ data class RemoteInterstitialTriggers(
         }
     }
 }
-
-
 
 
 /**
@@ -165,60 +139,55 @@ data class RemoteAdConfig(
     val interstitialTriggers: RemoteInterstitialTriggers = RemoteInterstitialTriggers.ALL_ENABLED,
     val nativeGridInterval: Int = 9,
     val detailPagerNativeInterval: Int = 5,
+    val appOpenEnabled: Boolean = true,
+    val appOpenMinLaunchCount: Int = 2,
+    val appOpenCooldownSec: Long = 180L,
+    val appOpenDailyCap: Int = 6,
+    val appOpenShowOnWarmResume: Boolean = true,
 ) {
     val isBannerActive: Boolean
         get() = adsMasterEnabled && bannerEnabled
-
-
 
 
     val isNativeActive: Boolean
         get() = adsMasterEnabled && nativeEnabled
 
 
-
-
     val isRewardedActive: Boolean
         get() = adsMasterEnabled && rewardedEnabled
-
-
 
 
     val isInterstitialActive: Boolean
         get() = adsMasterEnabled && interstitialEnabled
 
 
+    val isAppOpenActive: Boolean
+        get() = adsMasterEnabled && appOpenEnabled
+
+
+    val appOpenCooldownMs: Long
+        get() = appOpenCooldownSec * 1_000L
 
 
     val interstitialCooldownMs: Long
         get() = interstitialCooldownSec * 1_000L
 
 
-
-
     val afterRewardedGapMs: Long
         get() = interstitialAfterRewardedSec * 1_000L
-
-
 
 
     val firstInstallGraceMs: Long
         get() = interstitialFirstInstallGraceSec * 1_000L
 
 
-
-
     val sessionWarmupMs: Long
         get() = interstitialSessionWarmupSec * 1_000L
-
-
 
 
     fun isTriggerEnabled(triggerName: String): Boolean {
         return isInterstitialActive && interstitialTriggers.isTriggerEnabled(triggerName)
     }
-
-
 
 
     companion object {
@@ -237,8 +206,11 @@ data class RemoteAdConfig(
         const val KEY_INTERSTITIAL_TRIGGERS_JSON = "interstitial_triggers_json"
         const val KEY_NATIVE_GRID_INTERVAL = "native_grid_interval"
         const val KEY_DETAIL_PAGER_NATIVE_INTERVAL = "detail_pager_native_interval"
-
-
+        const val KEY_APP_OPEN_ENABLED = "app_open_enabled"
+        const val KEY_APP_OPEN_MIN_LAUNCH_COUNT = "app_open_min_launch_count"
+        const val KEY_APP_OPEN_COOLDOWN_SEC = "app_open_cooldown_sec"
+        const val KEY_APP_OPEN_DAILY_CAP = "app_open_daily_cap"
+        const val KEY_APP_OPEN_SHOW_ON_WARM_RESUME = "app_open_show_on_warm_resume"
 
 
         const val MIN_INTERSTITIAL_COOLDOWN_SEC = 60L
@@ -259,13 +231,15 @@ data class RemoteAdConfig(
         const val MAX_NATIVE_GRID_INTERVAL = 30L
         const val MIN_DETAIL_PAGER_NATIVE_INTERVAL = 3L
         const val MAX_DETAIL_PAGER_NATIVE_INTERVAL = 20L
-
-
+        const val MIN_APP_OPEN_MIN_LAUNCH_COUNT = 1L
+        const val MAX_APP_OPEN_MIN_LAUNCH_COUNT = 10L
+        const val MIN_APP_OPEN_COOLDOWN_SEC = 60L
+        const val MAX_APP_OPEN_COOLDOWN_SEC = 3600L
+        const val MIN_APP_OPEN_DAILY_CAP = 0L
+        const val MAX_APP_OPEN_DAILY_CAP = 30L
 
 
         val DEFAULT = RemoteAdConfig()
-
-
 
 
         /**
@@ -307,10 +281,18 @@ data class RemoteAdConfig(
                 detailPagerNativeInterval = getLong(KEY_DETAIL_PAGER_NATIVE_INTERVAL)
                     .coerceIn(MIN_DETAIL_PAGER_NATIVE_INTERVAL, MAX_DETAIL_PAGER_NATIVE_INTERVAL)
                     .toInt(),
+                appOpenEnabled = getBoolean(KEY_APP_OPEN_ENABLED),
+                appOpenMinLaunchCount = getLong(KEY_APP_OPEN_MIN_LAUNCH_COUNT)
+                    .coerceIn(MIN_APP_OPEN_MIN_LAUNCH_COUNT, MAX_APP_OPEN_MIN_LAUNCH_COUNT)
+                    .toInt(),
+                appOpenCooldownSec = getLong(KEY_APP_OPEN_COOLDOWN_SEC)
+                    .coerceIn(MIN_APP_OPEN_COOLDOWN_SEC, MAX_APP_OPEN_COOLDOWN_SEC),
+                appOpenDailyCap = getLong(KEY_APP_OPEN_DAILY_CAP)
+                    .coerceIn(MIN_APP_OPEN_DAILY_CAP, MAX_APP_OPEN_DAILY_CAP)
+                    .toInt(),
+                appOpenShowOnWarmResume = getBoolean(KEY_APP_OPEN_SHOW_ON_WARM_RESUME),
             )
         }
-
-
 
 
         /**
@@ -331,6 +313,8 @@ data class RemoteAdConfig(
                         KEY_NATIVE_ENABLED -> DEFAULT.nativeEnabled
                         KEY_REWARDED_ENABLED -> DEFAULT.rewardedEnabled
                         KEY_INTERSTITIAL_ENABLED -> DEFAULT.interstitialEnabled
+                        KEY_APP_OPEN_ENABLED -> DEFAULT.appOpenEnabled
+                        KEY_APP_OPEN_SHOW_ON_WARM_RESUME -> DEFAULT.appOpenShowOnWarmResume
                         else -> true
                     }
                 },
@@ -345,6 +329,9 @@ data class RemoteAdConfig(
                         KEY_INTERSTITIAL_PRELOAD_WINDOW_SEC -> DEFAULT.interstitialPreloadWindowSec
                         KEY_NATIVE_GRID_INTERVAL -> DEFAULT.nativeGridInterval.toLong()
                         KEY_DETAIL_PAGER_NATIVE_INTERVAL -> DEFAULT.detailPagerNativeInterval.toLong()
+                        KEY_APP_OPEN_MIN_LAUNCH_COUNT -> DEFAULT.appOpenMinLaunchCount.toLong()
+                        KEY_APP_OPEN_COOLDOWN_SEC -> DEFAULT.appOpenCooldownSec
+                        KEY_APP_OPEN_DAILY_CAP -> DEFAULT.appOpenDailyCap.toLong()
                         else -> 0L
                     }
                 },
@@ -358,8 +345,6 @@ data class RemoteAdConfig(
         }
     }
 }
-
-
 
 
 /**
@@ -378,24 +363,16 @@ class RemoteAdConfigManager(
     private val initLock = Any()
 
 
-
-
     @Volatile
     private var remoteConfigInstance: FirebaseRemoteConfig? = null
-
-
 
 
     private val _config = MutableStateFlow(RemoteAdConfig.DEFAULT)
     val config: StateFlow<RemoteAdConfig> = _config.asStateFlow()
 
 
-
-
     val current: RemoteAdConfig
         get() = _config.value
-
-
 
 
     private fun resolveRemoteConfig(): FirebaseRemoteConfig? {
@@ -426,8 +403,6 @@ class RemoteAdConfigManager(
     }
 
 
-
-
     /**
      * Fetches and activates fresh Remote Config values off the critical UI path.
      * Safe to invoke from `AppContainer.prefetchCatalogsOnStartup()` (called by `MainActivity.onCreate`).
@@ -448,8 +423,8 @@ class RemoteAdConfigManager(
                         runCatching {
                             Log.d(
                                 TAG,
-                                "Remote Config activated (updated=updated,master={latest.adsMasterEnabled}, " +
-                                        "cooldown=latest.interstitialCooldownSecs,gridInterval={latest.nativeGridInterval})",
+                                "Remote Config activated (updated=$updated, master=${latest.adsMasterEnabled}, " +
+                                        "cooldown=${latest.interstitialCooldownSec}s, gridInterval=${latest.nativeGridInterval})",
                             )
                         }
                     }
@@ -461,8 +436,6 @@ class RemoteAdConfigManager(
             }
         }
     }
-
-
 
 
     private fun refreshFromSnapshot(rc: FirebaseRemoteConfig): RemoteAdConfig {
@@ -499,13 +472,9 @@ class RemoteAdConfigManager(
     }
 
 
-
-
     internal fun setConfigForTest(newConfig: RemoteAdConfig) {
         _config.value = newConfig
     }
-
-
 
 
     companion object {

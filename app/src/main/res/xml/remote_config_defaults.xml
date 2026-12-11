@@ -60,4 +60,24 @@
         <key>detail_pager_native_interval</key>
         <value>5</value>
     </entry>
+    <entry>
+        <key>app_open_enabled</key>
+        <value>true</value>
+    </entry>
+    <entry>
+        <key>app_open_min_launch_count</key>
+        <value>2</value>
+    </entry>
+    <entry>
+        <key>app_open_cooldown_sec</key>
+        <value>180</value>
+    </entry>
+    <entry>
+        <key>app_open_daily_cap</key>
+        <value>6</value>
+    </entry>
+    <entry>
+        <key>app_open_show_on_warm_resume</key>
+        <value>true</value>
+    </entry>
 </defaultsMap>

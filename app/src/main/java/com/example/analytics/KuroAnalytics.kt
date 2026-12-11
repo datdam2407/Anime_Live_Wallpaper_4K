@@ -54,6 +54,12 @@ interface KuroAnalytics {
         cooldownSec: Long,
     ) = Unit
 
+    fun logAppOpenDecision(
+        origin: String,
+        shown: Boolean,
+        blockedReason: String,
+    ) = Unit
+
     fun logRewardedCompleted(feature: String) = Unit
 
     fun logRemoteConfigActivated(
@@ -172,6 +178,18 @@ class FirebaseKuroAnalytics(
             putLong("shown", if (shown) 1L else 0L)
             putString("blocked_reason", sanitizeParamValue(blockedReason))
             putLong("cooldown_sec", cooldownSec.coerceAtLeast(0L))
+        }
+    }
+
+    override fun logAppOpenDecision(
+        origin: String,
+        shown: Boolean,
+        blockedReason: String,
+    ) {
+        logEvent("app_open_decision") {
+            putString("origin", sanitizeParamValue(origin))
+            putLong("shown", if (shown) 1L else 0L)
+            putString("blocked_reason", sanitizeParamValue(blockedReason))
         }
     }
 

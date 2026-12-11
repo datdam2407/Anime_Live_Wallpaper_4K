@@ -1,7 +1,9 @@
 package com.example
 
+import android.app.Activity
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.os.Bundle
 import android.os.StrictMode
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -10,10 +12,14 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.example.di.AppContainer
 import com.kuroanimelivewallpapers.app.BuildConfig
+import java.lang.ref.WeakReference
 
 class KuroWallApplication : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
         private set
+
+    @Volatile
+    private var currentActivityRef: WeakReference<Activity>? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -28,16 +34,43 @@ class KuroWallApplication : Application(), ImageLoaderFactory {
             )
         }
         container = AppContainer(this)
+        registerActivityLifecycleCallbacks(
+            object : ActivityLifecycleCallbacks {
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+
+                override fun onActivityStarted(activity: Activity) {
+                    currentActivityRef = WeakReference(activity)
+                }
+
+                override fun onActivityResumed(activity: Activity) {
+                    currentActivityRef = WeakReference(activity)
+                }
+
+                override fun onActivityPaused(activity: Activity) = Unit
+
+                override fun onActivityStopped(activity: Activity) = Unit
+
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+
+                override fun onActivityDestroyed(activity: Activity) {
+                    if (currentActivityRef?.get() === activity) {
+                        currentActivityRef = null
+                    }
+                }
+            },
+        )
         // Track process-wide foreground/background transitions via ProcessLifecycleOwner so
         // Activity configuration changes (screen rotation) never reset or falsify session caps.
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
                     container.interstitialAdManager.onAppForegrounded()
+                    container.appOpenAdManager.onAppForegrounded(currentActivityRef?.get())
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
                     container.interstitialAdManager.onAppBackgrounded()
+                    container.appOpenAdManager.onAppBackgrounded()
                 }
             },
         )

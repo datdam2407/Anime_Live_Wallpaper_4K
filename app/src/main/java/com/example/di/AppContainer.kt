@@ -13,6 +13,7 @@ import coil.request.ErrorResult
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Scale
+import com.example.ads.AppOpenAdManager
 import com.example.ads.FullScreenAdGate
 import com.example.ads.GoogleMobileAdsConsentManager
 import com.example.ads.InterstitialAdManager
@@ -152,6 +153,7 @@ class AppContainer(context: Context) {
             runCatching { remoteAdConfigManager.fetchAndActivateAsync() }
             runCatching { fullScreenAdGate.warmUp() }
             runCatching { interstitialAdManager.warmUp() }
+            runCatching { appOpenAdManager.warmUp() }
             runCatching { com.example.ui.screens.DetailVideoPreviewCache.warmUp(appContext) }
             runCatching { MediaDownloadManager.warmUp(appContext) }
             staticCatalogRepository.prefetchCatalog(startupIoScope)
@@ -279,6 +281,7 @@ class AppContainer(context: Context) {
                 interstitialAdManager.clearCachedAds()
                 rewardedAdManager.clearCachedAds()
                 nativeAdManager.clearCachedAds()
+                appOpenAdManager.clearCachedAds()
             },
         )
     }
@@ -313,6 +316,19 @@ class AppContainer(context: Context) {
             appContext = appContext,
             fullScreenAdGate = fullScreenAdGate,
             canRequestAds = { consentManager.canRequestAds.value },
+            adConfigProvider = { remoteAdConfigManager.current },
+            analytics = analytics,
+        )
+    }
+
+    val appOpenAdManager: AppOpenAdManager by lazy {
+        AppOpenAdManager(
+            appContext = appContext,
+            fullScreenAdGate = fullScreenAdGate,
+            canRequestAds = { consentManager.canRequestAds.value },
+            isOtherFullScreenAdShowing = {
+                interstitialAdManager.isAdShowing || rewardedAdManager.isAdShowing
+            },
             adConfigProvider = { remoteAdConfigManager.current },
             analytics = analytics,
         )

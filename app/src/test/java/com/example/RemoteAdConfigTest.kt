@@ -94,6 +94,13 @@ class RemoteAdConfigTest {
         assertEquals(20L, cfg.interstitialPreloadWindowSec)
         assertEquals(9, cfg.nativeGridInterval)
         assertEquals(5, cfg.detailPagerNativeInterval)
+        assertTrue(cfg.appOpenEnabled)
+        assertTrue(cfg.isAppOpenActive)
+        assertEquals(2, cfg.appOpenMinLaunchCount)
+        assertEquals(180L, cfg.appOpenCooldownSec)
+        assertEquals(180_000L, cfg.appOpenCooldownMs)
+        assertEquals(6, cfg.appOpenDailyCap)
+        assertTrue(cfg.appOpenShowOnWarmResume)
         assertTrue(cfg.isTriggerEnabled("apply_static_detail"))
         assertTrue(cfg.isTriggerEnabled("apply_live_wallpaper"))
         assertTrue(cfg.isTriggerEnabled("open_spatial_3d_tab"))
@@ -118,6 +125,9 @@ class RemoteAdConfigTest {
                     RemoteAdConfig.KEY_INTERSTITIAL_PRELOAD_WINDOW_SEC -> 1L
                     RemoteAdConfig.KEY_NATIVE_GRID_INTERVAL -> 1L
                     RemoteAdConfig.KEY_DETAIL_PAGER_NATIVE_INTERVAL -> 0L
+                    RemoteAdConfig.KEY_APP_OPEN_MIN_LAUNCH_COUNT -> 0L
+                    RemoteAdConfig.KEY_APP_OPEN_COOLDOWN_SEC -> 10L
+                    RemoteAdConfig.KEY_APP_OPEN_DAILY_CAP -> -5L
                     else -> 0L
                 }
             },
@@ -132,6 +142,9 @@ class RemoteAdConfigTest {
         assertEquals(5L, belowFloor.interstitialPreloadWindowSec)
         assertEquals(4, belowFloor.nativeGridInterval)
         assertEquals(3, belowFloor.detailPagerNativeInterval)
+        assertEquals(1, belowFloor.appOpenMinLaunchCount)
+        assertEquals(60L, belowFloor.appOpenCooldownSec)
+        assertEquals(0, belowFloor.appOpenDailyCap)
 
         val aboveCeiling = RemoteAdConfig.parse(
             getBoolean = { true },
@@ -147,6 +160,9 @@ class RemoteAdConfigTest {
         assertEquals(60L, aboveCeiling.interstitialPreloadWindowSec)
         assertEquals(30, aboveCeiling.nativeGridInterval)
         assertEquals(20, aboveCeiling.detailPagerNativeInterval)
+        assertEquals(10, aboveCeiling.appOpenMinLaunchCount)
+        assertEquals(3600L, aboveCeiling.appOpenCooldownSec)
+        assertEquals(30, aboveCeiling.appOpenDailyCap)
     }
 
     @Test
@@ -351,6 +367,7 @@ class RemoteAdConfigTest {
         analytics.logWallpaperApplied("static", "both", success = true)
         analytics.logSearchPerformed("search", resultCount = 12, fromSuggestion = true)
         analytics.logInterstitialDecision("open_rating_tab", shown = false, blockedReason = "cooldown", cooldownSec = 45L)
+        analytics.logAppOpenDecision("cold_start", shown = false, blockedReason = "launch_count_below_min")
         analytics.logRewardedCompleted("original_download")
         analytics.logRemoteConfigActivated(updated = false, adsMasterEnabled = true, interstitialCooldownSec = 90L)
         analytics.onAdConsentRevoked()
@@ -383,6 +400,11 @@ class RemoteAdConfigTest {
         assertEquals(20L, parsed.interstitialPreloadWindowSec)
         assertEquals(9, parsed.nativeGridInterval)
         assertEquals(5, parsed.detailPagerNativeInterval)
+        assertTrue(parsed.appOpenEnabled)
+        assertEquals(2, parsed.appOpenMinLaunchCount)
+        assertEquals(180L, parsed.appOpenCooldownSec)
+        assertEquals(6, parsed.appOpenDailyCap)
+        assertTrue(parsed.appOpenShowOnWarmResume)
         assertTrue(parsed.isTriggerEnabled("apply_static_detail"))
         assertTrue(parsed.isTriggerEnabled("apply_live_wallpaper"))
         assertTrue(parsed.isTriggerEnabled("open_spatial_3d_tab"))
