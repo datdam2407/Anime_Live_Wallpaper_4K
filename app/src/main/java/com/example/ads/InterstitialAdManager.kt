@@ -6,6 +6,8 @@ package com.example.ads
 import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.example.analytics.KuroAnalytics
@@ -259,6 +261,24 @@ class InterstitialAdManager(
 
 
 
+    @Volatile
+    private var isAppInBackground: Boolean = false
+
+
+
+
+    private val mainHandler: Handler? by lazy {
+        runCatching { Looper.getMainLooper()?.let { Handler(it) } }.getOrNull()
+    }
+
+
+
+
+    private var scheduledPreloadRunnable: Runnable? = null
+
+
+
+
     /**
      * Warms up underlying full-screen ad gate and persisted interstitial state on background I/O.
      */
@@ -370,6 +390,8 @@ class InterstitialAdManager(
         nowElapsedMs: Long = clockMillis(),
         nowEpochMs: Long = wallClockMillis(),
     ) {
+        isAppInBackground = true
+        cancelScheduledPreload()
         ensurePrefsLoaded(nowEpochMs)
         synchronized(stateLock) {
             lastBackgroundedAtElapsedMs = nowElapsedMs
@@ -390,6 +412,7 @@ class InterstitialAdManager(
         nowElapsedMs: Long = clockMillis(),
         nowEpochMs: Long = wallClockMillis(),
     ) {
+        isAppInBackground = false
         ensurePrefsLoaded(nowEpochMs)
         var shouldResetSession = false
         synchronized(stateLock) {
@@ -428,7 +451,10 @@ class InterstitialAdManager(
             apply()
         }
         if (shouldResetSession) {
-            logD("Session cap reset after >= ${sessionResetIdleMillis / 60_000L}m background idle")
+            logD("Session cap reset after >= " + (sessionResetIdleMillis / 60_000L) + "m background idle")
+        }
+        if (homeEnteredAtElapsedMs != null && applicationContext != null && customAdLoader == null) {
+            preload(applicationContext)
         }
     }
 
@@ -543,10 +569,52 @@ class InterstitialAdManager(
 
 
 
+    private fun cancelScheduledPreload() {
+        synchronized(stateLock) {
+            val pending = scheduledPreloadRunnable
+            if (pending != null) {
+                mainHandler?.removeCallbacks(pending)
+                scheduledPreloadRunnable = null
+            }
+        }
+    }
+
+
+
+
+    private fun scheduleSmartPreload(delayMs: Long) {
+        val safeContext = applicationContext ?: return
+        if (customAdLoader != null || isAppInBackground) return
+        val handler = mainHandler ?: return
+        val safeDelayMs = delayMs.coerceAtLeast(300L)
+        synchronized(stateLock) {
+            scheduledPreloadRunnable?.let { handler.removeCallbacks(it) }
+            var runnableRef: Runnable? = null
+            val runnable = Runnable {
+                synchronized(stateLock) {
+                    if (scheduledPreloadRunnable === runnableRef) {
+                        scheduledPreloadRunnable = null
+                    }
+                }
+                if (!isAppInBackground) {
+                    preload(safeContext)
+                }
+            }
+            runnableRef = runnable
+            scheduledPreloadRunnable = runnable
+            handler.postDelayed(runnable, safeDelayMs)
+        }
+        logD("Scheduled smart interstitial preload in " + safeDelayMs + "ms")
+    }
+
+
+
+
     /**
      * Clears any cached InterstitialAd and resets load state (e.g., on UMP consent revocation).
      */
     fun clearCachedAds() {
+        cancelScheduledPreload()
         val clearedAd: InterstitialAd? = synchronized(stateLock) {
             val existing = interstitialAd
             interstitialAd = null
@@ -593,15 +661,18 @@ class InterstitialAdManager(
      */
     fun preload(context: Context? = appContext) {
         if (!isInterstitialEnabledByRemote()) {
+            cancelScheduledPreload()
             clearCachedAds()
             logD("Skipping interstitial preload: disabled via Remote Config")
             return
         }
         if (!canRequestAds()) {
+            cancelScheduledPreload()
             logD("Skipping interstitial preload: UMP consent does not allow ad requests")
             return
         }
         if (isShowing.get()) {
+            cancelScheduledPreload()
             logD("Skipping interstitial preload: interstitial currently showing")
             return
         }
@@ -609,18 +680,23 @@ class InterstitialAdManager(
         val nowEpochMs = wallClockMillis()
         discardExpiredAdIfNeeded(nowMs)
         if (isAtSessionOrDailyCap(nowEpochMs)) {
+            cancelScheduledPreload()
             logD(
                 "Skipping interstitial preload: frequency cap reached " +
-                        "(session=sessionShownCount/{activeMaxPerSession()}, daily=dailyShownCount(nowEpochMs)/{activeMaxPerDay()})",
+                        "(session=" + sessionShownCount + "/" + activeMaxPerSession() +
+                        ", daily=" + dailyShownCount(nowEpochMs) + "/" + activeMaxPerDay() + ")",
             )
             return
         }
         val preloadWindowSec = activeSmartPreloadWindowSeconds()
         val remainingSec = remainingCooldownSeconds(nowMs = nowMs, nowEpochMs = nowEpochMs)
         if (remainingSec > preloadWindowSec) {
+            val waitMs = (remainingSec - preloadWindowSec) * 1000L + 300L
             logD(
-                "Skipping interstitial preload (smart window): remaining=${remainingSec}s > ${preloadWindowSec}s",
+                "Skipping interstitial preload (smart window): remaining=" + remainingSec +
+                        "s > " + preloadWindowSec + "s; scheduling in " + waitMs + "ms",
             )
+            scheduleSmartPreload(waitMs)
             return
         }
 
@@ -636,6 +712,7 @@ class InterstitialAdManager(
             }
         }
         if (!shouldStartLoad) return
+        cancelScheduledPreload()
 
 
 
